@@ -3,16 +3,16 @@ source: tests/run.rs
 expression: sanitize_output(&combined_output)
 input_file: tests/err/000_scope.must
 ---
-COMPILER EXIT CODE: 255
+COMPILER EXIT CODE: 1
 
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: unbound var: "z"
+Error: unbound variable: z
    ╭─[ [PROJECT_ROOT]/tests/err/000_scope.must:4:17 ]
    │
  4 │     let mut y = z in
    │                 ┬  
-   │                 ╰── unbound var: "z"
+   │                 ╰── unbound variable: z
 ───╯
-errors occured, compilation aborted
+error: aborting due to 1 error(s)

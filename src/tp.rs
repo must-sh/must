@@ -148,7 +148,8 @@ impl<'db> TypeId<'db> {
                 &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
             ),
             TypeData::Var(tv) => {
-                let fields = struct_fields(db, sf, tv);
+                let fields = struct_fields(db, sf, tv)
+                    .unwrap_or_else(|| panic!("type '{}' is not a struct", tv.text(db)));
                 let mut fields = fields
                     .iter()
                     .map(|(_, (id, tp))| (id, tp))
@@ -166,19 +167,21 @@ impl<'db> TypeId<'db> {
     }
 }
 
+/// Returns the fields of the struct `tv`, or `None` if `tv` does not name a struct.
 pub fn struct_fields<'a>(
     db: &'a dyn Database,
     sf: Source,
     tv: Ident<'a>,
-) -> HashMap<Ident<'a>, (usize, TypeId<'a>)> {
+) -> Option<HashMap<Ident<'a>, (usize, TypeId<'a>)>> {
     match resolve::get_item(db, sf, tv) {
-        Some(Item::Type { def, .. }) => def
-            .fields(db)
-            .into_iter()
-            .enumerate()
-            .map(|(id, (name, tp))| (name, (id, tp)))
-            .collect(),
-        _ => panic!(),
+        Some(Item::Type { def, .. }) => Some(
+            def.fields(db)
+                .into_iter()
+                .enumerate()
+                .map(|(id, (name, tp))| (name, (id, tp)))
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
@@ -214,7 +217,7 @@ impl Diagnostic {
             source,
             span,
             format!(
-                "type mismatch. expected: {}, got: {}",
+                "type mismatch: expected {}, found {}",
                 exp.to_string(db),
                 got.to_string(db)
             ),
@@ -232,7 +235,7 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("missing arg #{} of type {:?}", id, tp),
+            format!("missing arg #{} of type {}", id, tp.to_string(db)),
         )
     }
 
@@ -245,7 +248,16 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("unbound var: {:?}", name.text(db)),
+            format!("unbound variable: {}", name.text(db)),
+        )
+    }
+
+    pub fn unknown_struct(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("unknown struct: {}", name.text(db)),
         )
     }
 
@@ -254,7 +266,7 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("duplicate field: {:?}", name.text(db)),
+            format!("duplicate field: {}", name.text(db)),
         )
     }
 
@@ -263,7 +275,7 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("missing field: {:?}", name.text(db)),
+            format!("missing field: {}", name.text(db)),
         )
     }
 
@@ -278,7 +290,11 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("no field named {:?} on type {:?}", name.text(db), tp),
+            format!(
+                "no field named {} on type {}",
+                name.text(db),
+                tp.to_string(db)
+            ),
         )
     }
 
@@ -338,7 +354,11 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("expected {:?}, but this matches {}-element tuple", tp, n),
+            format!(
+                "expected {}, but this matches a {}-element tuple",
+                tp.to_string(db),
+                n
+            ),
         )
     }
 
@@ -347,7 +367,7 @@ impl Diagnostic {
             db,
             source,
             span,
-            format!("missing else branch of type {:?}", tp),
+            format!("missing else branch of type {}", tp.to_string(db)),
         )
     }
 }
@@ -573,7 +593,7 @@ impl<'a> Env<'a> {
                     self.check_expr(e, exp_tp, false);
                 }
                 if let Some(tp) = tp_args.next() {
-                    Diagnostic::missing_argument(db, id, e.span(db), tp, self.source)
+                    Diagnostic::missing_argument(db, id + 1, e.span(db), tp, self.source)
                         .accumulate(db);
                 }
                 (sig.ret, false)
@@ -634,25 +654,31 @@ impl<'a> Env<'a> {
                 self.infer_expr(e2)
             }
             ExprData::Struct(name, mut items) => {
-                let tp = {
-                    let fields = struct_fields(db, self.source, name);
-                    for (field, tp) in fields {
-                        let mut iter = items.extract_if(.., |(name, _)| *name == field);
-                        match (iter.next(), iter.next()) {
-                            (Some((_, expr)), None) => {
-                                self.check_expr(expr, tp.1, false);
-                            }
-                            (Some(_), Some(_)) => {
-                                Diagnostic::duplicate_field(db, e.span(db), field, self.source)
-                                    .accumulate(db);
-                            }
-                            (None, _) => {
-                                Diagnostic::missing_field(db, e.span(db), field, self.source)
-                                    .accumulate(db);
+                let tp = match struct_fields(db, self.source, name) {
+                    Some(fields) => {
+                        for (field, tp) in fields {
+                            let mut iter = items.extract_if(.., |(name, _)| *name == field);
+                            match (iter.next(), iter.next()) {
+                                (Some((_, expr)), None) => {
+                                    self.check_expr(expr, tp.1, false);
+                                }
+                                (Some(_), Some(_)) => {
+                                    Diagnostic::duplicate_field(db, e.span(db), field, self.source)
+                                        .accumulate(db);
+                                }
+                                (None, _) => {
+                                    Diagnostic::missing_field(db, e.span(db), field, self.source)
+                                        .accumulate(db);
+                                }
                             }
                         }
+                        TypeData::Var(name).wrap(db)
                     }
-                    TypeData::Var(name).wrap(db)
+                    None => {
+                        Diagnostic::unknown_struct(db, e.span(db), name, self.source)
+                            .accumulate(db);
+                        TypeData::Error.wrap(db)
+                    }
                 };
                 (tp, false)
             }
@@ -661,7 +687,9 @@ impl<'a> Env<'a> {
                 match self.weak_resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Var(tv) => {
-                        if let Some(tp) = struct_fields(db, self.source, tv).get(&ident) {
+                        if let Some(tp) = struct_fields(db, self.source, tv)
+                            .and_then(|fields| fields.get(&ident).copied())
+                        {
                             (tp.1, is_mut)
                         } else {
                             Diagnostic::no_field_on_type(db, e.span(db), ident, tp, self.source)
