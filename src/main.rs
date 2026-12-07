@@ -46,8 +46,14 @@ fn main() {
 }
 
 fn check_and_compile(db: &DatabaseImpl, filename: &String, color: bool) -> bytecode::Prog {
-    let text = read_to_string(filename).expect("couldnt open file");
-    let sf = Source::new(db, text.clone(), filename.into());
+    let text = match read_to_string(filename) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("error: could not read '{}': {}", filename, e);
+            exit(1);
+        }
+    };
+    let sf = Source::new(db, text, filename.into());
     driver::type_check(db, sf);
     let diags = driver::type_check::accumulated::<Diagnostic>(db, sf);
     for diag in &diags {
@@ -58,8 +64,8 @@ fn check_and_compile(db: &DatabaseImpl, filename: &String, color: bool) -> bytec
             .unwrap();
     }
     if !diags.is_empty() {
-        eprintln!("errors occured, compilation aborted");
-        exit(-1);
+        eprintln!("error: aborting due to {} error(s)", diags.len());
+        exit(1);
     }
     driver::compile(db, sf)
 }
