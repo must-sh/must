@@ -117,7 +117,8 @@ pub fn get_child_sf(
     let mut path = sf.file_name(db).clone();
     path.pop();
     path.push(name.text(db).clone());
-    let text = read_to_string(&path).expect("couldnt open file");
+    let text = read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not open imported file '{}': {}", path.display(), e));
 
     input::Source::new(db, text.clone(), path)
 }

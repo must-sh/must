@@ -48,6 +48,8 @@ impl Diagnostic {
             (filename, self.start_byte..self.end_byte),
         )
         .with_message(&self.message)
+        // ariadne only draws the caret/annotation for a label that has a
+        // message, so repeat the message here as well
         .with_label(
             ariadne::Label::new((filename, self.start_byte..self.end_byte))
                 .with_message(&self.message),
@@ -75,7 +77,7 @@ impl Diagnostic {
                 start_byte: location,
                 end_byte: location,
                 message: "unexpected end of file".into(),
-                notes: vec![format!("expected one of:\n{}", expected.join("\n"))],
+                notes: vec![format!("expected one of: {}", format_expected(&expected))],
                 source,
             },
             lalrpop_util::ParseError::UnrecognizedToken { token, expected } => Self {
@@ -83,7 +85,7 @@ impl Diagnostic {
                 start_byte: token.0,
                 end_byte: token.2,
                 message: format!("unexpected token: {}", token.1),
-                notes: vec![format!("expected one of:\n{}", expected.join("\n"))],
+                notes: vec![format!("expected one of: {}", format_expected(&expected))],
                 source,
             },
             lalrpop_util::ParseError::ExtraToken { token } => Self {
@@ -94,9 +96,51 @@ impl Diagnostic {
                 notes: vec![],
                 source,
             },
-            lalrpop_util::ParseError::User { .. } => {
-                todo!("no user-defined error in the parser")
-            }
+            lalrpop_util::ParseError::User { .. } => Self {
+                severity: Severity::Error,
+                start_byte: 0,
+                end_byte: 0,
+                message: "parser error".into(),
+                notes: vec![],
+                source,
+            },
         }
+    }
+}
+
+fn format_expected(expected: &[String]) -> String {
+    let mut descriptions: Vec<String> = Vec::new();
+    for token in expected {
+        let description = describe_token(token);
+        if !descriptions.contains(&description) {
+            descriptions.push(description);
+        }
+    }
+    descriptions.join(", ")
+}
+
+/// lalrpop describes regex terminals by their raw pattern, wrapped in `r#"..."#`.
+/// Turn those into something a human can read.
+fn describe_token(token: &str) -> String {
+    let unwrapped = token
+        .strip_prefix("r#\"")
+        .and_then(|s| s.strip_suffix("\"#"))
+        .unwrap_or(token);
+    let unwrapped = unwrapped
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(unwrapped);
+    if unwrapped.contains("x00-") {
+        "string literal".to_string()
+    } else if unwrapped.starts_with('\'') {
+        "char literal".to_string()
+    } else if unwrapped.contains("0[xX]") {
+        "integer literal".to_string()
+    } else if unwrapped.starts_with("[0-9]") {
+        "float literal".to_string()
+    } else if unwrapped.starts_with("[a-zA-Z_]") {
+        "identifier".to_string()
+    } else {
+        unwrapped.to_string()
     }
 }

@@ -386,7 +386,8 @@ impl<'a> Builder<'a> {
             }
             ExprData::Struct(name, exprs) => {
                 let s = self.func.sf(self.db);
-                let fields = tp::struct_fields(self.db, s, name);
+                let fields = tp::struct_fields(self.db, s, name)
+                    .expect("struct was not resolved during type checking");
                 let mut fields = fields
                     .iter()
                     .map(|(name, (id, _))| (id, name))
@@ -474,7 +475,8 @@ impl<'a> Builder<'a> {
                 8
             }
             TypeData::Var(id) => {
-                let fields = struct_fields(self.db, self.func.sf(self.db), id);
+                let fields = struct_fields(self.db, self.func.sf(self.db), id)
+                    .expect("struct was not resolved during type checking");
                 let field_id = fields.get(&field_name).unwrap().0;
                 let layout = tp.layout(self.db, self.source);
                 match layout.fields {
