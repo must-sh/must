@@ -1,0 +1,20 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/001_diagnostics.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: unexpected token: =
+   ╭─[ [PROJECT_ROOT]/tests/err/001_diagnostics.must:2:13 ]
+   │
+ 2 │     let x = = 5 in
+   │             ┬  
+   │             ╰── unexpected token: =
+   │ 
+   │ Note: expected one of: string literal, char literal, integer literal, float literal, identifier, !, &, (, *, -, [, false, if, let, true, while
+───╯
+error: aborting due to 1 error(s)

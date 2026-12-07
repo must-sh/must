@@ -173,16 +173,18 @@ pub fn struct_fields<'a>(
     sf: Source,
     tv: Ident<'a>,
 ) -> Option<HashMap<Ident<'a>, (usize, TypeId<'a>)>> {
-    match resolve::get_item(db, sf, tv) {
-        Some(Item::Type { def, .. }) => Some(
-            def.fields(db)
-                .into_iter()
-                .enumerate()
-                .map(|(id, (name, tp))| (name, (id, tp)))
-                .collect(),
-        ),
-        _ => None,
-    }
+    resolve::get_item(db, sf, tv)
+        .as_ref()
+        .and_then(|item| match item {
+            Item::Type { def, .. } => Some(
+                def.fields(db)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(id, (name, tp))| (name, (id, tp)))
+                    .collect(),
+            ),
+            _ => None,
+        })
 }
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
