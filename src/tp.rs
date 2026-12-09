@@ -1,3 +1,15 @@
+//! Type representation and bidirectional type inference.
+//!
+//! Types are interned [`TypeId`]s wrapping [`TypeData`]. Inference variables
+//! ([`InferVar`]) are stored in a union-find table ([`InPlaceUnificationTable`]
+//! from the `ena` crate) and carry a *constraint* ([`InferValue`]) that records
+//! what kind of type they are allowed to be bound to (integer-ish, float, or
+//! anything). [`Env`] drives inference over the AST: [`Env::infer_expr`]
+//! synthesizes a type for each expression while [`Env::check_expr`] checks one
+//! against an expected type, emitting [`Diagnostic`]s through the salsa
+//! accumulator when they disagree. [`Env::zonk`] finally replaces every
+//! remaining inference variable with a concrete default type.
+
 use std::{collections::HashMap, marker::PhantomData};
 
 use ena::unify::{InPlaceUnificationTable, NoError};
@@ -11,6 +23,10 @@ use crate::{
     resolve::{self, Item, parse_fn_signature},
 };
 
+/// An interned reference to a [`TypeData`] node.
+///
+/// Interning makes type equality cheap (pointer-like `Copy` handles) and lets
+/// types participate in salsa memoization.
 #[salsa::interned(debug)]
 pub struct TypeId {
     #[returns(clone)]
@@ -18,6 +34,7 @@ pub struct TypeId {
 }
 
 impl<'a> TypeId<'a> {
+    /// Renders this type as a human-readable string, for diagnostics.
     pub fn to_string(self, db: &dyn Database) -> String {
         self.data(db).to_string(db)
     }
@@ -25,9 +42,22 @@ impl<'a> TypeId<'a> {
 
 use ena::unify::{UnifyKey, UnifyValue};
 
+/// A key into the inference union-find table, representing a single type
+/// variable. The index is only meaningful within one [`Env`].
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy, salsa::SalsaValue)]
 pub struct InferVar<'db>(pub u32, pub PhantomData<&'db ()>);
 
+/// The value attached to an [`InferVar`] in the union-find table.
+///
+/// Besides the final binding ([`Bound`]), a variable carries a *constraint*
+/// that restricts what it may later be bound to:
+///
+/// - [`Numeric`]: integer-like values only (rejects `bool`).
+/// - [`Float`]: floating-point types only (rejects `bool` and integers).
+/// - [`Unbound`]: no restriction.
+///
+/// The constraint lattice is implemented in [`UnifyValue`]: `Numeric` and
+/// `Float` unify to `Float`, and anything unifies with `Bound(t)` to `Bound(t)`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InferValue<'db> {
     Unbound,
@@ -53,6 +83,11 @@ impl<'db> UnifyKey for InferVar<'db> {
 impl<'db> UnifyValue for InferValue<'db> {
     type Error = NoError;
 
+    /// Combines the values of two unified variables.
+    ///
+    /// Structural checking of the bound types themselves happens in
+    /// [`Env::coerce_into`], not here; the `Bound`/`Bound` case therefore only
+    /// ever sees variables that were already known to be equal.
     fn unify_values(value1: &Self, value2: &Self) -> Result<Self, Self::Error> {
         match (value1, value2) {
             // If either is bound, the result is bound.
@@ -73,27 +108,40 @@ impl<'db> UnifyValue for InferValue<'db> {
     }
 }
 
+/// The actual structure of a type.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum TypeData<'db> {
+    /// Poison type produced by earlier errors; coerces into everything.
     Error,
 
+    /// An unresolved inference variable.
     Infer(InferVar<'db>),
 
+    /// A built-in type (`int64`, `bool`, ...).
     Primitive(bytecode::Type),
+    /// The type of a `a..b` range expression, laid out as `{start, end}`.
     Range,
+    /// A function type with the given signature.
     Fn(FnSig<'db>),
+    /// `*T` or `*mut T`; the `bool` records mutability.
     Ptr(TypeId<'db>, bool),
+    /// `[]T` or `[]mut T`, laid out as `{ptr, len}`.
     Slice(TypeId<'db>, bool),
+    /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
+    /// A reference to a user-defined `struct` by name.
     Var(Ident<'db>),
+    /// A fixed-size array `[N; T]`.
     Array(usize, TypeId<'db>),
 }
 
 impl<'db> TypeData<'db> {
+    /// Interns this type node and returns it as a [`TypeId`].
     pub fn wrap(self, db: &'db dyn Database) -> TypeId<'db> {
         TypeId::new(db, self)
     }
 
+    /// Renders this type as a human-readable string, for diagnostics.
     pub fn to_string(&self, db: &'db dyn Database) -> String {
         match self {
             TypeData::Error => format!("{:?}", self),
@@ -130,6 +178,10 @@ impl<'db> TypeData<'db> {
 }
 
 impl<'db> TypeId<'db> {
+    /// Computes the memory layout (size, alignment, fields) of this type.
+    ///
+    /// Used by the lowerer and codegen; every inference variable must already
+    /// have been resolved (zonked) by this point.
     pub(crate) fn layout(&self, db: &dyn Database, sf: Source) -> bytecode::Layout {
         match self.data(db) {
             r @ (TypeData::Error | TypeData::Infer(_)) => panic!("{:?}", r),
@@ -167,7 +219,8 @@ impl<'db> TypeId<'db> {
     }
 }
 
-/// Returns the fields of the struct `tv`, or `None` if `tv` does not name a struct.
+/// Looks up the fields of a user-defined struct, mapping each field name to
+/// its declaration index and type, or `None` if `tv` does not name a struct.
 pub fn struct_fields<'a>(
     db: &'a dyn Database,
     sf: Source,
@@ -185,17 +238,25 @@ pub fn struct_fields<'a>(
     }
 }
 
+/// The parameter and return types of a function.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub struct FnSig<'db> {
     pub args: Vec<TypeId<'db>>,
     pub ret: TypeId<'db>,
 }
 
+/// The outcome of type-checking one function (or top-level expression):
+/// every expression mapped to its (zonked) inferred type.
 #[derive(Debug, PartialEq, Clone, salsa::SalsaValue)]
 pub struct InferenceResult<'db> {
     pub type_map: HashMap<ExprId<'db>, TypeId<'db>>,
 }
 
+/// The mutable state of a single type-checking pass over one scope tree.
+///
+/// Holds the lexical scopes, the inference union-find table, the
+/// expression-to-type map being built up, and diagnostics are emitted through
+/// the salsa accumulator using [`Env::source`].
 pub struct Env<'a> {
     scopes: Vec<HashMap<Ident<'a>, VarBinding<'a>>>,
     unif_table: InPlaceUnificationTable<InferVar<'a>>,
@@ -205,6 +266,8 @@ pub struct Env<'a> {
 }
 
 impl Diagnostic {
+    /// Reported when an expression's inferred type cannot be coerced into the
+    /// expected type.
     pub fn type_mismatch(
         db: &dyn Database,
         span: Span,
@@ -224,6 +287,8 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a call provides fewer arguments than the signature
+    /// requires. `id` is the 1-based position of the missing argument.
     pub fn missing_argument(
         db: &dyn Database,
         id: usize,
@@ -239,10 +304,13 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a call provides more arguments than the signature accepts.
     pub fn unexpected_argument(db: &dyn Database, id: usize, span: Span, source: Source) -> Self {
         Diagnostic::error(db, source, span, format!("unexpected arg #{}", id))
     }
 
+    /// Reported when a variable is used that is not in scope and not a known
+    /// top-level item.
     pub fn unbound_var(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -252,6 +320,8 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a struct literal or type annotation names something
+    /// that is not a struct.
     pub fn unknown_struct(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -261,6 +331,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a struct literal initializes the same field twice.
     pub fn duplicate_field(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -270,6 +341,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a struct literal omits a field.
     pub fn missing_field(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -279,6 +351,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a field access names a field the type does not have.
     pub fn no_field_on_type(
         db: &dyn Database,
         span: Span,
@@ -298,6 +371,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when something that is not a function is called.
     pub fn not_a_function(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -307,6 +381,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when assigning to an immutable binding.
     pub fn cannot_assign(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -316,6 +391,7 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when indexing into a type that is neither array nor slice.
     pub fn cannot_index(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -325,15 +401,18 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when an index expression's index is neither an integer nor a
+    /// range.
     pub fn cannot_index_with(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
             source,
             span,
-            "this expression cannot be use as an index".to_string(),
+            "this expression cannot be used as an index".to_string(),
         )
     }
 
+    /// Reported when dereferencing a non-pointer.
     pub fn cannot_dereference(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -343,6 +422,8 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a tuple pattern does not match the arity of the value
+    /// being bound.
     pub fn unexpected_tuple(
         db: &dyn Database,
         span: Span,
@@ -362,6 +443,8 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when an `if` without an `else` is used in a value position
+    /// where its type is not unit.
     pub fn missing_else_branch(db: &dyn Database, span: Span, tp: TypeId, source: Source) -> Self {
         Diagnostic::error(
             db,
@@ -384,16 +467,26 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Creates an inference variable constrained to integer-like types.
     pub fn new_numeric_var(&mut self) -> TypeId<'a> {
         let var = self.unif_table.new_key(InferValue::Numeric);
         TypeData::Infer(var).wrap(self.db)
     }
 
+    /// Creates an inference variable constrained to floating-point types.
     pub fn new_float_var(&mut self) -> TypeId<'a> {
         let var = self.unif_table.new_key(InferValue::Float);
         TypeData::Infer(var).wrap(self.db)
     }
 
+    /// Creates a completely unconstrained inference variable.
+    pub fn new_unbound_var(&mut self) -> TypeId<'a> {
+        let var = self.unif_table.new_key(InferValue::Unbound);
+        TypeData::Infer(var).wrap(self.db)
+    }
+
+    /// Runs `f` in a fresh lexical scope, discarding any bindings made inside
+    /// it afterwards.
     pub fn with_scope<F, R>(&mut self, f: F) -> R
     where
         F: FnOnce(&mut Self) -> R,
@@ -404,13 +497,27 @@ impl<'a> Env<'a> {
         r
     }
 
+    /// Binds an inference variable to a concrete type, returning `false` if
+    /// the variable's constraint forbids it.
+    ///
+    /// The constraint check is what rejects, e.g., using an integer literal
+    /// where a `bool` is expected (`if 1 { ... }`) or passing a float where an
+    /// integer is expected (`f(1.5)` for `f(x: int64)`); without it those
+    /// programs slip through type checking and crash codegen instead.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
-        if let InferValue::Numeric = self.unif_table.probe_value(var) {
-            match ty.data(self.db) {
-                TypeData::Primitive(_) => {} // Assuming `is_numeric` exists
-                TypeData::Infer(_) => {}     // Binding to another infer var is fine
-                _ => return false,           // Failed constraint
-            }
+        let satisfies_constraint = match (self.unif_table.probe_value(var), ty.data(self.db)) {
+            // Binding to another inference variable is always fine.
+            (_, TypeData::Infer(_)) => true,
+            // Unconstrained variables accept anything.
+            (InferValue::Unbound, _) => true,
+            (InferValue::Numeric, TypeData::Primitive(tp)) => tp.is_numeric(),
+            (InferValue::Float, TypeData::Primitive(tp)) => tp.is_float(),
+            // A constrained variable can never bind to a composite type,
+            // and `bool` is not numeric.
+            _ => false,
+        };
+        if !satisfies_constraint {
+            return false;
         }
 
         // TODO: occurs check
@@ -420,6 +527,13 @@ impl<'a> Env<'a> {
             .is_ok()
     }
 
+    /// Checks that a value of type `from` can be used where `into` is
+    /// expected, unifying inference variables along the way.
+    ///
+    /// Returns `false` on a genuine mismatch (the caller reports a diagnostic).
+    /// `Error` types coerce into anything so that one error does not cascade
+    /// into spurious follow-up errors. Function arguments are checked
+    /// contravariantly and return types covariantly.
     pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
         let db = self.db;
         match (
@@ -477,6 +591,8 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Follows chains of bound inference variables until a non-`Infer` type
+    /// (or an unbound variable) is reached.
     pub fn weak_resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
         while let TypeData::Infer(var) = tp.data(self.db) {
             match self.unif_table.probe_value(var) {
@@ -489,6 +605,9 @@ impl<'a> Env<'a> {
         tp
     }
 
+    /// Infers the type of `e`, recursing into subexpressions and accumulating
+    /// diagnostics for anything ill-typed. Returns the type together with
+    /// whether the expression is mutable (only relevant for assignment).
     pub fn infer_expr(&mut self, e: ExprId<'a>) -> (TypeId<'a>, bool) {
         let db = self.db;
         let (tp, is_mut) = match e.data(db) {
@@ -512,7 +631,10 @@ impl<'a> Env<'a> {
                         tp
                     }
                     Eq | Lt | NEq | Gt | Le | Ge => {
-                        let tp = self.new_numeric_var();
+                        // Comparisons accept any two operands of the same
+                        // type, including `bool`, so the shared type variable
+                        // must stay unconstrained.
+                        let tp = self.new_unbound_var();
                         self.check_expr(expr, tp, false);
                         self.check_expr(expr1, tp, false);
                         TypeData::Primitive(bytecode::Type::Bool).wrap(db)
@@ -593,6 +715,8 @@ impl<'a> Env<'a> {
                     self.check_expr(e, exp_tp, false);
                 }
                 if let Some(tp) = tp_args.next() {
+                    // `id` counts the arguments provided, so the first missing
+                    // one sits at position `id + 1`.
                     Diagnostic::missing_argument(db, id + 1, e.span(db), tp, self.source)
                         .accumulate(db);
                 }
@@ -707,14 +831,18 @@ impl<'a> Env<'a> {
                     }
                 }
             }
-            ExprData::Array(mut exprs) => {
+            ExprData::Array(exprs) => {
                 if exprs.is_empty() {
                     (TypeData::Tuple(vec![]).wrap(db), false)
                 } else {
                     let n = exprs.len();
-                    let first_expr = exprs.swap_remove(0);
+                    let mut iter = exprs.into_iter();
+                    // The first element determines the element type; the rest
+                    // are checked against it. (`swap_remove(0)` would scramble
+                    // the order and infer one element twice.)
+                    let first_expr = iter.next().unwrap();
                     let (tp, _) = self.infer_expr(first_expr);
-                    for e in exprs {
+                    for e in iter {
                         self.check_expr(e, tp, false);
                     }
                     (TypeData::Array(n, tp).wrap(db), false)
@@ -768,12 +896,17 @@ impl<'a> Env<'a> {
         (tp, is_mut)
     }
 
+    /// Binds a set of pattern variables into the current scope.
     pub fn extend(&mut self, bindings: Vec<(Ident<'a>, VarBinding<'a>)>) {
         for (name, binding) in bindings {
             self.add_var(name, binding);
         }
     }
 
+    /// Infers the type of `e` and checks it against the expected type `tp`,
+    /// reporting a [`Diagnostic::type_mismatch`] if they are incompatible.
+    ///
+    /// When `exp_mut` is set, `e` must additionally be a mutable place.
     pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) {
         let (tp_inferred, mut_inferred) = self.infer_expr(e);
         if !(self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred)) {
@@ -782,10 +915,13 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Adds a single variable binding to the innermost scope.
     pub(crate) fn add_var(&mut self, arg: Ident<'a>, binding: VarBinding<'a>) {
         self.scopes.last_mut().unwrap().insert(arg, binding);
     }
 
+    /// Looks up a variable, first in the lexical scopes (innermost first),
+    /// then among top-level items (functions and statics).
     pub fn get_var(&self, x: Ident<'a>) -> Option<VarBinding<'a>> {
         self.scopes
             .iter()
@@ -808,6 +944,8 @@ impl<'a> Env<'a> {
             })
     }
 
+    /// Type-checks a pattern against `tp` and returns the variable bindings
+    /// it introduces. Tuple patterns must match the value's arity.
     pub fn check_pat(
         &self,
         pat: PatternId<'a>,
@@ -841,6 +979,8 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Consumes the environment and zonks every recorded expression type,
+    /// producing the final [`InferenceResult`].
     pub fn finish(mut self) -> InferenceResult<'a> {
         let mut type_map = self.type_map.clone();
 
@@ -850,6 +990,9 @@ impl<'a> Env<'a> {
         InferenceResult { type_map }
     }
 
+    /// Recursively replaces inference variables inside `tp` with concrete
+    /// types: constrained variables become their default (`Int64`/`Float32`),
+    /// unbound ones become [`TypeData::Error`].
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let db = self.db;
         let tp = self.weak_resolve(tp);
@@ -879,6 +1022,7 @@ impl<'a> Env<'a> {
     }
 }
 
+/// A variable bound in a lexical scope: its type and mutability.
 #[derive(Debug, Clone)]
 pub struct VarBinding<'a> {
     tp: TypeId<'a>,

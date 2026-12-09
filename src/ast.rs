@@ -1,9 +1,17 @@
+//! The abstract syntax tree.
+//!
+//! Nodes are salsa-tracked/interned structs so that the parser's output is
+//! memoized and cheap to share across compiler phases. Every expression and
+//! pattern carries a [`Span`] (a byte range in its source file) used for
+//! diagnostics. The parser is generated from `src/parser.lalrpop`.
+
 use crate::{
     common::{Binop, Unop},
     input::Source,
     tp::TypeId,
 };
 
+/// A byte range `[start_byte, end_byte)` within a single source file.
 #[salsa::tracked(debug)]
 pub struct Span<'db> {
     #[returns(clone)]
@@ -12,17 +20,23 @@ pub struct Span<'db> {
     pub end_byte: usize,
 }
 
+/// A parsed source file: its top-level definitions.
 #[salsa::tracked(debug)]
 pub struct File<'db> {
     #[returns(clone)]
     pub defs: Vec<Def<'db>>,
 }
 
+/// A top-level definition.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum Def<'db> {
+    /// `fn name(args) -> ret { body }` (also `extern fn`).
     Fn(FnDef<'db>),
+    /// `struct Name { field: type, ... }`.
     Struct(StructDef<'db>),
+    /// `import "path"` — pulls another file's definitions into scope.
     Import(StrLit<'db>),
+    /// `static [mut] name: type = value`.
     Static {
         name: Ident<'db>,
         is_mut: bool,
@@ -31,6 +45,7 @@ pub enum Def<'db> {
     },
 }
 
+/// A `struct` definition: name, field names, and field types.
 #[salsa::tracked(debug)]
 pub struct StructDef<'db> {
     #[returns(clone)]
@@ -43,6 +58,8 @@ pub struct StructDef<'db> {
     pub sf: Source,
 }
 
+/// A function definition. `is_ext` marks `extern` functions, which may lack
+/// a body (in which case they are only declared/imported from the C side).
 #[salsa::tracked(debug)]
 pub struct FnDef<'db> {
     #[returns(clone)]
@@ -60,6 +77,7 @@ pub struct FnDef<'db> {
     pub sf: Source,
 }
 
+/// An interned expression node.
 #[salsa::interned(debug)]
 pub struct ExprId {
     #[returns(clone)]
@@ -68,15 +86,19 @@ pub struct ExprId {
     pub span: Span<'db>,
 }
 
+/// The data carried by an [`ExprId`].
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum ExprData<'db> {
     Int(u64),
+    /// Float literal; text is kept unparsed until lowering.
     Float(StrLit<'db>),
     Bool(bool),
     Char(u8),
+    /// String literal; the text is already unescaped.
     Str(StrLit<'db>),
     Binop(Binop, ExprId<'db>, ExprId<'db>),
     Unop(Unop, ExprId<'db>),
+    /// `let pat = e1 in e2`.
     Let(PatternId<'db>, ExprId<'db>, ExprId<'db>),
     Var(Ident<'db>),
     FnCall(ExprId<'db>, Vec<ExprId<'db>>),
@@ -84,25 +106,34 @@ pub enum ExprData<'db> {
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
 
+    /// `*e` — dereference.
     Deref(ExprId<'db>),
+    /// `&e` — borrow.
     AddressOf(ExprId<'db>),
 
     Tuple(Vec<ExprId<'db>>),
+    /// `e1; e2` — evaluate `e1` for effect, then `e2`.
     Seq(ExprId<'db>, ExprId<'db>),
 
+    /// `Name.{ field = expr, ... }`.
     Struct(Ident<'db>, Vec<(Ident<'db>, ExprId<'db>)>),
     Field(ExprId<'db>, Ident<'db>),
 
     Array(Vec<ExprId<'db>>),
     Index(ExprId<'db>, ExprId<'db>),
 
+    /// `start..end`.
     Range(ExprId<'db>, ExprId<'db>),
 
+    /// `expr as type`.
     Cast(ExprId<'db>, TypeId<'db>),
 
+    /// Placeholder produced after a parse error; type-checking treats it as
+    /// the [`crate::tp::TypeData::Error`] type.
     Error,
 }
 
+/// An interned pattern node.
 #[salsa::interned(debug)]
 pub struct PatternId {
     #[returns(clone)]
@@ -111,19 +142,26 @@ pub struct PatternId {
     pub span: Span<'db>,
 }
 
+/// The data carried by a [`PatternId`].
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum PatternData<'db> {
+    /// `_` — matches anything, binds nothing.
     Wildcard,
+    /// A variable name, optionally `mut`.
     Var(Ident<'db>, bool),
+    /// `(p1, p2, ...)`.
     Tuple(Vec<PatternId<'db>>),
 }
 
+/// An interned identifier (variable, function, field, or struct name).
 #[salsa::interned(debug)]
 pub struct Ident {
     #[returns(ref)]
     pub text: String,
 }
 
+/// An interned string-literal payload (used for literals, import paths, and
+/// raw float text).
 #[salsa::interned(debug)]
 pub struct StrLit {
     #[returns(ref)]

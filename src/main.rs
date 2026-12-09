@@ -1,3 +1,10 @@
+//! `mustc` — the compiler driver for the Must programming language.
+//!
+//! Pipeline: read source -> parse (salsa-memoized) -> type-check (diagnostics
+//! accumulated via salsa) -> lower to bytecode IR -> emit a native object
+//! file with Cranelift. Compilation aborts with exit code 1 if any diagnostic
+//! was produced.
+
 use std::{fs::read_to_string, path::PathBuf, process::exit};
 
 use clap::Parser;
@@ -36,16 +43,20 @@ enum Ir {
 fn main() {
     let cli = Cli::parse();
     let db = &DatabaseImpl::new();
-    let root_dir = cli.path;
-    let prog = check_and_compile(db, &root_dir, !cli.no_color);
+    let path = cli.path;
+    let prog = check_and_compile(db, &path, !cli.no_color);
     let obj = codegen::compile(prog, false);
     let bytes = obj.emit().unwrap();
-    let mut p = PathBuf::from(root_dir);
-    p.set_extension("o");
-    std::fs::write(&p, bytes).unwrap();
+    let mut obj_path = PathBuf::from(path);
+    obj_path.set_extension("o");
+    std::fs::write(&obj_path, bytes).unwrap();
 }
 
-fn check_and_compile(db: &DatabaseImpl, filename: &String, color: bool) -> bytecode::Prog {
+/// Type-checks the given file and, if that succeeds, lowers it to bytecode.
+///
+/// Prints all accumulated diagnostics and exits with code 1 if any were
+/// produced; otherwise returns the lowered program.
+fn check_and_compile(db: &DatabaseImpl, filename: &str, color: bool) -> bytecode::Prog {
     let text = match read_to_string(filename) {
         Ok(text) => text,
         Err(e) => {
@@ -57,10 +68,9 @@ fn check_and_compile(db: &DatabaseImpl, filename: &String, color: bool) -> bytec
     driver::type_check(db, sf);
     let diags = driver::type_check::accumulated::<Diagnostic>(db, sf);
     for diag in &diags {
-        let sf = diag.source;
-        let file_name = &sf.file_name(db).to_str().unwrap().to_string();
+        let file_name = diag.source.file_name(db).to_str().unwrap();
         diag.as_ariadne_report(file_name, color)
-            .eprint((file_name, ariadne::Source::from(&sf.text(db))))
+            .eprint((file_name, ariadne::Source::from(&diag.source.text(db))))
             .unwrap();
     }
     if !diags.is_empty() {

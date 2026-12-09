@@ -1,9 +1,18 @@
+//! Source-file inputs and literal parsing helpers.
+//!
+//! A [`Source`] is a salsa input holding one file's text and path; parsing it
+//! is memoized in [`parse_file`]. The `parse_*` helpers turn lexer-level
+//! token strings into values, returning `Result`s that the grammar converts
+//! into diagnostics (see `src/parser.lalrpop`).
+
 use std::path::PathBuf;
 
 use salsa::{Accumulator, Database};
 
 use crate::{ast::File, diagnostic::Diagnostic, parser};
 
+/// One source file: its full text and path. Using a salsa input means every
+/// downstream query is automatically memoized per file.
 #[salsa::input(debug)]
 pub struct Source {
     #[returns(ref)]
@@ -12,6 +21,9 @@ pub struct Source {
     pub file_name: PathBuf,
 }
 
+/// Parses a source file into a [`File`]. On a syntax error, a diagnostic is
+/// accumulated and an empty file is returned, so later phases can still run
+/// (and the driver aborts because diagnostics are present).
 #[salsa::tracked]
 pub fn parse_file<'db>(db: &'db dyn Database, source: Source) -> File<'db> {
     let parser = parser::FileParser::new();
@@ -24,8 +36,12 @@ pub fn parse_file<'db>(db: &'db dyn Database, source: Source) -> File<'db> {
     }
 }
 
-/// TODO: enable reporting string errors through the parser.
-/// Now it will panic if this function doesn't succeed
+/// Unescapes a string literal's contents (JSON-style escapes: `\n`, `\t`,
+/// `\\`, `\"`, `\uXXXX`, ...).
+///
+/// The surrounding quotes are stripped; the input is expected to have been
+/// validated by the lexer regex, so errors here mean the regex and this
+/// function disagree.
 pub fn unescape_json_string(s: &str) -> Result<String, String> {
     // Strip surrounding quotes
     let raw = &s[1..s.len() - 1];
@@ -71,6 +87,9 @@ pub fn unescape_json_string(s: &str) -> Result<String, String> {
     Ok(result)
 }
 
+/// Parses a character literal (`'x'`, `'\n'`, `'\xNN'`, ...) into its byte
+/// value. Characters outside the ASCII range are rejected: the language
+/// represents characters as single bytes.
 pub fn parse_char_literal(s: &str) -> Result<u8, String> {
     // Expect format: `'x'` or `'\xNN'` or `'\n'`
     if !s.starts_with('\'') || !s.ends_with('\'') {
@@ -114,6 +133,8 @@ pub fn parse_char_literal(s: &str) -> Result<u8, String> {
     Err("invalid char literal format".into())
 }
 
+/// Parses an integer literal in decimal, `0x...`, `0b...`, or `0o...` form,
+/// allowing `_` digit separators.
 pub fn parse_int(s: &str) -> Result<u64, std::num::ParseIntError> {
     let s = s.replace('_', "");
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {

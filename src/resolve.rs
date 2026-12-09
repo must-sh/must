@@ -1,17 +1,26 @@
+//! Name resolution: collects the top-level items (functions, structs,
+//! statics) visible in a source file, including those pulled in by `import`.
+//!
+//! Results are salsa-tracked per file, so repeated lookups during type
+//! checking and lowering are memoized.
+
 use crate::{
     ast::{self, FnDef, Ident},
-    driver::get_child_sf,
+    driver::{get_child_sf, unreadable_import_error},
     input::{self, Source},
     tp::{FnSig, TypeData, TypeId},
 };
-use salsa::Database;
+use salsa::{Accumulator, Database};
 use std::collections::HashMap;
 
+/// All top-level items visible in one file, keyed by name.
 #[derive(Debug, PartialEq, Clone, salsa::SalsaValue)]
 pub struct ModuleDefs<'db> {
     pub items: HashMap<Ident<'db>, Item<'db>>,
 }
 
+/// Computes the parameter and return types of a function definition.
+/// A missing return type means the unit type `()`.
 #[salsa::tracked]
 pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig<'db> {
     let args = func.args(db).into_iter().map(|(_, tp)| tp).collect();
@@ -23,6 +32,8 @@ pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig
     FnSig { args, ret }
 }
 
+/// Collects the items defined (or imported) in one file. Imported items are
+/// merged in; later definitions shadow earlier ones with the same name.
 #[salsa::tracked]
 fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
     let mut items = HashMap::new();
@@ -48,13 +59,16 @@ fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
                 items.insert(name, item);
             }
             ast::Def::Import(name) => {
-                // 1. resolve mod filename
-                // 2. create source file
-                // 3. get defs for this source
-                // 4. append to items
-                let sf = get_child_sf(db, sf, name);
-                let defs = get_defs(db, sf);
-                items.extend(defs.items.clone());
+                // Pull the imported file's items into this file's namespace.
+                match get_child_sf(db, sf, name) {
+                    Ok(child) => {
+                        let defs = get_defs(db, child);
+                        items.extend(defs.items.clone());
+                    }
+                    Err(e) => {
+                        unreadable_import_error(db, sf, &name, &e).accumulate(db);
+                    }
+                }
             }
             ast::Def::Static {
                 name,
@@ -71,9 +85,12 @@ fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
     ModuleDefs { items }
 }
 
+/// A top-level item reachable by name.
 #[derive(Clone, Debug, PartialEq, salsa::SalsaValue)]
 pub enum Item<'db> {
     Function {
+        /// The name to emit in generated code (currently always the plain
+        /// name; kept separate for future module-qualified names).
         full_name: String,
         def: ast::FnDef<'db>,
     },
@@ -86,6 +103,7 @@ pub enum Item<'db> {
     },
 }
 
+/// Looks up a single item by name in one file (including its imports).
 #[salsa::tracked]
 pub(crate) fn get_item<'db>(
     db: &'db dyn Database,
