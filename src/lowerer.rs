@@ -488,8 +488,40 @@ impl<'a> Builder<'a> {
                 self.lower(e1, dest);
                 self.lower(e2, dest.add_offset(8));
             }
-            ExprData::Cast(expr, _) => {
-                self.lower(expr, dest);
+            ExprData::Cast(expr, tp) => {
+                let from = self.get_tp(expr);
+                match (from.data(self.db), tp.data(self.db)) {
+                    (TypeData::Primitive(f), TypeData::Primitive(t)) if f == t => {
+                        self.lower(expr, dest);
+                    }
+                    (TypeData::Primitive(f), TypeData::Primitive(t)) => {
+                        let src = self.lower_into_tmp(expr);
+                        src.load(self, f);
+                        self.push_inst(Inst::Cast { from: f, to: t });
+                        dest.store(self);
+                    }
+                    // Pointer-to-pointer and slice-to-slice casts copy the
+                    // value unchanged: pointers are all 64-bit on this
+                    // target, and slices share their layout.
+                    (TypeData::Ptr(..), TypeData::Ptr(..))
+                    | (TypeData::Slice(..), TypeData::Slice(..)) => {
+                        self.lower(expr, dest);
+                    }
+                    // An array smart-casts to a slice: a pointer to its
+                    // first element plus its length.
+                    (TypeData::Array(n, _), TypeData::Slice(..)) => {
+                        self.lower_place(expr).leave_addr(self);
+                        dest.store(self);
+                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                        dest.add_offset(8).store(self);
+                    }
+                    // ... or to a pointer to its first element.
+                    (TypeData::Array(_, _), TypeData::Ptr(..)) => {
+                        self.lower_place(expr).leave_addr(self);
+                        dest.store(self);
+                    }
+                    _ => unreachable!("type checker rejected this cast"),
+                }
             }
         }
     }

@@ -1,0 +1,49 @@
+# Casting logic (issue #17): numeric casts convert values C/Rust-style
+# instead of reinterpreting bits, pointers cast to any pointer type, and
+# arrays smart-cast into slices or pointers.
+extern fn printf(s: *uint8, n: uint8)
+
+fn main() {
+    # int -> float -> int roundtrip
+    let f = 42 as float64 in
+    printf("%d\n" as *uint8, (f as int64) as uint8);
+
+    # float -> int truncates toward zero
+    printf("%d\n" as *uint8, (2.9 as int64) as uint8);
+
+    # narrowing wraps modulo 256
+    printf("%d\n" as *uint8, (300 as uint8) as uint8);
+
+    # widening reads the whole value (used to read garbage from the slot)
+    let b = 200 as uint8 in
+    printf("%d\n" as *uint8, (b as int64) as uint8);
+
+    # negative values survive the float roundtrip
+    let neg = -5 as float64 in
+    printf("%d\n" as *uint8, (neg as int64) as uint8);
+
+    # bool casts normalize to 0/1
+    printf("%d\n" as *uint8, (5 as bool) as uint8);
+    printf("%d\n" as *uint8, (0.0 as bool) as uint8);
+
+    # comparison results are materialized as clean 0/1 values; casting one
+    # directly must not read garbage from the upper bits of a raw flag
+    printf("%d\n" as *uint8, (2.5 != 0.0) as uint8);
+    printf("%d\n" as *uint8, (2.5 == 0.0) as uint8);
+
+    # pointers cast to any other pointer type
+    let p = &b as *mut uint8 in
+    printf("%d\n" as *uint8, *p as uint8);
+
+    # string literals (arrays) smart-cast into slices and pointers
+    let s = "xyz" as []uint8 in
+    printf("%d\n" as *uint8, s[2] as uint8);
+    printf("%d\n" as *uint8, s.len as uint8);
+
+    let cp = "xyz" as *uint8 in
+    printf("%d\n" as *uint8, *cp as uint8);
+
+    # slicing an array yields a slice; casting it again is a no-op
+    let sub = "xyz"[0..3] as []uint8 in
+    printf("%d\n" as *uint8, sub[2] as uint8)
+}

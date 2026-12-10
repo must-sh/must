@@ -1,0 +1,29 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/013_casts.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 4
+
+--- BINARY STDOUT ---
+42
+2
+44
+200
+-5
+1
+0
+1
+0
+200
+122
+4
+120
+122
