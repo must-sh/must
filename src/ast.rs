@@ -108,7 +108,8 @@ pub enum ExprData<'db> {
 
     /// `*e` — dereference.
     Deref(ExprId<'db>),
-    /// `&e` — borrow.
+    /// `&e` — address of. (Must has no borrow checker, so this is plain
+    /// address-of, not a Rust-style borrow.)
     AddressOf(ExprId<'db>),
 
     Tuple(Vec<ExprId<'db>>),

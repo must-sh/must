@@ -505,23 +505,17 @@ impl<'a> Env<'a> {
     /// integer is expected (`f(1.5)` for `f(x: int64)`); without it those
     /// programs slip through type checking and crash codegen instead.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
-        let satisfies_constraint = match (self.unif_table.probe_value(var), ty.data(self.db)) {
-            // Binding to another inference variable is always fine.
-            (_, TypeData::Infer(_)) => true,
-            // Unconstrained variables accept anything.
-            (InferValue::Unbound, _) => true,
-            (InferValue::Numeric, TypeData::Primitive(tp)) => tp.is_numeric(),
-            (InferValue::Float, TypeData::Primitive(tp)) => tp.is_float(),
-            // A constrained variable can never bind to a composite type,
-            // and `bool` is not numeric.
-            _ => false,
-        };
-        if !satisfies_constraint {
-            return false;
-        }
-
         // TODO: occurs check
-
+        match (self.unif_table.probe_value(var), ty.data(self.db)) {
+            // Binding to another inference variable is always fine, and
+            // unconstrained variables accept anything.
+            (_, TypeData::Infer(_)) | (InferValue::Unbound, _) => (),
+            // A constrained variable binds only to arithmetic primitives that
+            // satisfy its constraint; `bool` and composite types are rejected.
+            (InferValue::Numeric, TypeData::Primitive(tp)) if tp.is_numeric() => (),
+            (InferValue::Float, TypeData::Primitive(tp)) if tp.is_float() => (),
+            _ => return false,
+        }
         self.unif_table
             .unify_var_value(var, InferValue::Bound(ty))
             .is_ok()
