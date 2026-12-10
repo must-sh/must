@@ -1,14 +1,18 @@
-
 extern fn printf(s: *uint8, n: uint8)
 extern fn malloc(size: uint64) -> *mut ()
 
 fn main() {
-    let data = (malloc(4), 4) as []mut uint8 in
-    data[0] = 42;
+    # Tuple casts to and from slices are no longer allowed (issue #17);
+    # pointers cast to any other pointer type and arrays smart-cast into
+    # slices instead.
+    let ptr = malloc(4) as *mut uint8 in
+    *ptr = 42;
 
-    let (ptr, len) = data as (*mut uint8, uint64) in
+    let data = [1, 2, 3, 4] as []uint8 in
 
-    printf(&"%d\n"[0], *ptr as uint8);
+    let (a, len) = (*ptr, data.len) in
+
+    printf(&"%d\n"[0], a as uint8);
     printf(&"%d\n"[0], len as uint8);
 
     printf(&"%d\n"[0], data.len as uint8)

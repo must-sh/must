@@ -453,6 +453,28 @@ impl Diagnostic {
             format!("missing else branch of type {}", tp.to_string(db)),
         )
     }
+
+    /// Reported when a cast between two types is not allowed. Only
+    /// primitive-to-primitive, pointer-to-pointer, and array-to-slice/pointer
+    /// conversions are supported.
+    pub fn invalid_cast(
+        db: &dyn Database,
+        span: Span,
+        from: TypeId,
+        to: TypeId,
+        source: Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "cannot cast from {} to {}",
+                from.to_string(db),
+                to.to_string(db)
+            ),
+        )
+    }
 }
 
 impl<'a> Env<'a> {
@@ -882,8 +904,40 @@ impl<'a> Env<'a> {
                 (TypeData::Range.wrap(db), false)
             }
             ExprData::Cast(expr, tp) => {
-                self.infer_expr(expr);
-                (tp, false)
+                let (from, _) = self.infer_expr(expr);
+                let from = self.weak_resolve(from);
+                let to = self.weak_resolve(tp);
+                let result = match (from.data(db), to.data(db)) {
+                    (TypeData::Error, _) | (_, TypeData::Error) => TypeData::Error.wrap(db),
+                    // Primitive-to-primitive: smart conversion à la C/Rust.
+                    (TypeData::Primitive(_), TypeData::Primitive(_)) => tp,
+                    // Pointers convert to any other pointer type.
+                    (TypeData::Ptr(..), TypeData::Ptr(..)) => tp,
+                    // Arrays smart-cast to slices or to pointers to their
+                    // first element, and slices to slices of the same
+                    // element type.
+                    (TypeData::Array(_, elem_from), TypeData::Slice(elem_to, _))
+                    | (TypeData::Array(_, elem_from), TypeData::Ptr(elem_to, _))
+                    | (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
+                        if self.coerce_into(elem_from, elem_to)
+                            && self.coerce_into(elem_to, elem_from) =>
+                    {
+                        tp
+                    }
+                    // An unresolved literal (numeric or float inference
+                    // variable) can be cast to any primitive; it picks its
+                    // default type later.
+                    (TypeData::Infer(_), TypeData::Primitive(_)) => tp,
+                    // The target is still an inference variable: adopt the
+                    // source type.
+                    (_, TypeData::Infer(var)) if self.bind_var(var, from) => from,
+                    _ => {
+                        Diagnostic::invalid_cast(db, e.span(db), from, to, self.source)
+                            .accumulate(db);
+                        TypeData::Error.wrap(db)
+                    }
+                };
+                (result, false)
             }
         };
         self.type_map.insert(e, tp);

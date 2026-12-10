@@ -48,6 +48,108 @@ impl bytecode::Type {
     }
 }
 
+/// Materializes a comparison result (a Cranelift `B1` value) as a
+/// one-byte `0`/`1` integer.
+///
+/// Raw `B1` values must not escape into contexts that read the whole
+/// register (call arguments, wider operations): the optimizer can forward
+/// them across stack slots, leaving garbage in the upper bits. Every
+/// `bool` in the virtual stack is therefore a materialized `I8`.
+fn materialize_bool(b: &mut FunctionBuilder, cond: ir::Value) -> ir::Value {
+    let one = b.ins().iconst(types::I8, 1);
+    let zero = b.ins().iconst(types::I8, 0);
+    b.ins().select(cond, one, zero)
+}
+
+/// Emits the instruction(s) converting `v` from primitive type `from` to
+/// `to`, following C-like conversion rules:
+///
+/// - integers widen/narrow via sign- or zero-extension/truncation depending
+///   on the source's signedness;
+/// - float-to-float conversions round to nearest (promote/demote);
+/// - float-to-int truncates toward zero and traps on NaN/out-of-range;
+/// - int/float-to-`bool` normalizes to 0/1 via a not-equal-zero comparison;
+/// - casts that do not change the machine representation (e.g. `int64` to
+///   `uint64`) are no-ops.
+pub(crate) fn emit_cast(
+    b: &mut FunctionBuilder,
+    from: bytecode::Type,
+    to: bytecode::Type,
+    v: ir::Value,
+) -> ir::Value {
+    use bytecode::Type as T;
+    use std::cmp::Ordering;
+
+    // Same type: nothing to do.
+    if from == to {
+        return v;
+    }
+    // Half- and quad-precision floats are not supported by the backend yet.
+    if matches!(from, T::Float16 | T::Float128) || matches!(to, T::Float16 | T::Float128) {
+        unimplemented!("casts involving float16/float128 are not supported yet");
+    }
+
+    let from_cl = from.as_cranelift_tp();
+    let to_cl = to.as_cranelift_tp();
+
+    // Same machine representation (e.g. `int64` to `uint64`): the bits
+    // already mean the same thing, unless a `bool` has to be normalized.
+    if from_cl == to_cl && to != T::Bool {
+        return v;
+    }
+
+    match (from.is_float(), to.is_float()) {
+        (true, true) => match from.size().cmp(&to.size()) {
+            Ordering::Less => b.ins().fpromote(to_cl, v),
+            Ordering::Greater => b.ins().fdemote(to_cl, v),
+            Ordering::Equal => b.ins().bitcast(to_cl, MemFlags::new(), v),
+        },
+        (true, false) => {
+            if to == T::Bool {
+                let zero = if from_cl == types::F32 {
+                    b.ins().f32const(0.0)
+                } else {
+                    b.ins().f64const(0.0)
+                };
+                let cond = b.ins().fcmp(FloatCC::NotEqual, v, zero);
+                materialize_bool(b, cond)
+            } else if to.is_signed() {
+                b.ins().fcvt_to_sint(to_cl, v)
+            } else {
+                b.ins().fcvt_to_uint(to_cl, v)
+            }
+        }
+        (false, true) => {
+            // `bool` is stored as a one-byte unsigned 0/1 value.
+            if from.is_signed() {
+                b.ins().fcvt_from_sint(to_cl, v)
+            } else {
+                b.ins().fcvt_from_uint(to_cl, v)
+            }
+        }
+        (false, false) => {
+            if to == T::Bool {
+                // Normalize: 0 becomes false, everything else becomes true.
+                let zero = b.ins().iconst(from_cl, 0);
+                let cond = b.ins().icmp(IntCC::NotEqual, v, zero);
+                return materialize_bool(b, cond);
+            }
+            match from.size().cmp(&to.size()) {
+                Ordering::Less => {
+                    if from.is_signed() {
+                        b.ins().sextend(to_cl, v)
+                    } else {
+                        b.ins().uextend(to_cl, v)
+                    }
+                }
+                Ordering::Greater => b.ins().ireduce(to_cl, v),
+                // Same width, different signedness: the bits are unchanged.
+                Ordering::Equal => v,
+            }
+        }
+    }
+}
+
 /// Compiles a lowered program into a relocatable object file.
 ///
 /// When `print` is set, the Cranelift IR of each function is dumped to stdout
@@ -316,6 +418,14 @@ impl Lowerer {
                                 Or => b.ins().bor(v1, v2),
                             },
                         };
+                        // Comparisons yield a `B1` flag; materialize it as a
+                        // one-byte `0`/`1` so it can safely cross stack slots
+                        // and call boundaries (see [`materialize_bool`]).
+                        let val = if matches!(binop, Eq | Lt | Gt | Le | Ge | NEq) {
+                            materialize_bool(&mut b, val)
+                        } else {
+                            val
+                        };
                         stack.push(val)
                     }
                     bytecode::Inst::Unop(unop, tp) => {
@@ -332,6 +442,11 @@ impl Lowerer {
                             ) => b.ins().fneg(v1),
                             (Neg, _) => b.ins().ineg(v1),
                         };
+                        stack.push(val)
+                    }
+                    bytecode::Inst::Cast { from, to } => {
+                        let v = stack.pop().unwrap();
+                        let val = emit_cast(&mut b, from, to, v);
                         stack.push(val)
                     }
                     bytecode::Inst::Set { id, offset } => {

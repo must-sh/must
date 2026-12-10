@@ -36,6 +36,9 @@ pub enum Inst {
     Binop(Binop, Type),
     /// Pop one value, apply the operator, push the result.
     Unop(Unop, Type),
+    /// Pop a value of primitive type `from` and convert it to `to`
+    /// (C/Rust-style numeric conversion; see [`crate::tp`]'s cast rules).
+    Cast { from: Type, to: Type },
 
     /// Pop a value and store it into stack slot `id` at `offset`.
     Set { id: usize, offset: u32 },
@@ -80,6 +83,7 @@ impl Display for Inst {
             Inst::PushBool(b) => write!(f, "push {b}"),
             Inst::Binop(op, _) => write!(f, "{op}"),
             Inst::Unop(op, _) => write!(f, "{op}"),
+            Inst::Cast { from, to } => write!(f, "cast {from:?} -> {to:?}"),
             Inst::Set { id, offset } => write!(f, "set ${id} +{offset}"),
             Inst::Get { id, offset, tp } => write!(f, "get ${id} +{offset} {:?}", tp),
             Inst::LocalAddr { id, offset } => write!(f, "addr ${id} +{offset}"),
@@ -347,6 +351,14 @@ impl Type {
         matches!(
             self,
             Type::Float16 | Type::Float32 | Type::Float64 | Type::Float128
+        )
+    }
+
+    /// Whether this is a signed integer type. `bool` is not.
+    pub fn is_signed(self) -> bool {
+        matches!(
+            self,
+            Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64 | Type::Int128
         )
     }
 
