@@ -1,0 +1,9 @@
+# Regression: the "missing arg" diagnostic must number the missing argument
+# correctly (it used to be off by one) and print the expected type readably.
+fn f(a: int64, b: int64) {
+    f(a, b)
+}
+
+fn main() {
+    f(1)
+}

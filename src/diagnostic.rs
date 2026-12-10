@@ -1,3 +1,9 @@
+//! User-facing diagnostics.
+//!
+//! Diagnostics are collected through a salsa accumulator, so they survive
+//! memoized queries and are deduplicated automatically. Rendering is done
+//! with the `ariadne` crate, which draws annotated source snippets.
+
 use std::{fmt::Display, ops::Range};
 
 use ariadne::Config;
@@ -5,11 +11,13 @@ use lalrpop_util::ParseError;
 
 use crate::{ast::Span, input};
 
+/// How severe a diagnostic is. Only errors are currently produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Severity {
     Error,
 }
 
+/// A single compiler diagnostic, pointing at a byte range in one source file.
 #[salsa::accumulator]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -22,6 +30,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// Creates an error diagnostic spanning `span` within `source`.
     pub fn error(
         db: &dyn salsa::Database,
         source: input::Source,
@@ -38,11 +47,13 @@ impl Diagnostic {
         }
     }
 
+    /// Renders this diagnostic as an `ariadne` report with an annotated
+    /// source snippet. `filename` is shown in the report header.
     pub fn as_ariadne_report<'a>(
         &self,
-        filename: &'a String,
+        filename: &'a str,
         color: bool,
-    ) -> ariadne::Report<'a, (&'a String, Range<usize>)> {
+    ) -> ariadne::Report<'a, (&'a str, Range<usize>)> {
         let mut builder = ariadne::Report::build(
             ariadne::ReportKind::Error,
             (filename, self.start_byte..self.end_byte),
@@ -59,6 +70,8 @@ impl Diagnostic {
         builder.finish()
     }
 
+    /// Converts a `lalrpop` parse error into a diagnostic with a useful
+    /// message and, where available, a list of expected tokens.
     pub fn parser_error<T: Display, E>(
         err: ParseError<usize, T, E>,
         source: input::Source,

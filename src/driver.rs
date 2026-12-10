@@ -1,13 +1,25 @@
+//! Compiler driver: walks the parsed module tree, type-checks every
+//! definition, and lowers the checked program to [`bytecode::Prog`].
+//!
+//! Imports are followed depth-first: [`type_check`] recurses into imported
+//! files, and [`compile`] flattens all modules' definitions into one program
+//! (function names are global).
+
 use std::{collections::HashMap, fs::read_to_string};
 
-use salsa::Database;
+use salsa::{Accumulator, Database};
 
 use crate::{
-    ast, bytecode, eval,
+    ast, bytecode,
+    diagnostic::Diagnostic,
+    eval,
     input::{self, Source},
     lowerer, resolve, tp,
 };
 
+/// Type-checks a source file and everything it imports.
+///
+/// Salsa-tracked, so re-running it on an unchanged module tree is free.
 #[salsa::tracked]
 pub fn type_check(db: &dyn Database, sf: input::Source) {
     let mut sources = vec![sf];
@@ -20,10 +32,14 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
                     type_check_func(db, func);
                 }
                 ast::Def::Struct(_) => (),
-                ast::Def::Import(name) => {
-                    let sf = get_child_sf(db, sf, name);
-                    type_check(db, sf);
-                }
+                ast::Def::Import(name) => match get_child_sf(db, sf, name) {
+                    Ok(child) => {
+                        type_check(db, child);
+                    }
+                    Err(e) => {
+                        unreadable_import_error(db, sf, &name, &e).accumulate(db);
+                    }
+                },
                 ast::Def::Static { tp, value, .. } => {
                     type_check_expr(db, sf, value, tp);
                 }
@@ -32,6 +48,8 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
     }
 }
 
+/// Type-checks a single function body against its signature and returns the
+/// inferred types of all its expressions.
 #[salsa::tracked]
 pub fn type_check_func<'db>(
     db: &'db dyn Database,
@@ -50,6 +68,8 @@ pub fn type_check_func<'db>(
     env.finish()
 }
 
+/// Type-checks a standalone expression (e.g. a `static` initializer)
+/// against an expected type.
 #[salsa::tracked]
 pub fn type_check_expr<'db>(
     db: &'db dyn Database,
@@ -62,6 +82,11 @@ pub fn type_check_expr<'db>(
     env.finish()
 }
 
+/// Lowers a whole module tree into a [`bytecode::Prog`].
+///
+/// Must run after [`type_check`] has succeeded; expressions are lowered using
+/// the types recorded there. Definitions from imported modules are merged
+/// into the same flat namespace.
 pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
     let mut funcs: HashMap<String, bytecode::Func> = HashMap::new();
     let mut externs: HashMap<String, bytecode::FuncSig> = HashMap::new();
@@ -85,8 +110,12 @@ pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
                 },
                 ast::Def::Struct(_) => (),
                 ast::Def::Import(ident) => {
-                    let sf = get_child_sf(db, sf, ident);
-                    sources.push(sf);
+                    // An unreadable import would have been reported by
+                    // `type_check`, which always runs before lowering; just
+                    // skip it here.
+                    if let Ok(child) = get_child_sf(db, sf, ident) {
+                        sources.push(child);
+                    }
                 }
                 ast::Def::Static {
                     name,
@@ -109,16 +138,38 @@ pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
     }
 }
 
+/// Resolves an `import` declaration to the child source file it names,
+/// relative to the importing file's directory.
+///
+/// Returns [`Err`] if the file cannot be read; callers report the error via
+/// [`unreadable_import_error`].
 pub fn get_child_sf(
     db: &(dyn Database + 'static),
     sf: input::Source,
     name: ast::StrLit<'_>,
-) -> input::Source {
+) -> Result<input::Source, std::io::Error> {
     let mut path = sf.file_name(db).clone();
     path.pop();
     path.push(name.text(db).clone());
-    let text = read_to_string(&path)
-        .unwrap_or_else(|e| panic!("could not open imported file '{}': {}", path.display(), e));
+    let text = read_to_string(&path)?;
 
-    input::Source::new(db, text.clone(), path)
+    Ok(input::Source::new(db, text, path))
+}
+
+/// Builds the diagnostic reported when an imported file cannot be read.
+///
+/// Import declarations carry no span of their own, so the error is pointed at
+/// the start of the importing file.
+pub(crate) fn unreadable_import_error(
+    db: &dyn Database,
+    sf: input::Source,
+    name: &ast::StrLit<'_>,
+    err: &std::io::Error,
+) -> Diagnostic {
+    Diagnostic::error(
+        db,
+        sf,
+        ast::Span::new(db, 0, 0),
+        format!("couldn't read imported file `{}`: {err}", name.text(db)),
+    )
 }

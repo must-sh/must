@@ -1,3 +1,10 @@
+//! Native code generation via Cranelift.
+//!
+//! [`compile`] turns a [`bytecode::Prog`] into a Cranelift object file for
+//! x86_64 Linux. The [`Lowerer`] maintains a shadow value stack that mirrors
+//! the one implied by the bytecode instructions, maps function names to
+//! [`FuncId`]s, and emits one Cranelift function per bytecode function.
+
 use std::collections::HashMap;
 
 use cranelift_codegen::{
@@ -16,6 +23,7 @@ use cranelift_object::{ObjectModule, ObjectProduct};
 use crate::{bytecode, eval};
 
 impl bytecode::Type {
+    /// Maps a bytecode primitive type to its Cranelift IR type.
     pub fn as_cranelift_tp(self) -> ir::Type {
         match self {
             bytecode::Type::Bool => types::I8,
@@ -40,6 +48,10 @@ impl bytecode::Type {
     }
 }
 
+/// Compiles a lowered program into a relocatable object file.
+///
+/// When `print` is set, the Cranelift IR of each function is dumped to stdout
+/// (useful for debugging codegen).
 pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     let mut settings_builder = settings::builder();
     settings_builder.set("opt_level", "speed").unwrap();
@@ -82,6 +94,8 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     lowerer.finish()
 }
 
+/// State for emitting one object file: the module under construction plus
+/// name-to-id maps for functions and globals.
 struct Lowerer {
     m: ObjectModule,
     fn_map: HashMap<String, FuncId>,
@@ -105,6 +119,8 @@ impl Lowerer {
         self.m.finish()
     }
 
+    /// Declares a function (exported if defined here, imported if `extern`)
+    /// and remembers its id and signature.
     fn declare_fn(&mut self, name: String, f: &bytecode::FuncSig, linkage: Linkage) {
         let sig = self.make_sig(f);
         let id = self.m.declare_function(&name, linkage, &sig).unwrap();
@@ -112,6 +128,7 @@ impl Lowerer {
         self.fn_sigs.insert(id, sig);
     }
 
+    /// Defines a global variable with statically evaluated contents.
     fn define_global(&mut self, name: String, is_mut: bool, val: &eval::Value, linkage: Linkage) {
         let id = self.m.declare_data(&name, linkage, is_mut, false).unwrap();
         self.global_map.insert(name, id);
@@ -120,6 +137,10 @@ impl Lowerer {
         self.m.define_data(id, &data_desc).unwrap();
     }
 
+    /// Builds a Cranelift signature from a bytecode [`bytecode::FuncSig`],
+    /// following the SysV-style rules encoded in [`bytecode::Abi`]: scalar
+    /// args/returns go in registers, large struct returns via a hidden
+    /// sret pointer parameter.
     fn make_sig(&mut self, f: &bytecode::FuncSig) -> Signature {
         let mut sig = self.m.make_signature();
 
@@ -144,6 +165,9 @@ impl Lowerer {
         sig
     }
 
+    /// Emits the body of one function: creates a stack slot per bytecode
+    /// variable, then interprets the bytecode instructions into Cranelift IR,
+    /// block by block.
     fn define_fn(&mut self, name: String, f: bytecode::Func) {
         let func = self.get_func_id(&name);
 
@@ -177,6 +201,8 @@ impl Lowerer {
             variable_map.insert(id, ss);
         }
 
+        // Shadow of the bytecode virtual stack; values live for the whole
+        // function and terminators only ever pop what they need.
         let mut stack = vec![];
         let fn_args = b.block_params(entry_block);
 
@@ -448,6 +474,11 @@ impl Lowerer {
         }
     }
 
+    /// Looks up a declared function by name.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name was never declared.
     fn get_func_id(&self, name: &str) -> FuncId {
         match self.fn_map.get(name) {
             Some(f) => *f,
@@ -455,10 +486,16 @@ impl Lowerer {
         }
     }
 
+    /// The Cranelift signature of a declared function.
     fn get_func_sig(&self, id: FuncId) -> &Signature {
         self.fn_sigs.get(&id).unwrap()
     }
 
+    /// Looks up a defined global by name.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name was never defined.
     fn get_global_id(&self, name: &str) -> cranelift_module::DataId {
         match self.global_map.get(name) {
             Some(f) => *f,

@@ -1,12 +1,21 @@
+//! Constant evaluation for `static` initializers.
+//!
+//! Statics must be initialized with expressions the compiler can evaluate at
+//! compile time; currently only integer literals (and casts thereof) are
+//! supported. Everything else is a `todo!()`.
+
 use salsa::Database;
 
 use crate::ast::{ExprData, ExprId};
 
+/// A statically evaluated value.
 #[derive(Debug, Clone)]
 pub enum Value {
     UInt(u64),
 }
 impl Value {
+    /// The value's little-endian byte representation, used to define the
+    /// global in the object file.
     pub(crate) fn as_bytes(&self) -> Box<[u8]> {
         match self {
             Value::UInt(n) => Box::new(n.to_le_bytes()),
@@ -14,6 +23,11 @@ impl Value {
     }
 }
 
+/// Evaluates a `static` initializer to a constant value.
+///
+/// # Panics
+///
+/// Panics on any expression form that is not yet supported.
 pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
     match e.data(db) {
         ExprData::Int(n) => Value::UInt(n),

@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/004_int_overflow.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: invalid integer literal: number too large to fit in target type
+   ╭─[ [PROJECT_ROOT]/tests/err/004_int_overflow.must:4:5 ]
+   │
+ 4 │     99999999999999999999999
+   │     ───────────┬───────────  
+   │                ╰───────────── invalid integer literal: number too large to fit in target type
+───╯
+error: aborting due to 1 error(s)

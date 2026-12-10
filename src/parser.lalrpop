@@ -1,3 +1,25 @@
+// Grammar for the Must language.
+//
+// Literal actions (strings, chars, integers) validate their input and
+// accumulate a Diagnostic instead of panicking when a token matches the
+// lexer regex but fails to parse (e.g. an integer that overflows `u64`);
+// the driver aborts compilation once any diagnostic is present.
+//
+// Expression precedence, loosest to tightest (each level recurses into the
+// next):
+//
+//   Expr0   let <pat> = <e> in <e>
+//   Expr1   <e>; <e>            (sequence)
+//   Expr3   if / while
+//   Expr5   assignment (right-associative)
+//   Expr9   && ||
+//   Expr10  == != < > <= >=
+//   Expr20  + -
+//   Expr30  * / %
+//   Expr32  as <type>           (cast)
+//   Expr35  * & ! - (unary), <start>..<end> (range)
+//   Expr40  primaries: literals, identifiers, grouping, calls, field/index
+
 use crate::ast::*;
 use crate::tp::{TypeId, TypeData};
 use crate::bytecode;
@@ -100,16 +122,56 @@ Ident: Ident<'db> = {
 }
 
 StrLit: StrLit<'db> = {
-    r#""([^"\\\x00-\x1F]|\\(["\\bnfrt/]|u[a-fA-F0-9]{4}))*""# => StrLit::new(db, unescape_json_string(<>).unwrap())
+    <l: @L> <s: r#""([^"\\\x00-\x1F]|\\(["\\bnfrt/]|u[a-fA-F0-9]{4}))*""#> <r: @R> => {
+        match unescape_json_string(s) {
+            Ok(text) => StrLit::new(db, text),
+            Err(e) => {
+                Diagnostic::error(
+                    db,
+                    source,
+                    Span::new(db, l, r),
+                    format!("invalid string literal: {e}"),
+                )
+                .accumulate(db);
+                StrLit::new(db, String::new())
+            }
+        }
+    }
 }
 
 CharLit: u8 = {
-    r"'([^'\\]|\\.)'" => {
-        parse_char_literal(<>).unwrap()
+    <l: @L> <s: r"'([^'\\]|\\.)'"> <r: @R> => {
+        match parse_char_literal(s) {
+            Ok(c) => c,
+            Err(e) => {
+                Diagnostic::error(
+                    db,
+                    source,
+                    Span::new(db, l, r),
+                    format!("invalid character literal: {e}"),
+                )
+                .accumulate(db);
+                0
+            }
+        }
     }
 };
 
-IntNum: u64 = <s: r"(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*)"> => parse_int(s).unwrap();
+IntNum: u64 = <l: @L> <s: r"(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[bB][01][01_]*|0[oO][0-7][0-7_]*|[0-9][0-9_]*)"> <r: @R> => {
+    match parse_int(s) {
+        Ok(n) => n,
+        Err(e) => {
+            Diagnostic::error(
+                db,
+                source,
+                Span::new(db, l, r),
+                format!("invalid integer literal: {e}"),
+            )
+            .accumulate(db);
+            0
+        }
+    }
+};
 
 FloatNum: StrLit<'db> = <s: r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?"> => StrLit::new(db, <>);
 

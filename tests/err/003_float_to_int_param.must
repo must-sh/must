@@ -1,0 +1,11 @@
+# Regression: passing a float where an integer is expected must be a type
+# error, not a codegen crash.
+# (Previously the float inference variable was bound to `int64` unchecked
+# and codegen hit `unreachable!` while emitting the float constant.)
+fn f(x: int64) {
+    f(x)
+}
+
+fn main() {
+    f(1.5)
+}

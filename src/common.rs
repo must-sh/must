@@ -1,5 +1,8 @@
+//! Operator enums shared by the AST, type checker, IR, and codegen.
+
 use std::fmt::Display;
 
+/// Binary operators.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum Binop {
     // Arithmetic
@@ -9,7 +12,7 @@ pub enum Binop {
     Div,
     Mod,
 
-    // Comparision
+    // Comparison
     Eq,
     Lt,
     Gt,
@@ -43,9 +46,12 @@ impl Display for Binop {
     }
 }
 
+/// Unary operators.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum Unop {
+    /// Logical negation (`!`).
     Not,
+    /// Arithmetic negation (`-`).
     Neg,
 }
 

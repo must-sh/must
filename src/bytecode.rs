@@ -1,3 +1,13 @@
+//! The compiler's intermediate representation ("bytecode").
+//!
+//! The lowerer translates type-checked AST expressions into [`Inst`]
+//! instructions over a virtual stack, grouped into basic [`Block`]s ending in
+//! a [`Terminator`]. [`Func`] bundles blocks together with the stack-slot
+//! [`Layout`]s of every local variable. [`Type`] describes primitive machine
+//! types and [`Layout`] describes how values of a type are laid out in memory
+//! (including the register/memory passing rules in [`Abi`]). This IR is what
+//! [`crate::codegen`] consumes.
+
 use std::{collections::HashMap, fmt::Display};
 
 use salsa::Database;
@@ -9,36 +19,56 @@ use crate::{
     tp::FnSig,
 };
 
+/// A single instruction of the virtual stack machine.
+///
+/// Stack discipline notes are given as comments on the groups below; the
+/// codegen in [`crate::codegen`] maintains a matching shadow stack.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum Inst {
+    /// Push an integer constant of the given primitive type.
     PushInt(u64, Type),
+    /// Push a floating-point constant of the given primitive type.
     PushFloat(f64, Type),
+    /// Push a boolean constant.
     PushBool(bool),
+    /// Pop two values, apply the operator, push the result.
     Binop(Binop, Type),
+    /// Pop one value, apply the operator, push the result.
     Unop(Unop, Type),
 
+    /// Pop a value and store it into stack slot `id` at `offset`.
     Set { id: usize, offset: u32 },
+    /// Push the value stored in stack slot `id` at `offset`.
     Get { id: usize, offset: u32, tp: Type },
+    /// Push the address of stack slot `id` at `offset`.
     LocalAddr { id: usize, offset: u32 },
 
-    // PTR ON TOP, VALUE SECOND
+    /// Indirect load through a pointer. Stack: ptr on top, value second.
     Load { offset: u32, tp: Type },
+    /// Indirect store through a pointer.
     Store { offset: u32 },
 
-    // SRC ON TOP, DST SECOND
+    /// Copy `size` bytes between two addresses. Stack: src on top, dst second.
     MemCopy { size: usize, align: u32 },
 
-    // OFFSET FIRST, PTR SECOND
+    /// Compute `ptr + offset`. Stack: offset first, ptr second.
     CapOffset,
 
+    /// Discard the top of the stack.
     Drop,
+    /// Duplicate the top of the stack.
     Dup,
 
+    /// Call the statically named function.
     Call(String),
+    /// Call the function pointer on top of the stack, popping `sig`'s
+    /// arguments beneath it.
     CallDynamic(FuncSig),
+    /// Push the address of the statically named function.
     FnAddr(String),
 
+    /// Push the address of the statically named global.
     Global(String),
 }
 
@@ -67,6 +97,8 @@ impl Display for Inst {
     }
 }
 
+/// A basic block: a sequence of instructions followed by exactly one
+/// [`Terminator`].
 #[derive(Debug, Clone)]
 pub struct Block {
     pub insts: Vec<Inst>,
@@ -91,10 +123,15 @@ impl Block {
     }
 }
 
+/// The control-flow successor(s) of a [`Block`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Terminator {
+    /// Unconditional jump to the given block.
     Jmp(usize),
+    /// Branch to the first block if the top of the stack is truthy, else the
+    /// second; pops the condition.
     Br(usize, usize),
+    /// Return, popping the function's return value(s) off the stack.
     Ret,
 }
 
@@ -108,6 +145,8 @@ impl Display for Terminator {
     }
 }
 
+/// A lowered function: its basic blocks (block 0 is the entry block), the
+/// layouts of its stack slots, and its calling signature.
 #[derive(Debug, Clone)]
 pub struct Func {
     pub blocks: Vec<Block>,
@@ -115,6 +154,7 @@ pub struct Func {
     pub sig: FuncSig,
 }
 
+/// Primitive machine types.
 #[allow(dead_code)]
 #[derive(Debug, Hash, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
@@ -138,6 +178,8 @@ pub enum Type {
     Bool,
 }
 
+/// The memory layout of a value: total size, alignment, and a structural
+/// description of its fields.
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub size: usize,
@@ -145,17 +187,26 @@ pub struct Layout {
     pub fields: Fields,
 }
 
+/// How a value of this layout is passed across a call boundary.
 #[derive(Debug, Clone)]
 pub enum Abi {
+    /// Zero-sized; passed in no registers.
     Unit,
+    /// Passed in a single register of the given primitive type.
     Scalar(Type),
+    /// Passed indirectly through memory (sret pointer).
     Struct,
 }
 
+/// Structural breakdown of a [`Layout`].
 #[derive(Debug, Clone)]
 pub enum Fields {
+    /// A primitive of this type.
     Primitive(Type),
+    /// An array with the given element layout.
     Array { stride: Box<Layout> },
+    /// A struct or tuple: per-field byte offsets and layouts, in declaration
+    /// order.
     Struct { fields: Vec<(u32, Layout)> },
 }
 
@@ -168,6 +219,7 @@ impl Layout {
         self.align
     }
 
+    /// Layout of a primitive type: size and alignment both equal its width.
     pub fn primitive(tp: Type) -> Self {
         Self {
             size: tp.size() as usize,
@@ -176,6 +228,7 @@ impl Layout {
         }
     }
 
+    /// Layout of a raw pointer (always 64-bit on the supported target).
     pub fn ptr() -> Self {
         Self {
             size: 8,
@@ -184,7 +237,9 @@ impl Layout {
         }
     }
 
-    /// Conforming to System V ABI (as Gemini says because idc really)
+    /// Computes the layout of a struct/tuple following the System V AMD64
+    /// ABI: each field is aligned to its own alignment, and the total size is
+    /// padded up to a multiple of the struct's maximum field alignment.
     pub fn strct(tps: &[Layout]) -> Self {
         let mut off = 0;
         let mut max_align = 1;
@@ -213,6 +268,7 @@ impl Layout {
         }
     }
 
+    /// Layout of a fixed-size array: `size` contiguous elements of `lt`.
     pub fn array(size: usize, lt: Layout) -> Self {
         Self {
             size: lt.size * size,
@@ -223,6 +279,9 @@ impl Layout {
         }
     }
 
+    /// Decides how values of this layout cross a call boundary, following the
+    /// SysV rule that aggregates of at most 16 bytes are passed in registers
+    /// (as an integer of matching width) and larger ones in memory.
     pub fn abi(&self) -> Abi {
         match &self.fields {
             // Base primitives just map directly to Scalar
@@ -243,6 +302,7 @@ impl Layout {
         }
     }
 
+    /// Layout of the unit type `()`.
     pub(crate) fn unit() -> Layout {
         Self {
             size: 0,
@@ -251,6 +311,7 @@ impl Layout {
         }
     }
 
+    /// If this layout is a primitive, returns its [`Type`].
     pub(crate) fn as_primitive(&self) -> Option<Type> {
         match self.fields {
             Fields::Primitive(tp) => Some(tp),
@@ -260,6 +321,7 @@ impl Layout {
 }
 
 impl Type {
+    /// Width of this primitive type in bytes.
     pub fn size(&self) -> u32 {
         match self {
             Type::Bool => 1,
@@ -279,8 +341,39 @@ impl Type {
             Type::Float128 => 16,
         }
     }
+
+    /// Whether this is a floating-point type.
+    pub fn is_float(self) -> bool {
+        matches!(
+            self,
+            Type::Float16 | Type::Float32 | Type::Float64 | Type::Float128
+        )
+    }
+
+    /// Whether this is an arithmetic type (integer or floating point).
+    /// `bool` is not numeric.
+    pub fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            Type::Int8
+                | Type::Int16
+                | Type::Int32
+                | Type::Int64
+                | Type::Int128
+                | Type::UInt8
+                | Type::UInt16
+                | Type::UInt32
+                | Type::UInt64
+                | Type::UInt128
+                | Type::Float16
+                | Type::Float32
+                | Type::Float64
+                | Type::Float128
+        )
+    }
 }
 
+/// The calling convention of a function in terms of value layouts.
 #[derive(Debug, Clone)]
 pub struct FuncSig {
     pub args: Vec<Layout>,
@@ -288,6 +381,7 @@ pub struct FuncSig {
 }
 
 impl FuncSig {
+    /// Lowers a type-level signature ([`crate::tp::FnSig`]) into layouts.
     pub fn from_ast_sig(db: &dyn Database, sig: FnSig, sf: Source) -> Self {
         let args = sig.args.into_iter().map(|tp| tp.layout(db, sf)).collect();
         let ret = sig.ret.layout(db, sf);
@@ -305,6 +399,8 @@ impl Display for Func {
     }
 }
 
+/// A whole lowered program: defined functions, imported (extern) signatures,
+/// and statically evaluated globals with their mutability.
 #[derive(Debug, Clone)]
 pub struct Prog {
     pub funcs: HashMap<String, Func>,

@@ -1,3 +1,10 @@
+//! Lowering from type-checked AST to the bytecode IR ([`crate::bytecode`]).
+//!
+//! [`Builder`] walks one function's AST and emits stack-machine instructions
+//! into basic blocks. Every expression is lowered into a [`Place`] (a stack
+//! slot, optionally through a pointer), and types/layouts are taken from the
+//! inference result produced by [`crate::driver::type_check_func`].
+
 use std::collections::HashMap;
 
 use salsa::Database;
@@ -12,23 +19,18 @@ use crate::{
     tp::{self, TypeData, TypeId, struct_fields},
 };
 
+/// A storage location in the generated code.
 #[derive(Debug, Clone, Copy)]
 pub enum Place {
-    Local {
-        id: usize,
-        offset: u32,
-    },
-    /// `id` is a local variable containing the base pointer.
-    Ref {
-        local_id: usize,
-        offset: u32,
-    },
+    /// A direct stack slot: variable `id` at byte `offset`.
+    Local { id: usize, offset: u32 },
+    /// A location behind a pointer: `id` is a local variable containing the
+    /// base pointer, and the target sits at byte `offset` from it.
+    Ref { local_id: usize, offset: u32 },
 }
 
 impl Place {
-    /// Add offset to this place.
-    ///
-    /// Panics if place is Stack.
+    /// Returns this place shifted by `x` additional bytes.
     pub fn add_offset(self, x: u32) -> Self {
         match self {
             Place::Local { id, offset } => Place::Local {
@@ -42,7 +44,8 @@ impl Place {
         }
     }
 
-    /// Emits load instructions from self to the stack.
+    /// Emits instructions that push the value stored at this place onto the
+    /// virtual stack, loaded as primitive type `tp`.
     pub fn load(self, b: &mut Builder, tp: bytecode::Type) {
         match self {
             Place::Local { id, offset } => {
@@ -59,7 +62,8 @@ impl Place {
         }
     }
 
-    /// Emits store instructions from stack to self.
+    /// Emits instructions that pop the value on top of the virtual stack and
+    /// store it at this place.
     pub fn store(self, b: &mut Builder) {
         match self {
             Place::Local { id, offset } => {
@@ -76,6 +80,8 @@ impl Place {
         }
     }
 
+    /// Emits instructions that push the *address* of this place onto the
+    /// virtual stack.
     pub fn leave_addr(self, b: &mut Builder) {
         match self {
             Place::Local { id, offset } => b.push_inst(Inst::LocalAddr { id, offset }),
@@ -91,7 +97,8 @@ impl Place {
         };
     }
 
-    /// Emits instructions to store data from self into place.
+    /// Emits instructions copying `layout`-sized data from `self` into
+    /// `dest` via an address + memcpy pair.
     pub fn copy_to(self, b: &mut Builder, dest: Self, layout: &bytecode::Layout) {
         dest.leave_addr(b);
         self.leave_addr(b);
@@ -109,6 +116,7 @@ impl Place {
     }
 }
 
+/// Lowering state for a single function.
 pub struct Builder<'a> {
     blocks: Vec<Block>,
     current_block: usize,
@@ -117,10 +125,14 @@ pub struct Builder<'a> {
     db: &'a dyn Database,
     func: ast::FnDef<'a>,
     source: Source,
+    /// Inferred type of every expression in this function, computed once up
+    /// front (the type checker is salsa-memoized, so this is cheap).
+    type_map: HashMap<ExprId<'a>, TypeId<'a>>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(db: &'a dyn Database, func: ast::FnDef<'a>) -> Self {
+        let type_map = type_check_func(db, func).type_map.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -129,22 +141,34 @@ impl<'a> Builder<'a> {
             db,
             func,
             source: func.sf(db),
+            type_map,
         }
     }
 
+    /// Appends an instruction to the current block.
     pub fn push_inst(&mut self, inst: Inst) {
         self.blocks[self.current_block].insts.push(inst);
     }
 
+    /// Looks up the inferred type of an expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the expression has no recorded type, which means type
+    /// checking was skipped or incomplete.
     pub fn get_tp(&self, e: ExprId<'a>) -> TypeId<'a> {
-        let tp_map = type_check_func(self.db, self.func).type_map.clone();
-        *tp_map.get(&e).unwrap()
+        *self
+            .type_map
+            .get(&e)
+            .expect("expression was not type-checked")
     }
 
+    /// The memory layout of an expression's type.
     pub fn get_layout_of_expr(&self, e: ExprId<'a>) -> bytecode::Layout {
         self.get_tp(e).layout(self.db, self.source)
     }
 
+    /// Lowers `e` into a fresh stack slot and returns that slot.
     pub fn lower_into_tmp(&mut self, e: ExprId<'a>) -> Place {
         let tp = self.get_tp(e);
         let x = self.new_tmp_var(tp);
@@ -152,6 +176,9 @@ impl<'a> Builder<'a> {
         x
     }
 
+    /// Lowers `e` to the storage location it denotes, without copying the
+    /// value: variables, field accesses, dereferences, and indexing resolve to
+    /// a [`Place`] the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
@@ -216,8 +243,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Lowers expression into dest, returning Place, if the expression had any
-    /// place before copying it.
+    /// Lowers `e`, storing its value into `dest`.
     pub fn lower(&mut self, e: ExprId<'a>, dest: Place) {
         match e.data(self.db) {
             ExprData::Int(n) => {
@@ -468,6 +494,12 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The byte offset of a field within values of type `tp`. Only struct
+    /// types and the synthetic `len` field of slices are supported.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `tp` is not a struct or slice, or lacks the field.
     pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
         match tp.data(self.db) {
             TypeData::Slice(_, _) => {
@@ -488,6 +520,8 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Binds a pattern's variables to storage: allocates a slot for each
+    /// variable and copies the corresponding part of `place` into it.
     pub fn lower_pat(&mut self, pat: PatternId<'a>, tp: TypeId<'a>, place: Place) {
         match pat.data(self.db) {
             PatternData::Wildcard => (),
@@ -517,16 +551,21 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Creates a new empty basic block and returns its id.
     pub fn new_block(&mut self) -> usize {
         let id = self.blocks.len();
         self.blocks.push(Block::empty());
         id
     }
 
+    /// Makes the block with id `id` the target for subsequent instructions.
     pub fn switch_to_block(&mut self, id: usize) {
         self.current_block = id;
     }
 
+    /// Lowers the function's parameters and body, producing either a
+    /// [`LoweringResult::Function`] or, for bodyless `extern` declarations,
+    /// a [`LoweringResult::Extern`].
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
@@ -587,6 +626,8 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Pops a pointer off the virtual stack into a fresh slot and returns a
+    /// [`Place::Ref`] addressing through it.
     fn store_ptr(&mut self) -> Place {
         let tmp = self.new_tmp_var_layout(bytecode::Layout::ptr());
         tmp.store(self);
@@ -597,12 +638,15 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Allocates a slot for the named variable and records it in the
+    /// variable map.
     pub fn new_var(&mut self, x: Ident<'a>, tp: TypeId<'a>) -> Place {
         let id = self.new_tmp_var(tp);
         self.variable_map.insert(x, id);
         id
     }
 
+    /// Allocates an anonymous stack slot for a value of type `tp`.
     pub fn new_tmp_var(&mut self, tp: TypeId<'a>) -> Place {
         let id = self.variables.len();
         let layout = {
@@ -613,12 +657,20 @@ impl<'a> Builder<'a> {
         Place::Local { id, offset: 0 }
     }
 
+    /// Allocates an anonymous stack slot with an explicit layout.
     pub fn new_tmp_var_layout(&mut self, layout: bytecode::Layout) -> Place {
         let id = self.variables.len();
         self.variables.push(layout);
         Place::Local { id, offset: 0 }
     }
 
+    /// Resolves a variable name to its [`Place`]. Local bindings win; names
+    /// that refer to top-level items emit an instruction that materializes
+    /// their address (a function pointer or a global's address).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the name is unbound; type checking must rule that out.
     pub fn get_var(&mut self, x: Ident<'a>) -> Place {
         if let Some(place) = self.variable_map.get(&x) {
             *place
@@ -642,8 +694,11 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The result of lowering one function definition.
 #[derive(Debug, Clone)]
 pub enum LoweringResult {
+    /// A function with a body.
     Function(Func),
+    /// A bodyless `extern` declaration: only its signature matters.
     Extern(FuncSig),
 }

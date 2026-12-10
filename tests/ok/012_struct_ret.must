@@ -1,0 +1,26 @@
+# Struct returns in both ABI shapes: <= 16 bytes goes back in a register
+# (as an integer), larger structs via a hidden sret pointer.
+struct Big {
+    a: int64,
+    b: int64,
+    c: int64,
+}
+
+struct Small {
+    x: int64,
+    y: int64,
+}
+
+fn make_big() -> Big {
+    Big.{ a = 1, b = 2, c = 3 }
+}
+
+fn make_small(a: int64) -> Small {
+    Small.{ x = a, y = a + 1 }
+}
+
+fn main() -> int64 {
+    let big = make_big() in
+    let small = make_small(41) in
+    big.a + big.b + big.c + small.x + small.y
+}
