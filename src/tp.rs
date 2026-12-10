@@ -928,9 +928,11 @@ impl<'a> Env<'a> {
                     // variable) can be cast to any primitive; it picks its
                     // default type later.
                     (TypeData::Infer(_), TypeData::Primitive(_)) => tp,
-                    // The target is still an inference variable: adopt the
-                    // source type.
-                    (_, TypeData::Infer(var)) if self.bind_var(var, from) => from,
+                    // The target cannot be an inference variable: `as`
+                    // targets are always concrete types from the source.
+                    (_, TypeData::Infer(_)) => {
+                        unreachable!("cast targets are never inference variables")
+                    }
                     _ => {
                         Diagnostic::invalid_cast(db, e.span(db), from, to, self.source)
                             .accumulate(db);

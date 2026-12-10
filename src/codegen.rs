@@ -99,10 +99,12 @@ pub(crate) fn emit_cast(
     }
 
     match (from.is_float(), to.is_float()) {
+        // Float16/Float128 are excluded above, so only F32 and F64 remain:
+        // equal sizes imply equal types, which already returned early.
         (true, true) => match from.size().cmp(&to.size()) {
             Ordering::Less => b.ins().fpromote(to_cl, v),
             Ordering::Greater => b.ins().fdemote(to_cl, v),
-            Ordering::Equal => b.ins().bitcast(to_cl, MemFlags::new(), v),
+            Ordering::Equal => unreachable!("equal-sized float types are identical"),
         },
         (true, false) => {
             if to == T::Bool {
@@ -134,6 +136,8 @@ pub(crate) fn emit_cast(
                 let cond = b.ins().icmp(IntCC::NotEqual, v, zero);
                 return materialize_bool(b, cond);
             }
+            // Same-width integer pairs share a machine representation and
+            // already returned via the `from_cl == to_cl` check above.
             match from.size().cmp(&to.size()) {
                 Ordering::Less => {
                     if from.is_signed() {
@@ -143,8 +147,7 @@ pub(crate) fn emit_cast(
                     }
                 }
                 Ordering::Greater => b.ins().ireduce(to_cl, v),
-                // Same width, different signedness: the bits are unchanged.
-                Ordering::Equal => v,
+                Ordering::Equal => unreachable!("same-width integer types share a representation"),
             }
         }
     }
@@ -418,9 +421,13 @@ impl Lowerer {
                                 Or => b.ins().bor(v1, v2),
                             },
                         };
-                        // Comparisons yield a `B1` flag; materialize it as a
-                        // one-byte `0`/`1` so it can safely cross stack slots
-                        // and call boundaries (see [`materialize_bool`]).
+                        // Comparisons yield a `B1` flag. It must be
+                        // materialized as a clean one-byte `0`/`1` before it
+                        // can cross stack slots: the optimizer forwards `B1`
+                        // values across stack stores and loads without
+                        // cleaning the upper bits, and `bool`-to-integer
+                        // casts are no-ops that would expose the garbage
+                        // (see [`materialize_bool`]).
                         let val = if matches!(binop, Eq | Lt | Gt | Le | Ge | NEq) {
                             materialize_bool(&mut b, val)
                         } else {

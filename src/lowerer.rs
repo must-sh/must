@@ -510,8 +510,7 @@ impl<'a> Builder<'a> {
                     // An array smart-casts to a slice: a pointer to its
                     // first element plus its length.
                     (TypeData::Array(n, _), TypeData::Slice(..)) => {
-                        let src = self.lower_place(expr);
-                        src.leave_addr(self);
+                        self.lower_place(expr).leave_addr(self);
                         dest.store(self);
                         self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
                         dest.add_offset(8).store(self);

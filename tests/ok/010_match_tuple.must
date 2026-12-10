@@ -2,7 +2,7 @@ extern fn printf(s: *uint8, n: uint8)
 extern fn malloc(size: uint64) -> *mut ()
 
 fn main() {
-    # Tuple casts to and from slices are no longer allowed (issue #17);
+    # Casting between tuples and slices is not supported yet (#24);
     # pointers cast to any other pointer type and arrays smart-cast into
     # slices instead.
     let ptr = malloc(4) as *mut uint8 in
