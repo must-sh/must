@@ -1,49 +1,38 @@
-# Casting logic (issue #17): numeric casts convert values C/Rust-style
-# instead of reinterpreting bits, pointers cast to any pointer type, and
-# arrays smart-cast into slices or pointers.
-extern fn printf(s: *uint8, n: uint8)
-
-fn main() {
+# Casting logic (issue #17): numeric casts convert values C/Rust-style.
+# Raw pointers are gone (issue #26), so the pointer-cast coverage of the
+# old version of this test is dropped; arrays still smart-cast into
+# slices. Each check contributes its code (101+) to the exit code when it
+# fails, so exit 0 means all checks passed. (No combination of these
+# codes sums to a multiple of 256, so a passing exit cannot mask a
+# failure.)
+fn main() -> i64 {
+    let f = 42 as f64 in
+    let b = 200 as u8 in
+    let neg = -5 as f64 in
+    let s = "xyz" as []u8 in
+    let sub = "xyz"[0..3] as []u8 in
     # int -> float -> int roundtrip
-    let f = 42 as float64 in
-    printf("%d\n" as *uint8, (f as int64) as uint8);
-
+    let c1 = if (f as i64) as u8 != 42 { 101 } else { 0 } in
     # float -> int truncates toward zero
-    printf("%d\n" as *uint8, (2.9 as int64) as uint8);
-
+    let c2 = if (2.9 as i64) as u8 != 2 { 102 } else { 0 } in
     # narrowing wraps modulo 256
-    printf("%d\n" as *uint8, (300 as uint8) as uint8);
-
+    let c3 = if (300 as u8) as u8 != 44 { 103 } else { 0 } in
     # widening reads the whole value (used to read garbage from the slot)
-    let b = 200 as uint8 in
-    printf("%d\n" as *uint8, (b as int64) as uint8);
-
+    let c4 = if (b as i64) as u8 != 200 { 104 } else { 0 } in
     # negative values survive the float roundtrip
-    let neg = -5 as float64 in
-    printf("%d\n" as *uint8, (neg as int64) as uint8);
-
+    let c5 = if (neg as i64) as u8 != 251 { 105 } else { 0 } in
     # bool casts normalize to 0/1
-    printf("%d\n" as *uint8, (5 as bool) as uint8);
-    printf("%d\n" as *uint8, (0.0 as bool) as uint8);
-
+    let c6 = if (5 as bool) as u8 != 1 { 106 } else { 0 } in
+    let c7 = if (0.0 as bool) as u8 != 0 { 107 } else { 0 } in
     # comparison results are materialized as clean 0/1 values; casting one
     # directly must not read garbage from the upper bits of a raw flag
-    printf("%d\n" as *uint8, (2.5 != 0.0) as uint8);
-    printf("%d\n" as *uint8, (2.5 == 0.0) as uint8);
-
-    # pointers cast to any other pointer type
-    let p = &b as *mut uint8 in
-    printf("%d\n" as *uint8, *p as uint8);
-
-    # string literals (arrays) smart-cast into slices and pointers
-    let s = "xyz" as []uint8 in
-    printf("%d\n" as *uint8, s[2] as uint8);
-    printf("%d\n" as *uint8, s.len as uint8);
-
-    let cp = "xyz" as *uint8 in
-    printf("%d\n" as *uint8, *cp as uint8);
-
+    let c8 = if (2.5 != 0.0) as u8 != 1 { 108 } else { 0 } in
+    let c9 = if (2.5 == 0.0) as u8 != 0 { 109 } else { 0 } in
+    # string literals (arrays) smart-cast into slices; the array type
+    # includes the NUL terminator, so "xyz" has length 4
+    let c10 = if s[2] as i64 != 'z' as i64 { 110 } else { 0 } in
+    let c11 = if s.len as i64 != 4 { 111 } else { 0 } in
     # slicing an array yields a slice; casting it again is a no-op
-    let sub = "xyz"[0..3] as []uint8 in
-    printf("%d\n" as *uint8, sub[2] as uint8)
+    let c12 = if sub[2] as i64 != 'z' as i64 { 112 } else { 0 } in
+    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12
 }

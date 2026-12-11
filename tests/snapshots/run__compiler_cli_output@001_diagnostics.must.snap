@@ -15,6 +15,6 @@ Error: unexpected token: =
    │             ┬  
    │             ╰── unexpected token: =
    │ 
-   │ Note: expected one of: string literal, char literal, integer literal, float literal, identifier, !, &, (, *, -, [, false, if, let, true, while
+   │ Note: expected one of: string literal, char literal, integer literal, float literal, identifier, !, &, (, -, .{, [, false, if, let, true, while
 ───╯
 error: aborting due to 1 error(s)

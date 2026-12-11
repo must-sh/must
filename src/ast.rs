@@ -32,8 +32,8 @@ pub struct File<'db> {
 pub enum Def<'db> {
     /// `fn name(args) -> ret { body }` (also `extern fn`).
     Fn(FnDef<'db>),
-    /// `struct Name { field: type, ... }`.
-    Struct(StructDef<'db>),
+    /// `type Name = <type_expr>` — a named type definition.
+    Type(TypeDef<'db>),
     /// `import "path"` — pulls another file's definitions into scope.
     Import(StrLit<'db>),
     /// `static [mut] name: type = value`.
@@ -45,15 +45,17 @@ pub enum Def<'db> {
     },
 }
 
-/// A `struct` definition: name, field names, and field types.
+/// A `type` definition: `type Name = <type_expr>`. The right-hand side is
+/// usually an anonymous struct (`. { field: type, ... }`), but any type
+/// expression is allowed; named types behave as transparent aliases.
 #[salsa::tracked(debug)]
-pub struct StructDef<'db> {
+pub struct TypeDef<'db> {
     #[returns(clone)]
     pub name: Ident<'db>,
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
-    pub fields: Vec<(Ident<'db>, TypeId<'db>)>,
+    pub tp: TypeId<'db>,
     #[returns(clone)]
     pub sf: Source,
 }
@@ -106,18 +108,20 @@ pub enum ExprData<'db> {
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
 
-    /// `*e` — dereference.
-    Deref(ExprId<'db>),
-    /// `&e` — address of. (Must has no borrow checker, so this is plain
-    /// address-of, not a Rust-style borrow.)
+    /// `&e` — creates a capability (a bounds-checked reference) to `e`.
+    /// Must has no borrow checker, so this is plain address-of, not a
+    /// Rust-style borrow. The result is a slice-like capability: over the
+    /// whole array for `[N; T]`, or over a single element otherwise.
     AddressOf(ExprId<'db>),
 
     Tuple(Vec<ExprId<'db>>),
     /// `e1; e2` — evaluate `e1` for effect, then `e2`.
     Seq(ExprId<'db>, ExprId<'db>),
 
-    /// `Name.{ field = expr, ... }`.
-    Struct(Ident<'db>, Vec<(Ident<'db>, ExprId<'db>)>),
+    /// `Name.{ field = expr, ... }` or anonymous `.{ field = expr, ... }`.
+    /// The `Option` name makes the literal's type either the named type or
+    /// an anonymous struct built from the fields.
+    Struct(Option<Ident<'db>>, Vec<(Ident<'db>, ExprId<'db>)>),
     Field(ExprId<'db>, Ident<'db>),
 
     Array(Vec<ExprId<'db>>),
@@ -154,7 +158,7 @@ pub enum PatternData<'db> {
     Tuple(Vec<PatternId<'db>>),
 }
 
-/// An interned identifier (variable, function, field, or struct name).
+/// An interned identifier (variable, function, field, or type name).
 #[salsa::interned(debug)]
 pub struct Ident {
     #[returns(ref)]

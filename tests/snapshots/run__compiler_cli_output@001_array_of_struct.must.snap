@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: combined_output
+expression: sanitize_output(&combined_output)
 input_file: tests/ok/001_array_of_struct.must
 ---
 COMPILER EXIT CODE: 0

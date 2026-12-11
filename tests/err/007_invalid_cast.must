@@ -1,12 +1,9 @@
 # Casting between unrelated types is rejected (issue #17): only
-# primitive-to-primitive, pointer-to-pointer, and array-to-slice/pointer
-# conversions are allowed.
-struct Point {
-    x: int64,
-    y: int64
-}
+# primitive-to-primitive and array-to-slice conversions are allowed.
+# (Raw pointers are gone as of issue #26.)
+type Point = .{ x: i64, y: i64 }
 
 fn main() {
     let p = Point.{x = 1, y = 2} in
-    p as int64
+    p as i64
 }

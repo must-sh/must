@@ -31,7 +31,12 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
                 ast::Def::Fn(func) => {
                     type_check_func(db, func);
                 }
-                ast::Def::Struct(_) => (),
+                ast::Def::Type(tp_def) => {
+                    // Validate the right-hand side: every named type in it
+                    // must resolve, and the chain of definitions must be
+                    // acyclic.
+                    tp::check_type(db, sf, tp_def.span(db), tp_def.tp(db), &mut vec![]);
+                }
                 ast::Def::Import(name) => match get_child_sf(db, sf, name) {
                     Ok(child) => {
                         type_check(db, child);
@@ -41,6 +46,7 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
                     }
                 },
                 ast::Def::Static { tp, value, .. } => {
+                    tp::check_type(db, sf, value.span(db), tp, &mut vec![]);
                     type_check_expr(db, sf, value, tp);
                 }
             }
@@ -57,10 +63,14 @@ pub fn type_check_func<'db>(
 ) -> tp::InferenceResult<'db> {
     let mut env: tp::Env = tp::Env::new(db, func.sf(db));
     for (arg, tp) in func.args(db) {
+        // Validate source-level type names in the signature; undefined or
+        // cyclic ones are reported here rather than crashing layout later.
+        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![]);
         let bindings = env.check_pat(arg, tp);
         env.extend(bindings);
     }
     let ret_tp = resolve::parse_fn_signature(db, func).ret;
+    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![]);
     match func.body(db) {
         Some(body) => env.check_expr(body, ret_tp, false),
         None => assert!(func.is_ext(db)),
@@ -108,7 +118,7 @@ pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
                         externs.insert(name, sig);
                     }
                 },
-                ast::Def::Struct(_) => (),
+                ast::Def::Type(_) => (),
                 ast::Def::Import(ident) => {
                     // An unreadable import would have been reported by
                     // `type_check`, which always runs before lowering; just

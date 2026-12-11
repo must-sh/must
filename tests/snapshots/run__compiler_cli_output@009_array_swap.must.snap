@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: combined_output
+expression: sanitize_output(&combined_output)
 input_file: tests/ok/009_array_swap.must
 ---
 COMPILER EXIT CODE: 0
@@ -13,5 +13,3 @@ COMPILER EXIT CODE: 0
 BINARY EXIT CODE: 2
 
 --- BINARY STDOUT ---
-2
-0

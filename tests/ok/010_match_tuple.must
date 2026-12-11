@@ -1,19 +1,9 @@
-extern fn printf(s: *uint8, n: uint8)
-extern fn malloc(size: uint64) -> *mut ()
-
-fn main() {
-    # Casting between tuples and slices is not supported yet (#24);
-    # pointers cast to any other pointer type and arrays smart-cast into
-    # slices instead.
-    let ptr = malloc(4) as *mut uint8 in
-    *ptr = 42;
-
-    let data = [1, 2, 3, 4] as []uint8 in
-
-    let (a, len) = (*ptr, data.len) in
-
-    printf(&"%d\n"[0], a as uint8);
-    printf(&"%d\n"[0], len as uint8);
-
-    printf(&"%d\n"[0], data.len as uint8)
+# Casting between tuples and slices is not supported yet (#24);
+# arrays smart-cast into slices instead. The old pointer-based version
+# of this test is gone with raw pointers (issue #26 defers raw C
+# pointers to a library construct).
+fn main() -> i64 {
+    let data = [1, 2, 3, 4] as []u8 in
+    let (a, len) = (data[0], data.len) in
+    a as i64 + len as i64 * 10
 }

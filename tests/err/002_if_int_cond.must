@@ -1,7 +1,7 @@
 # Regression: an integer used as a condition must be rejected.
 # (Previously the numeric inference variable was allowed to bind to `bool`,
 # so `if 1 { ... }` slipped through type checking.)
-fn main() -> int64 {
+fn main() -> i64 {
     if 1 {
         0
     } else {

@@ -1,22 +1,14 @@
+type S = .{ x: i64, y: i64 }
 
-struct S {
-    x: int64,
-    y: int64,
-}
+type T = .{ s: S, b: bool, id: i64 }
 
-struct T {
-    s: S,
-    b: bool,
-    id: int64,
-}
-
-fn modify(t: *mut T) {
-    (*t).b = true
+fn modify(t: []mut T) {
+    t[0].b = true
 }
 
 fn main() -> bool {
-    let s = S .{ x = 3, y = 13 } in
-    let mut t = T .{ s = s, b = false, id = 0 } in
+    let s = S.{ x = 3, y = 13 } in
+    let mut t = T.{ s = s, b = false, id = 0 } in
     modify(&t);
     t.b
 }

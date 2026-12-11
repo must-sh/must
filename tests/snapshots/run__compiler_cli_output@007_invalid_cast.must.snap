@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: cannot cast from Point to Int64
-    ╭─[ [PROJECT_ROOT]/tests/err/007_invalid_cast.must:11:5 ]
-    │
- 11 │     p as int64
-    │     ─────┬────  
-    │          ╰────── cannot cast from Point to Int64
-────╯
+Error: cannot cast from .{ x: i64, y: i64 } to i64
+   ╭─[ [PROJECT_ROOT]/tests/err/007_invalid_cast.must:8:5 ]
+   │
+ 8 │     p as i64
+   │     ────┬───  
+   │         ╰───── cannot cast from .{ x: i64, y: i64 } to i64
+───╯
 error: aborting due to 1 error(s)

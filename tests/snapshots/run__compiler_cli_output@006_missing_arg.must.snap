@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: missing arg #2 of type Int64
+Error: missing arg #2 of type i64
    ╭─[ [PROJECT_ROOT]/tests/err/006_missing_arg.must:8:5 ]
    │
  8 │     f(1)
    │     ──┬─  
-   │       ╰─── missing arg #2 of type Int64
+   │       ╰─── missing arg #2 of type i64
 ───╯
 error: aborting due to 1 error(s)

@@ -1,25 +1,25 @@
 # Struct returns in both ABI shapes: <= 16 bytes goes back in a register
 # (as an integer), larger structs via a hidden sret pointer.
-struct Big {
-    a: int64,
-    b: int64,
-    c: int64,
+type Big = .{
+    a: i64,
+    b: i64,
+    c: i64,
 }
 
-struct Small {
-    x: int64,
-    y: int64,
+type Small = .{
+    x: i64,
+    y: i64,
 }
 
 fn make_big() -> Big {
     Big.{ a = 1, b = 2, c = 3 }
 }
 
-fn make_small(a: int64) -> Small {
+fn make_small(a: i64) -> Small {
     Small.{ x = a, y = a + 1 }
 }
 
-fn main() -> int64 {
+fn main() -> i64 {
     let big = make_big() in
     let small = make_small(41) in
     big.a + big.b + big.c + small.x + small.y

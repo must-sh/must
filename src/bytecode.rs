@@ -325,6 +325,28 @@ impl Layout {
 }
 
 impl Type {
+    /// The language-level name of this primitive type (e.g. `i32`, `f64`),
+    /// as written in source and shown in diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            Type::Int8 => "i8",
+            Type::Int16 => "i16",
+            Type::Int32 => "i32",
+            Type::Int64 => "i64",
+            Type::Int128 => "i128",
+            Type::UInt8 => "u8",
+            Type::UInt16 => "u16",
+            Type::UInt32 => "u32",
+            Type::UInt64 => "u64",
+            Type::UInt128 => "u128",
+            Type::Float16 => "f16",
+            Type::Float32 => "f32",
+            Type::Float64 => "f64",
+            Type::Float128 => "f128",
+            Type::Bool => "bool",
+        }
+    }
+
     /// Width of this primitive type in bytes.
     pub fn size(&self) -> u32 {
         match self {

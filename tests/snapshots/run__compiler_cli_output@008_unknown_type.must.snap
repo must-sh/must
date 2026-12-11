@@ -1,0 +1,25 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/008_unknown_type.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: unknown type: Foo
+   ╭─[ [PROJECT_ROOT]/tests/err/008_unknown_type.must:3:4 ]
+   │
+ 3 │ fn f(x: Foo) {
+   │    ┬  
+   │    ╰── unknown type: Foo
+───╯
+Error: type mismatch: expected (), found Foo
+   ╭─[ [PROJECT_ROOT]/tests/err/008_unknown_type.must:4:5 ]
+   │
+ 4 │     x
+   │     ┬  
+   │     ╰── type mismatch: expected (), found Foo
+───╯
+error: aborting due to 2 error(s)

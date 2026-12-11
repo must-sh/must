@@ -1,14 +1,13 @@
-extern fn printf(s: *uint8, n: int64)
-
-fn swap(x: *mut int64, y: *mut int64) {
-    let tmp = *x in
-    *x = *y;
-    *y = tmp
+fn swap(x: []mut i64, y: []mut i64) {
+    let tmp = x[0] in
+    x[0] = y[0];
+    y[0] = tmp
 }
 
-fn main() {
+# Verified through the exit code (no `printf` without raw pointers, see
+# 005): [0, 1, 2, 3] with elements 0 and 2 swapped yields 2 + 0*10 = 2.
+fn main() -> i64 {
     let mut data = [0, 1, 2, 3] in
     swap(&data[0], &data[2]);
-    printf(&"%d\n"[0], data[0]);
-    printf(&"%d\n"[0], data[2])
+    data[0] + data[2] * 10
 }

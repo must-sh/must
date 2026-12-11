@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: type mismatch: expected Int64, found ?0
+Error: type mismatch: expected i64, found ?0
     ╭─[ [PROJECT_ROOT]/tests/err/003_float_to_int_param.must:10:7 ]
     │
  10 │     f(1.5)
     │       ─┬─  
-    │        ╰─── type mismatch: expected Int64, found ?0
+    │        ╰─── type mismatch: expected i64, found ?0
 ────╯
 error: aborting due to 1 error(s)

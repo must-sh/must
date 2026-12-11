@@ -1,0 +1,7 @@
+# Regression: a cyclic type definition must produce a diagnostic instead
+# of overflowing the stack (issue #26).
+type A = .{ x: A }
+
+fn main() {
+    ()
+}

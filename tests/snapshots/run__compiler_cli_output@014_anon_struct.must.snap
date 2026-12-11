@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: combined_output
-input_file: tests/ok/007_ptr.must
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/014_anon_struct.must
 ---
 COMPILER EXIT CODE: 0
 
@@ -10,6 +10,6 @@ COMPILER EXIT CODE: 0
 --- COMPILER STDERR ---
 
 
-BINARY EXIT CODE: 13
+BINARY EXIT CODE: 30
 
 --- BINARY STDOUT ---
