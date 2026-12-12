@@ -1,0 +1,46 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/011_generic_types.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: cyclic type definition: Inf
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:26:6 ]
+    │
+ 26 │ type Inf[T] = .{ next: Inf[T] }
+    │      ─┬─  
+    │       ╰─── cyclic type definition: Inf
+────╯
+Error: type `Option` expects 1 type argument, got 2
+   ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:9:4 ]
+   │
+ 9 │ fn wrong_arity(o: Option[i64, u8]) -> i64 { 0 }
+   │    ─────┬─────  
+   │         ╰─────── type `Option` expects 1 type argument, got 2
+───╯
+Error: generic type `Option` requires 1 type argument: write `Option[_]`
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:12:4 ]
+    │
+ 12 │ fn bare(o: Option) -> i64 { 0 }
+    │    ──┬─  
+    │      ╰─── generic type `Option` requires 1 type argument: write `Option[_]`
+────╯
+Error: unknown type: T
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:15:4 ]
+    │
+ 15 │ fn unbound_param(o: Option[T]) -> i64 { 0 }
+    │    ──────┬──────  
+    │          ╰──────── unknown type: T
+────╯
+Error: type mismatch: expected Option[u8], found Option[i64]
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:22:15 ]
+    │
+ 22 │     tag_of_u8(o)
+    │               ┬  
+    │               ╰── type mismatch: expected Option[u8], found Option[i64]
+────╯
+error: aborting due to 5 error(s)

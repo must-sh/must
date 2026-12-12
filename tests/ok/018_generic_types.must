@@ -1,0 +1,52 @@
+# Generic types (issue #8): `type Name[T, ...] = ...` defines a family of
+# types parameterized by type arguments. Use sites apply concrete
+# arguments (`Option[i64]`). Each instantiation is nominal, like a named
+# type: anonymous values coerce in field by field, but an instantiation
+# never coerces back out, and `Option[i64]` is never the same type as
+# `Option[u8]` (see err/011 for the rejected directions).
+type ptr = u64
+type Option[T] = .{ value: T, tag: u64 }
+type Pair[A, B] = .{ fst: A, snd: B }
+type Box[T] = .{ inner: Option[T] }
+# A type parameter need not affect the layout (phantom parameter):
+type U64[T] = u64
+
+extern fn printf(s: ptr, n: i64)
+
+fn get_value(o: Option[i64]) -> i64 {
+    o.value
+}
+
+fn get_tag(o: Option[u8]) -> u64 {
+    o.tag
+}
+
+fn pair_sum(p: Pair[i64, u8]) -> i64 {
+    p.fst + p.snd as i64
+}
+
+fn unwrap(b: Box[i64]) -> i64 {
+    b.inner.value
+}
+
+fn as_u64(x: U64[i64]) -> u64 {
+    x as u64
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    # an anonymous struct coerces into an instantiation, field by field
+    let o = .{ value = 41, tag = 2 } in
+    printf(fmt, get_value(o));
+    # ... and the two instantiations of `Option` are distinct types
+    let t = .{ value = 7, tag = 3 } in
+    printf(fmt, get_tag(t) as i64);
+    let p = .{ fst = 20, snd = 22 } in
+    printf(fmt, pair_sum(p));
+    # nested instantiation: `Box[i64]` expands to `.{ inner: Option[i64] }`
+    let b = .{ inner = .{ value = 5, tag = 0 } } in
+    printf(fmt, unwrap(b));
+    # a phantom parameter: `U64[i64]` is just `u64` underneath
+    printf(fmt, as_u64(9) as i64);
+    0
+}

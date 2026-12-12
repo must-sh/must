@@ -1,0 +1,26 @@
+# Generic type errors (issue #8): an instantiation must name a generic
+# definition with exactly its number of type arguments, type parameters
+# are only in scope inside their own definition, instantiations are
+# nominal (distinct from each other and from the definition), and an
+# instantiation must not be cyclic (ok/018 shows the accepted forms).
+type Option[T] = .{ value: T, tag: u64 }
+
+# wrong number of type arguments
+fn wrong_arity(o: Option[i64, u8]) -> i64 { 0 }
+
+# generic type used without its type arguments
+fn bare(o: Option) -> i64 { 0 }
+
+# a type parameter is only in scope inside its own definition
+fn unbound_param(o: Option[T]) -> i64 { 0 }
+
+# instantiations are nominal: Option[i64] is not Option[u8]
+fn get_i64() -> Option[i64] { .{ value = 1, tag = 0 } }
+fn tag_of_u8(o: Option[u8]) -> u64 { o.tag }
+fn bad_call() -> u64 {
+    let o = get_i64() in
+    tag_of_u8(o)
+}
+
+# cyclic instantiation
+type Inf[T] = .{ next: Inf[T] }

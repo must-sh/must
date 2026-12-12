@@ -16,6 +16,17 @@
 //! pointer, an anonymous struct becomes a named struct), but a named value
 //! never coerces back out. Crossing the boundary requires an explicit `as`
 //! cast. See [`Env::coerce_into`] for the full rules.
+//!
+//! Generic types ([`TypeData::App`], introduced by `type Name[T, ...] = ...`,
+//! issue #8) are named types with type parameters. Use sites apply concrete
+//! arguments (`Option[i64]`), which substitute the parameters in the
+//! definition; each instantiation is nominal like a named type — an
+//! anonymous struct coerces into `Option[i64]`, but an instantiation never
+//! coerces back out, and `Option[i64]` is never the same type as
+//! `Option[u8]`. Type parameters may be used anywhere in the definition
+//! (their layout is only computed once the instantiation is concrete);
+//! what must never depend on a type parameter is generated code — see the
+//! type-erasure rules for generic functions.
 
 use std::{collections::HashMap, marker::PhantomData};
 
@@ -23,7 +34,7 @@ use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
 
 use crate::{
-    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span},
+    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
     bytecode::{self, Type::UInt8},
     diagnostic::Diagnostic,
     input::Source,
@@ -149,6 +160,16 @@ pub enum TypeData<'db> {
     /// lookup, and inference constraints, and [`Env::zonk`] expands named
     /// types away in the final inferred types handed to the lowerer.
     Var(Ident<'db>),
+    /// A generic type instantiation (`Name[A, B]`), applying the type
+    /// arguments `A`, `B` to the type parameters of the generic definition
+    /// `Name` (`type Name[T, U] = ...`). Instantiations are nominal like
+    /// named types: `Name[A, B]` is only the same type as itself — never
+    /// the same as another instantiation, even with identical arguments
+    /// spelled differently — and it never coerces back out. The definition
+    /// is used for layout (after substituting the arguments) and field
+    /// lookup; [`Env::zonk`] expands instantiations away in the final
+    /// inferred types handed to the lowerer.
+    App(Ident<'db>, Vec<TypeId<'db>>),
     /// A fixed-size array `[N; T]`.
     Array(usize, TypeId<'db>),
 }
@@ -196,6 +217,14 @@ impl<'db> TypeData<'db> {
                     .join(", ")
             ),
             TypeData::Var(ident) => ident.text(db).clone(),
+            TypeData::App(ident, args) => format!(
+                "{}[{}]",
+                ident.text(db),
+                args.iter()
+                    .map(|tp| tp.to_string(db))
+                    .collect::<Vec<String>>()
+                    .join(", ")
+            ),
             TypeData::Array(n, tp) => format!("[{}]{}", n, tp.to_string(db)),
         }
     }
@@ -236,43 +265,140 @@ impl<'db> TypeId<'db> {
                     .unwrap_or_else(|| panic!("type '{}' is not a defined type", tv.text(db)));
                 expanded.layout(db, sf)
             }
+            TypeData::App(..) => {
+                // Instantiations expand to their substituted definition;
+                // the panic is a backstop — `check_type` rejects unknown,
+                // cyclic, and wrongly-arity'd names before lowering runs.
+                let expanded = expand_type(db, sf, *self)
+                    .unwrap_or_else(|| panic!("generic type instantiation is invalid"));
+                expanded.layout(db, sf)
+            }
             TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, sf)),
         }
     }
 }
 
-/// Looks up the right-hand side of a `type Name = ...` definition.
+/// Looks up a `type Name[...] = ...` definition by name.
 ///
 /// Returns `None` if `name` does not name a type definition.
-pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> Option<TypeId<'a>> {
+pub fn named_type_def<'a>(
+    db: &'a dyn Database,
+    sf: Source,
+    name: Ident<'a>,
+) -> Option<TypeDef<'a>> {
     match resolve::get_item(db, sf, name) {
-        Some(Item::Type { def, .. }) => Some(def.tp(db)),
+        Some(Item::Type { def, .. }) => Some(*def),
         _ => None,
     }
 }
 
-/// Expands `tp` through any chain of `type` alias definitions until a
-/// non-`Var` type is reached.
+/// Looks up the right-hand side of a `type Name[...] = ...` definition.
 ///
-/// Returns `None` if the chain passes through a name that does not resolve
-/// or if it is cyclic.
+/// Returns `None` if `name` does not name a type definition.
+pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> Option<TypeId<'a>> {
+    named_type_def(db, sf, name).map(|def| def.tp(db))
+}
+
+/// Substitutes a generic type definition's type parameters with concrete
+/// type arguments.
+///
+/// Walks `tp` and replaces every [`TypeData::Var`] naming one of `params`
+/// with the corresponding entry of `args`. Named types, inference
+/// variables, and primitives are left alone. Instantiation stays lazy:
+/// nested generic names appear as arguments but are not expanded here, so
+/// a cyclic definition cannot make substitution loop.
+pub fn subst_params<'a>(
+    db: &'a dyn Database,
+    tp: TypeId<'a>,
+    params: &[Ident<'a>],
+    args: &[TypeId<'a>],
+) -> TypeId<'a> {
+    match tp.data(db) {
+        TypeData::Var(id) => match params.iter().position(|p| *p == id) {
+            Some(i) => args[i],
+            None => tp,
+        },
+        TypeData::Struct(fields) => TypeData::Struct(
+            fields
+                .into_iter()
+                .map(|(n, tp)| (n, subst_params(db, tp, params, args)))
+                .collect(),
+        )
+        .wrap(db),
+        TypeData::Slice(tp, is_mut) => {
+            TypeData::Slice(subst_params(db, tp, params, args), is_mut).wrap(db)
+        }
+        TypeData::Tuple(tps) => TypeData::Tuple(
+            tps.into_iter()
+                .map(|tp| subst_params(db, tp, params, args))
+                .collect(),
+        )
+        .wrap(db),
+        TypeData::Array(n, tp) => TypeData::Array(n, subst_params(db, tp, params, args)).wrap(db),
+        TypeData::Fn(sig) => {
+            let fn_args = sig
+                .args
+                .into_iter()
+                .map(|tp| subst_params(db, tp, params, args))
+                .collect();
+            let ret = subst_params(db, sig.ret, params, args);
+            TypeData::Fn(FnSig { args: fn_args, ret }).wrap(db)
+        }
+        TypeData::App(id, inner_args) => TypeData::App(
+            id,
+            inner_args
+                .into_iter()
+                .map(|tp| subst_params(db, tp, params, args))
+                .collect(),
+        )
+        .wrap(db),
+        // Error, Infer, Primitive, Range: nothing to substitute.
+        _ => tp,
+    }
+}
+
+/// Expands `tp` through any chain of `type` alias definitions and generic
+/// instantiations until a concrete type is reached.
+///
+/// Returns `None` if the chain passes through a name that does not resolve,
+/// a generic name whose instantiation has the wrong arity, or a cycle.
 pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Option<TypeId<'a>> {
     let mut seen: Vec<Ident<'a>> = vec![];
     let mut tp = tp;
-    while let TypeData::Var(id) = tp.data(db) {
-        if seen.contains(&id) {
-            return None;
+    loop {
+        match tp.data(db) {
+            TypeData::Var(id) => {
+                if seen.contains(&id) {
+                    return None;
+                }
+                seen.push(id);
+                tp = named_type_tp(db, sf, id)?;
+            }
+            TypeData::App(id, args) => {
+                if seen.contains(&id) {
+                    return None;
+                }
+                seen.push(id);
+                let def = named_type_def(db, sf, id)?;
+                let def_params = def.params(db);
+                if def_params.len() != args.len() {
+                    return None;
+                }
+                tp = subst_params(db, def.tp(db), &def_params, &args);
+            }
+            _ => return Some(tp),
         }
-        seen.push(id);
-        tp = named_type_tp(db, sf, id)?;
     }
-    Some(tp)
 }
 
 /// Validates a type expression taken from source: every [`TypeData::Var`]
-/// must name a type definition, and the chain of definitions must be
-/// acyclic. Reports [`Diagnostic::unknown_type`] or
-/// [`Diagnostic::cyclic_type`] (pointed at `span`) otherwise.
+/// must name a type definition (or be one of `params`, the type parameters
+/// of the generic definition being validated), every [`TypeData::App`]
+/// must name a generic definition applied to exactly its number of type
+/// parameters, and the chain of definitions must be acyclic. Reports
+/// [`Diagnostic::unknown_type`], [`Diagnostic::wrong_type_args`],
+/// [`Diagnostic::unapplied_type`], or [`Diagnostic::cyclic_type`] (pointed
+/// at `span`) otherwise.
 ///
 /// `seen` tracks the definitions on the current recursion path, so a name
 /// reached twice along one path is a cycle, while a name reached from two
@@ -283,40 +409,85 @@ pub fn check_type<'a>(
     span: Span,
     tp: TypeId<'a>,
     seen: &mut Vec<Ident<'a>>,
+    params: &[Ident<'a>],
 ) {
     match tp.data(db) {
         TypeData::Var(id) => {
+            // A type parameter of the enclosing generic definition is
+            // bound; there is no definition to resolve it to.
+            if params.contains(&id) {
+                return;
+            }
             if seen.contains(&id) {
                 Diagnostic::cyclic_type(db, span, id, sf).accumulate(db);
                 return;
             }
-            match named_type_tp(db, sf, id) {
+            match named_type_def(db, sf, id) {
                 None => Diagnostic::unknown_type(db, span, id, sf).accumulate(db),
-                Some(def_tp) => {
+                Some(def) => {
+                    let arity = def.params(db).len();
+                    if arity > 0 {
+                        // A generic type used without its type arguments.
+                        Diagnostic::unapplied_type(db, span, id, arity, sf).accumulate(db);
+                        return;
+                    }
                     seen.push(id);
-                    check_type(db, sf, span, def_tp, seen);
+                    check_type(db, sf, span, def.tp(db), seen, params);
+                    seen.pop();
+                }
+            }
+        }
+        TypeData::App(id, args) => {
+            if seen.contains(&id) {
+                Diagnostic::cyclic_type(db, span, id, sf).accumulate(db);
+                return;
+            }
+            match named_type_def(db, sf, id) {
+                None => Diagnostic::unknown_type(db, span, id, sf).accumulate(db),
+                Some(def) => {
+                    let def_params = def.params(db);
+                    if def_params.len() != args.len() {
+                        Diagnostic::wrong_type_args(db, span, id, def_params.len(), args.len(), sf)
+                            .accumulate(db);
+                        return;
+                    }
+                    // Validate the type arguments as written at the use
+                    // site.
+                    for arg in &args {
+                        check_type(db, sf, span, *arg, seen, params);
+                    }
+                    // Then check the definition itself for cycles: walk its
+                    // raw right-hand side with the name on the path and the
+                    // definition's own parameters treated as bound. Type
+                    // arguments are not re-walked here — a parameter
+                    // reference stops the walk, and the arguments were just
+                    // validated above.
+                    seen.push(id);
+                    let mut bound = params.to_vec();
+                    bound.extend(def_params.iter().copied());
+                    check_type(db, sf, span, def.tp(db), seen, &bound);
                     seen.pop();
                 }
             }
         }
         TypeData::Struct(fields) => {
             for (_, tp) in &fields {
-                check_type(db, sf, span, *tp, seen);
+                check_type(db, sf, span, *tp, seen, params);
             }
         }
         TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
-            check_type(db, sf, span, tp, seen);
+            check_type(db, sf, span, tp, seen, params);
         }
         TypeData::Tuple(tps) => {
             for tp in tps {
-                check_type(db, sf, span, tp, seen);
+                check_type(db, sf, span, tp, seen, params);
             }
         }
         TypeData::Fn(sig) => {
             for tp in &sig.args {
-                check_type(db, sf, span, *tp, seen);
+                check_type(db, sf, span, *tp, seen, params);
             }
-            check_type(db, sf, span, sig.ret, seen);
+            check_type(db, sf, span, sig.ret, seen, params);
         }
         _ => (),
     }
@@ -449,6 +620,69 @@ impl Diagnostic {
             source,
             span,
             format!("cyclic type definition: {}", name.text(db)),
+        )
+    }
+
+    /// Reported when a generic type is used without its type arguments.
+    pub fn unapplied_type(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        arity: usize,
+        source: Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "generic type `{}` requires {} type argument{}: write `{}[{}]`",
+                name.text(db),
+                arity,
+                if arity == 1 { "" } else { "s" },
+                name.text(db),
+                "_".repeat(arity),
+            ),
+        )
+    }
+
+    /// Reported when a generic type is applied to the wrong number of type
+    /// arguments.
+    pub fn wrong_type_args(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        expected: usize,
+        got: usize,
+        source: Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "type `{}` expects {} type argument{}, got {}",
+                name.text(db),
+                expected,
+                if expected == 1 { "" } else { "s" },
+                got
+            ),
+        )
+    }
+
+    /// Reported when a generic type definition lists the same type
+    /// parameter twice.
+    pub fn duplicate_type_param(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        source: Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("duplicate type parameter: {}", name.text(db)),
         )
     }
 
@@ -658,7 +892,7 @@ impl<'a> Env<'a> {
         // their definition (undefined or cyclic names were already reported
         // by `check_type`, and satisfy nothing).
         let effective = match ty.data(self.db) {
-            TypeData::Var(_) => expand_type(self.db, self.source, ty),
+            TypeData::Var(_) | TypeData::App(..) => expand_type(self.db, self.source, ty),
             _ => Some(ty),
         }
         .map(|tp| tp.data(self.db));
@@ -713,6 +947,17 @@ impl<'a> Env<'a> {
             (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
             (TypeData::Var(_), _) => false,
 
+            // A generic instantiation is nominal like a named type:
+            // `Name[A, B]` is only the same type as itself — never the same
+            // as another instantiation, even one with structurally equal
+            // arguments — and it never coerces *into* another type.
+            (TypeData::App(id1, args1), TypeData::App(id2, args2)) => {
+                id1 == id2
+                    && args1.len() == args2.len()
+                    && args1.iter().zip(args2.iter()).all(|(t1, t2)| t1 == t2)
+            }
+            (TypeData::App(..), _) => false,
+
             // Coercion *into* a named type is one-way: anything matching its
             // definition coerces in — an integer into `type ptr = u64`, an
             // anonymous struct into a named struct type. Crossing back out
@@ -736,6 +981,29 @@ impl<'a> Env<'a> {
                     }
                 }
                 // Unresolvable or cyclic; `check_type` already reported it.
+                None => false,
+            },
+
+            // Coercion *into* a generic instantiation is one-way too: an
+            // anonymous struct coerces into `Option[i64]` field by field,
+            // and anything matching the instantiated definition coerces in.
+            (_, TypeData::App(..)) => match expand_type(db, self.source, into) {
+                Some(def) => {
+                    let from_data = from.data(db);
+                    let def_data = def.data(db);
+                    match (from_data, def_data) {
+                        (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
+                            fields1.len() == fields2.len()
+                                && fields1
+                                    .into_iter()
+                                    .zip(fields2)
+                                    .all(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
+                        }
+                        _ => self.coerce_into(from, def),
+                    }
+                }
+                // Unresolvable, cyclic, or wrong arity; `check_type` already
+                // reported it.
                 None => false,
             },
 
@@ -831,6 +1099,21 @@ impl<'a> Env<'a> {
                     match named_type_tp(self.db, self.source, id) {
                         Some(def) => tp = def,
                         None => return resolved,
+                    }
+                }
+                TypeData::App(id, args) => {
+                    if seen.contains(&id) {
+                        return resolved;
+                    }
+                    seen.push(id);
+                    match named_type_def(self.db, self.source, id) {
+                        Some(def) if def.params(self.db).len() == args.len() => {
+                            let def_params = def.params(self.db);
+                            tp = subst_params(self.db, def.tp(self.db), &def_params, &args);
+                        }
+                        // Unknown, cyclic, or wrong arity; `check_type`
+                        // already reported it.
+                        _ => return resolved,
                     }
                 }
                 _ => return resolved,
@@ -1015,55 +1298,69 @@ impl<'a> Env<'a> {
             }
             ExprData::Struct(name, mut items) => match name {
                 Some(name) => {
-                    let tp = match struct_fields(db, self.source, name) {
-                        Some(fields) => {
-                            for (field, tp) in fields {
-                                let mut iter = items.extract_if(.., |(name, _)| *name == field);
-                                match (iter.next(), iter.next()) {
-                                    (Some((_, expr)), None) => {
-                                        self.check_expr(expr, tp.1, false);
-                                    }
-                                    (Some(_), Some(_)) => {
-                                        Diagnostic::duplicate_field(
-                                            db,
-                                            e.span(db),
-                                            field,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
-                                    }
-                                    (None, _) => {
-                                        Diagnostic::missing_field(
-                                            db,
-                                            e.span(db),
-                                            field,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
+                    // A generic type must be applied to its type arguments;
+                    // a bare name is not a type on its own. (Instantiation
+                    // syntax in struct literals — `Option[i64] .{ ... }` —
+                    // is not parsed yet; anonymous literals coerce into
+                    // instantiations instead.)
+                    let arity = named_type_def(db, self.source, name)
+                        .map(|def| def.params(db).len())
+                        .unwrap_or(0);
+                    if arity > 0 {
+                        Diagnostic::unapplied_type(db, e.span(db), name, arity, self.source)
+                            .accumulate(db);
+                        (TypeData::Error.wrap(db), false)
+                    } else {
+                        let tp = match struct_fields(db, self.source, name) {
+                            Some(fields) => {
+                                for (field, tp) in fields {
+                                    let mut iter = items.extract_if(.., |(name, _)| *name == field);
+                                    match (iter.next(), iter.next()) {
+                                        (Some((_, expr)), None) => {
+                                            self.check_expr(expr, tp.1, false);
+                                        }
+                                        (Some(_), Some(_)) => {
+                                            Diagnostic::duplicate_field(
+                                                db,
+                                                e.span(db),
+                                                field,
+                                                self.source,
+                                            )
+                                            .accumulate(db);
+                                        }
+                                        (None, _) => {
+                                            Diagnostic::missing_field(
+                                                db,
+                                                e.span(db),
+                                                field,
+                                                self.source,
+                                            )
+                                            .accumulate(db);
+                                        }
                                     }
                                 }
+                                // Whatever is left over names fields the type does not have.
+                                if let Some((field, _)) = items.first() {
+                                    Diagnostic::unknown_field(db, e.span(db), *field, self.source)
+                                        .accumulate(db);
+                                }
+                                TypeData::Var(name).wrap(db)
                             }
-                            // Whatever is left over names fields the type does not have.
-                            if let Some((field, _)) = items.first() {
-                                Diagnostic::unknown_field(db, e.span(db), *field, self.source)
-                                    .accumulate(db);
+                            None => {
+                                // Either the name is unbound, or it names a type
+                                // that is not a struct.
+                                if named_type_tp(db, self.source, name).is_some() {
+                                    Diagnostic::not_a_struct(db, e.span(db), name, self.source)
+                                        .accumulate(db);
+                                } else {
+                                    Diagnostic::unknown_type(db, e.span(db), name, self.source)
+                                        .accumulate(db);
+                                }
+                                TypeData::Error.wrap(db)
                             }
-                            TypeData::Var(name).wrap(db)
-                        }
-                        None => {
-                            // Either the name is unbound, or it names a type
-                            // that is not a struct.
-                            if named_type_tp(db, self.source, name).is_some() {
-                                Diagnostic::not_a_struct(db, e.span(db), name, self.source)
-                                    .accumulate(db);
-                            } else {
-                                Diagnostic::unknown_type(db, e.span(db), name, self.source)
-                                    .accumulate(db);
-                            }
-                            TypeData::Error.wrap(db)
-                        }
-                    };
-                    (tp, false)
+                        };
+                        (tp, false)
+                    }
                 }
                 None => {
                     // Anonymous struct literal: its type is built from the
@@ -1178,7 +1475,7 @@ impl<'a> Env<'a> {
             ExprData::Cast(expr, tp) => {
                 // Validate the source-level target type (unknown names are
                 // reported here rather than surfacing as bad casts later).
-                check_type(db, self.source, e.span(db), tp, &mut vec![]);
+                check_type(db, self.source, e.span(db), tp, &mut vec![], &[]);
                 let (from_tp, _) = self.infer_expr(expr);
                 // The cast rules operate on the resolved structure; the
                 // diagnostic below reports the types as the user wrote
@@ -1328,11 +1625,11 @@ impl<'a> Env<'a> {
                 InferValue::Bound(tp) => self.zonk(tp),
                 InferValue::Unbound => TypeData::Error.wrap(db),
             },
-            // `resolve` has already expanded every resolvable alias; the
-            // remaining `Var`s are unresolvable or cyclic. `check_type` has
-            // reported them, and the driver aborts before lowering, so
-            // `Error` never reaches codegen.
-            TypeData::Var(_) => TypeData::Error.wrap(db),
+            // `resolve` has already expanded every resolvable alias and
+            // instantiation; the remaining `Var`s and `App`s are unresolvable
+            // or cyclic. `check_type` has reported them, and the driver
+            // aborts before lowering, so `Error` never reaches codegen.
+            TypeData::Var(_) | TypeData::App(..) => TypeData::Error.wrap(db),
             TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
                 let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
