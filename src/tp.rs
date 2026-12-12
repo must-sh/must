@@ -1,7 +1,7 @@
 //! Type representation and bidirectional type inference.
 //!
 //! Types are interned [`TypeId`]s wrapping [`TypeData`]. Inference variables
-//! ([`InferVar`]) are stored in a union-find table ([`InPlaceUnificationTable`]
+//! ([`InferVar`]) are stored in a union-find table ([`InPlaceUnificationTable`
 //! from the `ena` crate) and carry a *constraint* ([`InferValue`]) that records
 //! what kind of type they are allowed to be bound to (integer-ish, float, or
 //! anything). [`Env`] drives inference over the AST: [`Env::infer_expr`]
@@ -9,6 +9,13 @@
 //! against an expected type, emitting [`Diagnostic`]s through the salsa
 //! accumulator when they disagree. [`Env::zonk`] finally replaces every
 //! remaining inference variable with a concrete default type.
+//!
+//! Named types ([`TypeData::Var`], introduced by `type Name = ...`) are
+//! *nominal*: a name denotes a type of its own, and coercion into it is
+//! one-way — a value of the underlying type coerces in (an integer becomes a
+//! pointer, an anonymous struct becomes a named struct), but a named value
+//! never coerces back out. Crossing the boundary requires an explicit `as`
+//! cast. See [`Env::coerce_into`] for the full rules.
 
 use std::{collections::HashMap, marker::PhantomData};
 
@@ -123,9 +130,10 @@ pub enum TypeData<'db> {
     Range,
     /// A function type with the given signature.
     Fn(FnSig<'db>),
-    /// A struct type `.{ field: type, ... }`. Struct definitions are
-    /// transparent aliases for this (there are no nominal struct types),
-    /// so this is the only struct kind in the language.
+    /// A struct type `.{ field: type, ... }` — the type of anonymous struct
+    /// literals, and the definition behind named struct types. Named struct
+    /// types are nominal ([`TypeData::Var`]): an anonymous struct coerces
+    /// into one, but a named struct never coerces back out.
     Struct(Vec<(Ident<'db>, TypeId<'db>)>),
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
@@ -133,9 +141,13 @@ pub enum TypeData<'db> {
     /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
     /// A named type (`type Name = ...`) referenced by name. Named types are
-    /// transparent aliases: wherever their structure matters (coercion,
-    /// layout, field lookup) they expand to their definition. [`Env::zonk`]
-    /// replaces them with the expanded type in final inferred types.
+    /// *nominal*: `Name` is a type of its own — distinct from every other
+    /// name (even names with identical definitions) and from the type it is
+    /// defined as. Coercion is one-way: the underlying type coerces into
+    /// `Name`, but `Name` never coerces back out (an explicit `as` cast is
+    /// the escape hatch). The definition is still used for layout, field
+    /// lookup, and inference constraints, and [`Env::zonk`] expands named
+    /// types away in the final inferred types handed to the lowerer.
     Var(Ident<'db>),
     /// A fixed-size array `[N; T]`.
     Array(usize, TypeId<'db>),
@@ -636,16 +648,28 @@ impl<'a> Env<'a> {
     /// where a `bool` is expected (`if 1 { ... }`) or passing a float where an
     /// integer is expected (`f(1.5)` for `f(x: i64)`); without it those
     /// programs slip through type checking and crash codegen instead.
+    ///
+    /// A named type satisfies a constraint when its *definition* does, so an
+    /// integer literal can take the pointer type `type ptr = u64`, while
+    /// `type Flag = bool` still rejects integers.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
         // TODO: occurs check
-        match (self.unif_table.probe_value(var), ty.data(self.db)) {
+        // The type the constraint is checked against: for named types,
+        // their definition (undefined or cyclic names were already reported
+        // by `check_type`, and satisfy nothing).
+        let effective = match ty.data(self.db) {
+            TypeData::Var(_) => expand_type(self.db, self.source, ty),
+            _ => Some(ty),
+        }
+        .map(|tp| tp.data(self.db));
+        match (self.unif_table.probe_value(var), effective) {
             // Binding to another inference variable is always fine, and
             // unconstrained variables accept anything.
-            (_, TypeData::Infer(_)) | (InferValue::Unbound, _) => (),
+            (_, Some(TypeData::Infer(_))) | (InferValue::Unbound, _) => (),
             // A constrained variable binds only to arithmetic primitives that
             // satisfy its constraint; `bool` and composite types are rejected.
-            (InferValue::Numeric, TypeData::Primitive(tp)) if tp.is_numeric() => (),
-            (InferValue::Float, TypeData::Primitive(tp)) if tp.is_float() => (),
+            (InferValue::Numeric, Some(TypeData::Primitive(tp))) if tp.is_numeric() => (),
+            (InferValue::Float, Some(TypeData::Primitive(tp))) if tp.is_float() => (),
             _ => return false,
         }
         self.unif_table
@@ -660,24 +684,63 @@ impl<'a> Env<'a> {
     /// `Error` types coerce into anything so that one error does not cascade
     /// into spurious follow-up errors. Function arguments are checked
     /// contravariantly and return types covariantly.
+    ///
+    /// Named types are nominal, so coercion involving them is one-way (see
+    /// [`TypeData::Var`]): a named type is only ever the same type as
+    /// itself, never coerces *into* another type, but anything matching its
+    /// definition coerces *into* it.
     pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
         let db = self.db;
-        // Inference variables and named type aliases are resolved so that,
-        // e.g., an anonymous struct literal coerces into the named struct
-        // type it matches (the "compiler infers it's a point" case from
-        // issue #26).
-        let from = self.resolve(from);
-        let into = self.resolve(into);
+        // Only inference variables are resolved here. Named types are
+        // nominal, so `Var`s must stay visible to the match below;
+        // structural inspection elsewhere in the checker expands them via
+        // `Env::resolve`.
+        let from = self.resolve_infer(from);
+        let into = self.resolve_infer(into);
         match (from.data(db), into.data(db)) {
             (_, TypeData::Error) | (TypeData::Error, _) => true,
-            (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => tp1 == tp2,
-            (TypeData::Range, TypeData::Range) => true,
             (TypeData::Infer(v1), TypeData::Infer(v2)) => {
                 self.unif_table.unify_var_var(v1, v2).is_ok()
             }
 
             (TypeData::Infer(var), _) => self.bind_var(var, into),
             (_, TypeData::Infer(var)) => self.bind_var(var, from),
+
+            // A named type is nominal: it is only ever the same type as
+            // itself, and it never coerces *into* another type — that would
+            // be a downcast (a pointer used as an integer, one pointer as
+            // another, a named struct as an anonymous one).
+            (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
+            (TypeData::Var(_), _) => false,
+
+            // Coercion *into* a named type is one-way: anything matching its
+            // definition coerces in — an integer into `type ptr = u64`, an
+            // anonymous struct into a named struct type. Crossing back out
+            // requires an explicit `as` cast.
+            (_, TypeData::Var(_)) => match expand_type(db, self.source, into) {
+                // Anonymous structs match field-wise, again one way: each
+                // field coerces into the declared field type of the named
+                // struct.
+                Some(def) => {
+                    let from_data = from.data(db);
+                    let def_data = def.data(db);
+                    match (from_data, def_data) {
+                        (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
+                            fields1.len() == fields2.len()
+                                && fields1
+                                    .into_iter()
+                                    .zip(fields2)
+                                    .all(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
+                        }
+                        _ => self.coerce_into(from, def),
+                    }
+                }
+                // Unresolvable or cyclic; `check_type` already reported it.
+                None => false,
+            },
+
+            (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => tp1 == tp2,
+            (TypeData::Range, TypeData::Range) => true,
             (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
                 fields1.len() == fields2.len()
                     && fields1
@@ -719,42 +782,59 @@ impl<'a> Env<'a> {
                         .all(|(arg1, arg2)| self.coerce_into(arg2, arg1))
                     && self.coerce_into(ret1, ret2)
             }
-            // After expansion only unresolvable `Var`s are left; they coerce
-            // into nothing (the name was already reported as unknown).
+            // No rule for this combination (e.g. a primitive used as a
+            // slice).
             _ => false,
         }
     }
 
-    /// Follows chains of bound inference variables and named type aliases
-    /// until a type that is neither an [`Infer`] nor a [`Var`] is reached.
+    /// Follows chains of bound inference variables until an unbound variable
+    /// or a non-variable type is reached.
     ///
-    /// Both steps are always needed together before the underlying
-    /// structure of a type can be inspected: an inference variable may be
-    /// bound to an alias, and an alias may expand to another inference
-    /// variable or alias. Unbound inference variables, and aliases that do
-    /// not resolve or are cyclic (already diagnosed), are returned
-    /// unchanged.
-    pub fn resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
-        let db = self.db;
-        let mut seen: Vec<Ident<'a>> = vec![];
+    /// Named types are *not* expanded here: [`Env::coerce_into`] needs them
+    /// to stay visible so that they remain nominal.
+    pub fn resolve_infer(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
         loop {
-            tp = match tp.data(db) {
+            tp = match tp.data(self.db) {
                 TypeData::Infer(var) => match self.unif_table.probe_value(var) {
                     InferValue::Bound(bound_tp) => bound_tp,
                     _ => return tp,
                 },
-                TypeData::Var(id) => {
-                    if seen.contains(&id) {
-                        return tp;
-                    }
-                    seen.push(id);
-                    match named_type_tp(db, self.source, id) {
-                        Some(tp) => tp,
-                        None => return tp,
-                    }
-                }
                 _ => return tp,
             };
+        }
+    }
+
+    /// Follows inference variables (via [`Env::resolve_infer`]) and named
+    /// type definitions until a type that is neither an [`Infer`] nor a
+    /// [`Var`] is reached.
+    ///
+    /// This is the *structural inspection* resolution: it is used wherever
+    /// the checker needs to see through a type's shape — calls, field
+    /// access, indexing, casts, layout — but not in [`Env::coerce_into`],
+    /// where names must stay nominal. Both steps are always needed together:
+    /// an inference variable may be bound to a named type, and a definition
+    /// may expand to another named type. Unbound inference variables, and
+    /// names that do not resolve or are cyclic (already diagnosed), are
+    /// returned unchanged.
+    pub fn resolve(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
+        let mut seen: Vec<Ident<'a>> = vec![];
+        let mut tp = tp;
+        loop {
+            let resolved = self.resolve_infer(tp);
+            match resolved.data(self.db) {
+                TypeData::Var(id) => {
+                    if seen.contains(&id) {
+                        return resolved;
+                    }
+                    seen.push(id);
+                    match named_type_tp(self.db, self.source, id) {
+                        Some(def) => tp = def,
+                        None => return resolved,
+                    }
+                }
+                _ => return resolved,
+            }
         }
     }
 

@@ -1,0 +1,44 @@
+# Named types are nominal (refinement of issue #26): `type Name = T`
+# names a *new* type based on `T`. Values of the underlying type coerce
+# into it — integers become pointers, anonymous structs become named
+# structs — but a named value never coerces back out; crossing the
+# boundary takes an explicit `as` cast (see err/010 for the rejected
+# directions).
+type ptr = u64
+type Point = .{ x: i64, y: i64 }
+type Ints = []i64
+
+extern fn printf(s: ptr, n: i64)
+
+fn dist_sq(p: Point) -> i64 {
+    p.x * p.x + p.y * p.y
+}
+
+fn as_int(p: ptr) -> i64 {
+    p as i64
+}
+
+fn second(xs: Ints) -> i64 {
+    xs[1]
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    # an integer literal coerces into the named pointer type, and an
+    # explicit cast reads it back as an integer
+    let p = 42 as ptr in
+    printf(fmt, as_int(p));
+    # so does a plain integer, when passed to a ptr-typed parameter
+    let n = 7 in
+    printf(fmt, as_int(n));
+    # anonymous struct literals coerce into named struct types ...
+    let a = .{ x = 3, y = 4 } in
+    printf(fmt, dist_sq(a));
+    # ... and named literals keep working as before
+    let b = Point .{ x = 1, y = 2 } in
+    printf(fmt, dist_sq(b));
+    # named types still support structural access: indexing a named slice
+    let arr = [10, 20, 30] in
+    printf(fmt, second(&arr));
+    0
+}
