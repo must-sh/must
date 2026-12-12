@@ -359,25 +359,19 @@ impl<'a> Builder<'a> {
                 // pushed and called through: `CallDynamic` pops the
                 // pointer itself off the stack (above the args), not the
                 // address of a slot holding it (issue #29).
-                let mut indirect = true;
                 match expr.data(self.db) {
-                    ExprData::Var(x) => match self.top_level_fn(x) {
-                        Some(name) => {
-                            self.push_inst(Inst::Call(name));
-                            indirect = false;
-                        }
-                        None => self.get_var(x).load_ptr(self),
-                    },
-                    _ => self.lower_place(expr).load_ptr(self),
-                }
+                    ExprData::Var(x) if let Some(name) = self.top_level_fn(x) => {
+                        self.push_inst(Inst::Call(name));
+                    }
+                    _ => {
+                        self.lower_place(expr).load_ptr(self);
+                        let sig = match self.get_tp(expr).data(self.db) {
+                            TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, sig, self.source),
+                            _ => panic!(),
+                        };
 
-                if indirect {
-                    let sig = match self.get_tp(expr).data(self.db) {
-                        TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, sig, self.source),
-                        _ => panic!(),
-                    };
-
-                    self.push_inst(Inst::CallDynamic(sig));
+                        self.push_inst(Inst::CallDynamic(sig));
+                    }
                 }
 
                 match self.get_layout_of_expr(e).abi() {
