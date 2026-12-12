@@ -1,0 +1,81 @@
+# Calling through `fn(...)`-typed values (issue #29): a function pointer
+# kept in a parameter, a local binding, a struct field, or an array
+# element can be called just like the function itself. The callee's
+# pointer must be loaded as a value, not treated as an address to jump
+# to.
+type ptr = u64
+type Op = fn(i64) -> i64
+type Small = .{ f: Op, g: i64 }
+type Big = .{ a: i64, b: i64, c: i64, f: Op }
+
+extern fn printf(s: ptr, n: i64)
+
+fn double(x: i64) -> i64 {
+    x * 2
+}
+
+fn triple(x: i64) -> i64 {
+    x * 3
+}
+
+# calls through a fn-typed parameter
+fn apply(f: Op, x: i64) -> i64 {
+    f(x)
+}
+
+fn apply2(f: fn(i64, i64) -> i64, x: i64, y: i64) -> i64 {
+    f(x, y)
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+# calls through a let-bound function
+fn bound(x: i64) -> i64 {
+    let f = double in
+    f(x) + triple(x)
+}
+
+# calls through a struct field: small struct (passed in registers) and
+# large struct (passed by pointer, so the field sits behind a Ref place)
+fn via_small(s: Small, x: i64) -> i64 {
+    s.f(x) + s.g
+}
+
+fn via_big(b: Big, x: i64) -> i64 {
+    b.f(x)
+}
+
+# calls through an array element and through a returned fn-typed value
+fn pick(which: bool) -> Op {
+    if which {
+        double
+    } else {
+        triple
+    }
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    # direct calls still work
+    printf(fmt, double(21));
+    # fn-typed parameter
+    printf(fmt, apply(double, 20));
+    printf(fmt, apply(triple, 5));
+    # multi-argument fn-typed parameter
+    printf(fmt, apply2(add, 20, 22));
+    # let-bound function
+    printf(fmt, bound(5));
+    # struct fields
+    printf(fmt, via_small(.{ f = double, g = 1 }, 6));
+    printf(fmt, via_big(.{ a = 1, b = 2, c = 3, f = triple }, 4));
+    # array elements
+    let fns = [double, triple] in
+    printf(fmt, fns[0](3));
+    printf(fmt, fns[1](3));
+    # returned function value, called directly
+    printf(fmt, pick(true)(4));
+    printf(fmt, pick(false)(4));
+    0
+}
