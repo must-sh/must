@@ -10,11 +10,11 @@ fn modify(s: []mut S) {
 
 fn main() -> i32 {
     let mut arr = [
-        S.{ x = true, y = 0, z = 1 },
-        S.{ x = false, y = 2, z = 3 },
-        S.{ x = true, y = 4, z = 5 },
+        S .{ x = true, y = 0, z = 1 },
+        S .{ x = false, y = 2, z = 3 },
+        S .{ x = true, y = 4, z = 5 },
     ] in
-    arr[1] = S.{ x = true, y = 6, z = 13 };
+    arr[1] = S .{ x = true, y = 6, z = 13 };
     modify(&arr[1]);
     arr[1].y
 }

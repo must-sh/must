@@ -1,3 +1,7 @@
+type ptr = u64
+
+extern fn printf(s: ptr, n: i64)
+
 fn square(x: i64) -> i64 {
     x * x
 }
@@ -14,15 +18,12 @@ fn is_prime(x: i64) -> bool {
     res
 }
 
-# Without raw pointers there is no way to call C's `printf` yet (issue
-# #26), so the number of primes below 30 is returned as the exit code:
-# 2, 3, 5, 7, 11, 13, 17, 19, 23, 29 -> 10.
 fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
     let mut i = 2 in
-    let mut count = 0 in
     while i < 30 {
-        if is_prime(i) { count = count + 1 };
+        if is_prime(i) { printf(fmt, i) };
         i = i + 1
     };
-    count
+    0
 }

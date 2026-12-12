@@ -123,8 +123,10 @@ pub enum TypeData<'db> {
     Range,
     /// A function type with the given signature.
     Fn(FnSig<'db>),
-    /// An anonymous struct type `.{ field: type, ... }`.
-    AnonStruct(Vec<(Ident<'db>, TypeId<'db>)>),
+    /// A struct type `.{ field: type, ... }`. Struct definitions are
+    /// transparent aliases for this (there are no nominal struct types),
+    /// so this is the only struct kind in the language.
+    Struct(Vec<(Ident<'db>, TypeId<'db>)>),
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
@@ -164,7 +166,7 @@ impl<'db> TypeData<'db> {
                     fn_sig.ret.to_string(db)
                 )
             }
-            TypeData::AnonStruct(fields) => format!(
+            TypeData::Struct(fields) => format!(
                 ".{{ {} }}",
                 fields
                     .iter()
@@ -208,7 +210,7 @@ impl<'db> TypeId<'db> {
             TypeData::Tuple(items) => bytecode::Layout::strct(
                 &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
             ),
-            TypeData::AnonStruct(fields) => bytecode::Layout::strct(
+            TypeData::Struct(fields) => bytecode::Layout::strct(
                 &fields
                     .iter()
                     .map(|(_, tp)| tp.layout(db, sf))
@@ -285,7 +287,7 @@ pub fn check_type<'a>(
                 }
             }
         }
-        TypeData::AnonStruct(fields) => {
+        TypeData::Struct(fields) => {
             for (_, tp) in &fields {
                 check_type(db, sf, span, *tp, seen);
             }
@@ -318,7 +320,7 @@ pub fn struct_fields<'a>(
 ) -> Option<HashMap<Ident<'a>, (usize, TypeId<'a>)>> {
     let tp = expand_type(db, sf, TypeData::Var(tv).wrap(db))?;
     match tp.data(db) {
-        TypeData::AnonStruct(fields) => Some(
+        TypeData::Struct(fields) => Some(
             fields
                 .into_iter()
                 .enumerate()
@@ -660,13 +662,12 @@ impl<'a> Env<'a> {
     /// contravariantly and return types covariantly.
     pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
         let db = self.db;
-        let from = self.weak_resolve(from);
-        let into = self.weak_resolve(into);
-        // Named types are transparent aliases: expand them so that, e.g., an
-        // anonymous struct literal coerces into the named struct type it
-        // matches (the "compiler infers it's a point" case from issue #26).
-        let from = expand_type(db, self.source, from).unwrap_or(from);
-        let into = expand_type(db, self.source, into).unwrap_or(into);
+        // Inference variables and named type aliases are resolved so that,
+        // e.g., an anonymous struct literal coerces into the named struct
+        // type it matches (the "compiler infers it's a point" case from
+        // issue #26).
+        let from = self.resolve(from);
+        let into = self.resolve(into);
         match (from.data(db), into.data(db)) {
             (_, TypeData::Error) | (TypeData::Error, _) => true,
             (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => tp1 == tp2,
@@ -677,7 +678,7 @@ impl<'a> Env<'a> {
 
             (TypeData::Infer(var), _) => self.bind_var(var, into),
             (_, TypeData::Infer(var)) => self.bind_var(var, from),
-            (TypeData::AnonStruct(fields1), TypeData::AnonStruct(fields2)) => {
+            (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
                 fields1.len() == fields2.len()
                     && fields1
                         .into_iter()
@@ -724,18 +725,37 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Follows chains of bound inference variables until a non-`Infer` type
-    /// (or an unbound variable) is reached.
-    pub fn weak_resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
-        while let TypeData::Infer(var) = tp.data(self.db) {
-            match self.unif_table.probe_value(var) {
-                InferValue::Bound(bound_tp) => {
-                    tp = bound_tp;
+    /// Follows chains of bound inference variables and named type aliases
+    /// until a type that is neither an [`Infer`] nor a [`Var`] is reached.
+    ///
+    /// Both steps are always needed together before the underlying
+    /// structure of a type can be inspected: an inference variable may be
+    /// bound to an alias, and an alias may expand to another inference
+    /// variable or alias. Unbound inference variables, and aliases that do
+    /// not resolve or are cyclic (already diagnosed), are returned
+    /// unchanged.
+    pub fn resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
+        let db = self.db;
+        let mut seen: Vec<Ident<'a>> = vec![];
+        loop {
+            tp = match tp.data(db) {
+                TypeData::Infer(var) => match self.unif_table.probe_value(var) {
+                    InferValue::Bound(bound_tp) => bound_tp,
+                    _ => return tp,
+                },
+                TypeData::Var(id) => {
+                    if seen.contains(&id) {
+                        return tp;
+                    }
+                    seen.push(id);
+                    match named_type_tp(db, self.source, id) {
+                        Some(tp) => tp,
+                        None => return tp,
+                    }
                 }
-                _ => break,
-            }
+                _ => return tp,
+            };
         }
-        tp
     }
 
     /// Infers the type of `e`, recursing into subexpressions and accumulating
@@ -824,9 +844,7 @@ impl<'a> Env<'a> {
             },
             ExprData::FnCall(fn_expr, exprs) => {
                 let (tp, _) = self.infer_expr(fn_expr);
-                // A named alias of a function type expands to its signature.
-                let tp = expand_type(db, self.source, tp).unwrap_or(tp);
-                let sig = match tp.data(db) {
+                let sig = match self.resolve(tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => return (TypeData::Error.wrap(db), true),
                     _ => {
@@ -899,8 +917,7 @@ impl<'a> Env<'a> {
                 // otherwise. Mutability is inherited from the place. The
                 // capability's length is materialized by the lowerer, which
                 // sees the zonked (alias-expanded) type.
-                let tp = expand_type(db, self.source, tp).unwrap_or(tp);
-                let cap = match self.weak_resolve(tp).data(db) {
+                let cap = match self.resolve(tp).data(db) {
                     TypeData::Error => TypeData::Error.wrap(db),
                     TypeData::Array(_, elem) => TypeData::Slice(elem, is_mut).wrap(db),
                     _ => TypeData::Slice(tp, is_mut).wrap(db),
@@ -982,12 +999,12 @@ impl<'a> Env<'a> {
                         let (tp, _) = self.infer_expr(expr);
                         fields.push((field, tp));
                     }
-                    (TypeData::AnonStruct(fields).wrap(db), false)
+                    (TypeData::Struct(fields).wrap(db), false)
                 }
             },
             ExprData::Field(expr, ident) => {
                 let (tp, is_mut) = self.infer_expr(expr);
-                match self.weak_resolve(tp).data(db) {
+                match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Var(tv) => {
                         if let Some(tp) = struct_fields(db, self.source, tv)
@@ -1000,7 +1017,7 @@ impl<'a> Env<'a> {
                             (TypeData::Error.wrap(db), true)
                         }
                     }
-                    TypeData::AnonStruct(fields) => {
+                    TypeData::Struct(fields) => {
                         if let Some((_, tp)) = fields.iter().find(|(n, _)| *n == ident) {
                             (*tp, is_mut)
                         } else {
@@ -1009,7 +1026,10 @@ impl<'a> Env<'a> {
                             (TypeData::Error.wrap(db), true)
                         }
                     }
-                    TypeData::Slice(_, _) if ident.text(db) == "len" => {
+                    // Slices project their two components: `len` (the
+                    // length) and `ptr` (the raw address, for passing to C
+                    // functions — see issue #13).
+                    TypeData::Slice(_, _) if matches!(ident.text(db).as_str(), "len" | "ptr") => {
                         (TypeData::Primitive(bytecode::Type::UInt64).wrap(db), false)
                     }
                     _ => {
@@ -1038,9 +1058,7 @@ impl<'a> Env<'a> {
             }
             ExprData::Index(e1, e2) => {
                 let (tp, is_mut) = self.infer_expr(e1);
-                // A named alias of an array or slice expands to it.
-                let tp = expand_type(db, self.source, tp).unwrap_or(tp);
-                let (tp, is_mut) = match self.weak_resolve(tp).data(db) {
+                let (tp, is_mut) = match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Slice(tp, is_mut) => (tp, is_mut),
                     TypeData::Array(_, tp) => (tp, is_mut),
@@ -1050,7 +1068,7 @@ impl<'a> Env<'a> {
                     }
                 };
                 let idx_tp = self.infer_expr(e2).0;
-                match self.weak_resolve(idx_tp).data(db) {
+                match self.resolve(idx_tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Range => (TypeData::Slice(tp, is_mut).wrap(db), false),
                     TypeData::Primitive(bytecode::Type::UInt64) => (tp, is_mut),
@@ -1081,13 +1099,12 @@ impl<'a> Env<'a> {
                 // Validate the source-level target type (unknown names are
                 // reported here rather than surfacing as bad casts later).
                 check_type(db, self.source, e.span(db), tp, &mut vec![]);
-                let (from, _) = self.infer_expr(expr);
-                let from = self.weak_resolve(from);
-                let to = self.weak_resolve(tp);
-                // Named types are transparent aliases: expand both sides so
-                // the cast sees the underlying structure.
-                let from = expand_type(db, self.source, from).unwrap_or(from);
-                let to = expand_type(db, self.source, to).unwrap_or(to);
+                let (from_tp, _) = self.infer_expr(expr);
+                // The cast rules operate on the resolved structure; the
+                // diagnostic below reports the types as the user wrote
+                // them, so aliases keep their names.
+                let from = self.resolve(from_tp);
+                let to = self.resolve(tp);
                 let result = match (from.data(db), to.data(db)) {
                     (TypeData::Error, _) | (_, TypeData::Error) => TypeData::Error.wrap(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
@@ -1111,7 +1128,7 @@ impl<'a> Env<'a> {
                         unreachable!("cast targets are never inference variables")
                     }
                     _ => {
-                        Diagnostic::invalid_cast(db, e.span(db), from, to, self.source)
+                        Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
                             .accumulate(db);
                         TypeData::Error.wrap(db)
                     }
@@ -1223,7 +1240,7 @@ impl<'a> Env<'a> {
     /// their definitions, so final inferred types never mention [`TypeData::Var`].
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let db = self.db;
-        let tp = self.weak_resolve(tp);
+        let tp = self.resolve(tp);
         match tp.data(db) {
             TypeData::Infer(id) => match self.unif_table.probe_value(id) {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
@@ -1231,12 +1248,11 @@ impl<'a> Env<'a> {
                 InferValue::Bound(tp) => self.zonk(tp),
                 InferValue::Unbound => TypeData::Error.wrap(db),
             },
-            // Expand named types; unresolvable ones degrade to `Error` —
-            // `check_type` has already reported them, and the driver aborts
-            // before lowering, so `Error` never reaches codegen.
-            TypeData::Var(_) => {
-                expand_type(db, self.source, tp).unwrap_or_else(|| TypeData::Error.wrap(db))
-            }
+            // `resolve` has already expanded every resolvable alias; the
+            // remaining `Var`s are unresolvable or cyclic. `check_type` has
+            // reported them, and the driver aborts before lowering, so
+            // `Error` never reaches codegen.
+            TypeData::Var(_) => TypeData::Error.wrap(db),
             TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
                 let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
@@ -1244,7 +1260,7 @@ impl<'a> Env<'a> {
                 let sig = FnSig { args, ret };
                 TypeData::Fn(sig).wrap(db)
             }
-            TypeData::AnonStruct(fields) => TypeData::AnonStruct(
+            TypeData::Struct(fields) => TypeData::Struct(
                 fields
                     .into_iter()
                     .map(|(n, tp)| (n, self.zonk(tp)))

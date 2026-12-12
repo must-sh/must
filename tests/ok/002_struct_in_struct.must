@@ -7,8 +7,8 @@ fn modify(t: []mut T) {
 }
 
 fn main() -> bool {
-    let s = S.{ x = 3, y = 13 } in
-    let mut t = T.{ s = s, b = false, id = 0 } in
+    let s = S .{ x = 3, y = 13 } in
+    let mut t = T .{ s = s, b = false, id = 0 } in
     modify(&t);
     t.b
 }

@@ -13,6 +13,6 @@ fn main() -> i64 {
     let a = .{ x = 3, y = 4 } in
     let d = dist_sq(a) in
     # named literal: 1^2 + 2^2 = 5
-    let b = Point.{ x = 1, y = 2 } in
+    let b = Point .{ x = 1, y = 2 } in
     d + dist_sq(b)
 }

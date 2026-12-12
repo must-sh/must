@@ -9,10 +9,31 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: cyclic type definition: A
-   ╭─[ [PROJECT_ROOT]/tests/err/009_cyclic_type.must:3:6 ]
+   ╭─[ [PROJECT_ROOT]/tests/err/009_cyclic_type.must:5:6 ]
    │
- 3 │ type A = .{ x: A }
+ 5 │ type A = .{ x: A }
    │      ┬  
    │      ╰── cyclic type definition: A
 ───╯
-error: aborting due to 1 error(s)
+Error: cyclic type definition: Q
+   ╭─[ [PROJECT_ROOT]/tests/err/009_cyclic_type.must:7:6 ]
+   │
+ 7 │ type P = .{ x: Q }
+   │      ┬  
+   │      ╰── cyclic type definition: Q
+───╯
+Error: cyclic type definition: R
+   ╭─[ [PROJECT_ROOT]/tests/err/009_cyclic_type.must:8:6 ]
+   │
+ 8 │ type Q = .{ x: R }
+   │      ┬  
+   │      ╰── cyclic type definition: R
+───╯
+Error: cyclic type definition: P
+   ╭─[ [PROJECT_ROOT]/tests/err/009_cyclic_type.must:9:6 ]
+   │
+ 9 │ type R = .{ x: P }
+   │      ┬  
+   │      ╰── cyclic type definition: P
+───╯
+error: aborting due to 4 error(s)

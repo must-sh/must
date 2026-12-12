@@ -1,6 +1,12 @@
-# Regression: a cyclic type definition must produce a diagnostic instead
-# of overflowing the stack (issue #26).
+# Regression: cyclic type definitions must produce a diagnostic instead
+# of overflowing the stack (issue #26). Covers a direct self-cycle and a
+# longer cycle (P -> Q -> R -> P); the cycle check tracks the current
+# recursion path, so any cycle length is caught.
 type A = .{ x: A }
+
+type P = .{ x: Q }
+type Q = .{ x: R }
+type R = .{ x: P }
 
 fn main() {
     ()

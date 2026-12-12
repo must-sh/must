@@ -46,7 +46,7 @@ pub enum Def<'db> {
 }
 
 /// A `type` definition: `type Name = <type_expr>`. The right-hand side is
-/// usually an anonymous struct (`. { field: type, ... }`), but any type
+/// usually a struct type (`.{ field: type, ... }`), but any type
 /// expression is allowed; named types behave as transparent aliases.
 #[salsa::tracked(debug)]
 pub struct TypeDef<'db> {
@@ -118,7 +118,7 @@ pub enum ExprData<'db> {
     /// `e1; e2` — evaluate `e1` for effect, then `e2`.
     Seq(ExprId<'db>, ExprId<'db>),
 
-    /// `Name.{ field = expr, ... }` or anonymous `.{ field = expr, ... }`.
+    /// `Name .{ field = expr, ... }` or anonymous `.{ field = expr, ... }`.
     /// The `Option` name makes the literal's type either the named type or
     /// an anonymous struct built from the fields.
     Struct(Option<Ident<'db>>, Vec<(Ident<'db>, ExprId<'db>)>),

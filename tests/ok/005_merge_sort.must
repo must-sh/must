@@ -1,3 +1,7 @@
+type ptr = u64
+
+extern fn printf(s: ptr, n: i64)
+
 fn sort(arr: []mut i64, tmp: []mut i64) {
     let n = arr.len in
     if n > 1 {
@@ -39,13 +43,15 @@ fn sort(arr: []mut i64, tmp: []mut i64) {
     }
 }
 
-# Without raw pointers there is no way to call C's `printf` yet (issue
-# #26 defers raw C pointers to a library construct), so the sorted
-# result is verified through the exit code (which is 8-bit): a correctly
-# sorted [1..9] yields 1*100 + 5*10 + 9 = 159.
 fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
     let mut arr = [4, 8, 2, 5, 3, 1, 7, 6, 9] in
     let mut tmp = arr in
     sort(arr[0..9], tmp[0..9]);
-    arr[0] * 100 + arr[4] * 10 + arr[8]
+    let mut i = 0 in
+    while i < 9 {
+        printf(fmt, arr[i]);
+        i = i + 1
+    };
+    0
 }

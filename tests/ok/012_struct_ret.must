@@ -12,11 +12,11 @@ type Small = .{
 }
 
 fn make_big() -> Big {
-    Big.{ a = 1, b = 2, c = 3 }
+    Big .{ a = 1, b = 2, c = 3 }
 }
 
 fn make_small(a: i64) -> Small {
-    Small.{ x = a, y = a + 1 }
+    Small .{ x = a, y = a + 1 }
 }
 
 fn main() -> i64 {

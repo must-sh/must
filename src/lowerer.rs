@@ -381,8 +381,7 @@ impl<'a> Builder<'a> {
             ExprData::AddressOf(e) => {
                 // `&e` creates a capability: the place's address plus its
                 // length. Arrays yield a capability over all `n` elements;
-                // anything else yields one over a single element. The type
-                // checker guarantees `e` is an array or a single value.
+                // anything else yields one over a single element.
                 let len = match self.get_tp(e).data(self.db) {
                     TypeData::Array(n, _) => n as u64,
                     _ => 1,
@@ -415,7 +414,7 @@ impl<'a> Builder<'a> {
                 // anonymous struct built from the fields. Either way the
                 // fields here are in declaration order, matching the layout.
                 let fields = match self.get_tp(e).data(self.db) {
-                    TypeData::AnonStruct(fields) => fields.clone(),
+                    TypeData::Struct(fields) => fields.clone(),
                     _ => panic!("struct literal was not resolved during type checking"),
                 };
                 let offsets = match self.get_layout_of_expr(e).fields {
@@ -533,11 +532,12 @@ impl<'a> Builder<'a> {
     /// Panics if `tp` is not a struct or slice, or lacks the field.
     pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
         match tp.data(self.db) {
-            TypeData::Slice(_, _) => {
-                assert_eq!(field_name.text(self.db), "len");
-                8
-            }
-            TypeData::AnonStruct(fields) => {
+            TypeData::Slice(_, _) => match field_name.text(self.db).as_str() {
+                "ptr" => 0,
+                "len" => 8,
+                _ => panic!("slice has no field '{}'", field_name.text(self.db)),
+            },
+            TypeData::Struct(fields) => {
                 let field_id = fields
                     .iter()
                     .position(|(name, _)| *name == field_name)
