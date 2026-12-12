@@ -177,8 +177,8 @@ impl<'a> Builder<'a> {
     }
 
     /// Lowers `e` to the storage location it denotes, without copying the
-    /// value: variables, field accesses, dereferences, and indexing resolve to
-    /// a [`Place`] the value already lives at (or can be addressed through).
+    /// value: variables, field accesses, and indexing resolve to a [`Place`]
+    /// the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
@@ -194,13 +194,6 @@ impl<'a> Builder<'a> {
                 let tp = self.get_tp(e1);
                 self.lower_pat(pat, tp, place);
                 self.lower_place(e2)
-            }
-            ExprData::Deref(expr) => {
-                let id = self.lower_into_tmp(expr).as_local_id().unwrap();
-                Place::Ref {
-                    local_id: id,
-                    offset: 0,
-                }
             }
             ExprData::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
@@ -385,13 +378,18 @@ impl<'a> Builder<'a> {
                 let dest = self.lower_place(e1);
                 self.lower(e2, dest);
             }
-            ExprData::Deref(_) => {
-                let layout = self.get_layout_of_expr(e);
-                self.lower_place(e).copy_to(self, dest, &layout);
-            }
             ExprData::AddressOf(e) => {
+                // `&e` creates a capability: the place's address plus its
+                // length. Arrays yield a capability over all `n` elements;
+                // anything else yields one over a single element.
+                let len = match self.get_tp(e).data(self.db) {
+                    TypeData::Array(n, _) => n as u64,
+                    _ => 1,
+                };
                 self.lower_place(e).leave_addr(self);
                 dest.store(self);
+                self.push_inst(Inst::PushInt(len, bytecode::Type::UInt64));
+                dest.add_offset(8).store(self);
             }
             ExprData::Tuple(exprs) => {
                 let fields = match self.get_layout_of_expr(e).fields {
@@ -410,23 +408,25 @@ impl<'a> Builder<'a> {
                 self.lower_into_tmp(e1);
                 self.lower(e2, dest)
             }
-            ExprData::Struct(name, exprs) => {
-                let s = self.func.sf(self.db);
-                let fields = tp::struct_fields(self.db, s, name)
-                    .expect("struct was not resolved during type checking");
-                let mut fields = fields
-                    .iter()
-                    .map(|(name, (id, _))| (id, name))
-                    .collect::<Vec<_>>();
-                fields.sort_by_key(|(id, _)| **id);
-                let mut exprs_map: HashMap<_, _> = exprs.into_iter().collect();
+            ExprData::Struct(_, exprs) => {
+                // The type checker records the literal's type: the named
+                // type (zonked to its anonymous-struct definition) or an
+                // anonymous struct built from the fields. Either way the
+                // fields here are in declaration order, matching the layout.
+                let fields = match self.get_tp(e).data(self.db) {
+                    TypeData::Struct(fields) => fields.clone(),
+                    _ => panic!("struct literal was not resolved during type checking"),
+                };
                 let offsets = match self.get_layout_of_expr(e).fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => panic!(),
                 };
-                for (i, name) in fields.into_iter() {
-                    let e = exprs_map.remove(name).unwrap();
-                    self.lower(e, dest.add_offset(offsets[*i].0));
+                let mut exprs_map: HashMap<_, _> = exprs.into_iter().collect();
+                for (i, (name, _)) in fields.iter().enumerate() {
+                    let e = exprs_map
+                        .remove(name)
+                        .expect("field was not resolved during type checking");
+                    self.lower(e, dest.add_offset(offsets[i].0));
                 }
             }
             ExprData::Field(_, _) => {
@@ -490,7 +490,12 @@ impl<'a> Builder<'a> {
             }
             ExprData::Cast(expr, tp) => {
                 let from = self.get_tp(expr);
-                match (from.data(self.db), tp.data(self.db)) {
+                // Named types are transparent aliases: expand both sides so
+                // the cast sees the underlying structure (the type checker
+                // validated the names already).
+                let from = tp::expand_type(self.db, self.source, from).unwrap_or(from);
+                let to = tp::expand_type(self.db, self.source, tp).unwrap_or(tp);
+                match (from.data(self.db), to.data(self.db)) {
                     (TypeData::Primitive(f), TypeData::Primitive(t)) if f == t => {
                         self.lower(expr, dest);
                     }
@@ -500,11 +505,9 @@ impl<'a> Builder<'a> {
                         self.push_inst(Inst::Cast { from: f, to: t });
                         dest.store(self);
                     }
-                    // Pointer-to-pointer and slice-to-slice casts copy the
-                    // value unchanged: pointers are all 64-bit on this
-                    // target, and slices share their layout.
-                    (TypeData::Ptr(..), TypeData::Ptr(..))
-                    | (TypeData::Slice(..), TypeData::Slice(..)) => {
+                    // Slice-to-slice casts copy the value unchanged:
+                    // slices share their layout.
+                    (TypeData::Slice(..), TypeData::Slice(..)) => {
                         self.lower(expr, dest);
                     }
                     // An array smart-casts to a slice: a pointer to its
@@ -514,11 +517,6 @@ impl<'a> Builder<'a> {
                         dest.store(self);
                         self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
                         dest.add_offset(8).store(self);
-                    }
-                    // ... or to a pointer to its first element.
-                    (TypeData::Array(_, _), TypeData::Ptr(..)) => {
-                        self.lower_place(expr).leave_addr(self);
-                        dest.store(self);
                     }
                     _ => unreachable!("type checker rejected this cast"),
                 }
@@ -534,9 +532,21 @@ impl<'a> Builder<'a> {
     /// Panics if `tp` is not a struct or slice, or lacks the field.
     pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
         match tp.data(self.db) {
-            TypeData::Slice(_, _) => {
-                assert_eq!(field_name.text(self.db), "len");
-                8
+            TypeData::Slice(_, _) => match field_name.text(self.db).as_str() {
+                "ptr" => 0,
+                "len" => 8,
+                _ => panic!("slice has no field '{}'", field_name.text(self.db)),
+            },
+            TypeData::Struct(fields) => {
+                let field_id = fields
+                    .iter()
+                    .position(|(name, _)| *name == field_name)
+                    .expect("field was not resolved during type checking");
+                let layout = tp.layout(self.db, self.source);
+                match layout.fields {
+                    bytecode::Fields::Struct { fields } => fields[field_id].0,
+                    _ => panic!(),
+                }
             }
             TypeData::Var(id) => {
                 let fields = struct_fields(self.db, self.func.sf(self.db), id)

@@ -1,5 +1,5 @@
 # Regression: a character literal outside the supported single-byte range
 # must produce a diagnostic, not panic the parser.
-fn main() -> uint8 {
+fn main() -> u8 {
     'é'
 }

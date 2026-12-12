@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: type mismatch: expected Bool, found ?0
+Error: type mismatch: expected bool, found ?0
    ╭─[ [PROJECT_ROOT]/tests/err/002_if_int_cond.must:5:8 ]
    │
  5 │     if 1 {
    │        ┬  
-   │        ╰── type mismatch: expected Bool, found ?0
+   │        ╰── type mismatch: expected bool, found ?0
 ───╯
 error: aborting due to 1 error(s)

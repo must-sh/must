@@ -1,19 +1,18 @@
-extern fn printf(s: *uint8, n: uint8)
-extern fn malloc(size: uint64) -> *mut ()
+# Tuple patterns in `let`: bindings are destructured from the value's
+# type, including nested tuples and the wildcard.
+type ptr = u64
 
-fn main() {
-    # Casting between tuples and slices is not supported yet (#24);
-    # pointers cast to any other pointer type and arrays smart-cast into
-    # slices instead.
-    let ptr = malloc(4) as *mut uint8 in
-    *ptr = 42;
+extern fn printf(s: ptr, n: i64)
 
-    let data = [1, 2, 3, 4] as []uint8 in
+fn pair() -> (i64, i64) {
+    (2, 3)
+}
 
-    let (a, len) = (*ptr, data.len) in
-
-    printf(&"%d\n"[0], a as uint8);
-    printf(&"%d\n"[0], len as uint8);
-
-    printf(&"%d\n"[0], data.len as uint8)
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let ((a, b), c) = ((1, 2), 3) in
+    printf(fmt, a * 100 + b * 10 + c);
+    let (x, _) = pair() in
+    printf(fmt, x);
+    0
 }

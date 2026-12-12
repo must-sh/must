@@ -1,6 +1,6 @@
 # Bool comparisons must keep working: comparison operands share an
 # unconstrained inference variable, so `bool == bool` is fine.
-fn main() -> int64 {
+fn main() -> i64 {
     if true == true {
         7
     } else {

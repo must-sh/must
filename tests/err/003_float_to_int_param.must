@@ -2,7 +2,7 @@
 # error, not a codegen crash.
 # (Previously the float inference variable was bound to `int64` unchecked
 # and codegen hit `unreachable!` while emitting the float constant.)
-fn f(x: int64) {
+fn f(x: i64) {
     f(x)
 }
 

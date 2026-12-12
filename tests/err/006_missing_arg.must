@@ -1,6 +1,6 @@
 # Regression: the "missing arg" diagnostic must number the missing argument
 # correctly (it used to be off by one) and print the expected type readably.
-fn f(a: int64, b: int64) {
+fn f(a: i64, b: i64) {
     f(a, b)
 }
 

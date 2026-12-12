@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: combined_output
+expression: sanitize_output(&combined_output)
 input_file: tests/ok/004_sum_to_ten.must
 ---
 COMPILER EXIT CODE: 0

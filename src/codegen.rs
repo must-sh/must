@@ -69,8 +69,8 @@ fn materialize_bool(b: &mut FunctionBuilder, cond: ir::Value) -> ir::Value {
 /// - float-to-float conversions round to nearest (promote/demote);
 /// - float-to-int truncates toward zero and traps on NaN/out-of-range;
 /// - int/float-to-`bool` normalizes to 0/1 via a not-equal-zero comparison;
-/// - casts that do not change the machine representation (e.g. `int64` to
-///   `uint64`) are no-ops.
+/// - casts that do not change the machine representation (e.g. `i64` to
+///   `u64`) are no-ops.
 pub(crate) fn emit_cast(
     b: &mut FunctionBuilder,
     from: bytecode::Type,
@@ -92,7 +92,7 @@ pub(crate) fn emit_cast(
     let from_cl = from.as_cranelift_tp();
     let to_cl = to.as_cranelift_tp();
 
-    // Same machine representation (e.g. `int64` to `uint64`): the bits
+    // Same machine representation (e.g. `i64` to `u64`): the bits
     // already mean the same thing, unless a `bool` has to be normalized.
     if from_cl == to_cl && to != T::Bool {
         return v;

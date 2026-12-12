@@ -1,0 +1,18 @@
+# Anonymous struct literals (issue #26): `.{ ... }` builds an anonymous
+# struct type from its fields, and coerces into a named type with
+# matching fields — the "compiler either infers it's a point or makes an
+# anonymous struct" case.
+type Point = .{ x: i64, y: i64 }
+
+fn dist_sq(p: Point) -> i64 {
+    p.x * p.x + p.y * p.y
+}
+
+fn main() -> i64 {
+    # anonymous literal: 3^2 + 4^2 = 25
+    let a = .{ x = 3, y = 4 } in
+    let d = dist_sq(a) in
+    # named literal: 1^2 + 2^2 = 5
+    let b = Point .{ x = 1, y = 2 } in
+    d + dist_sq(b)
+}

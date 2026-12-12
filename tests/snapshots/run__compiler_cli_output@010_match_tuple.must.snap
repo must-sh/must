@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: combined_output
+expression: sanitize_output(&combined_output)
 input_file: tests/ok/010_match_tuple.must
 ---
 COMPILER EXIT CODE: 0
@@ -10,9 +10,8 @@ COMPILER EXIT CODE: 0
 --- COMPILER STDERR ---
 
 
-BINARY EXIT CODE: 2
+BINARY EXIT CODE: 0
 
 --- BINARY STDOUT ---
-42
-4
-4
+123
+2

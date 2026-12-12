@@ -1,49 +1,52 @@
-# Casting logic (issue #17): numeric casts convert values C/Rust-style
-# instead of reinterpreting bits, pointers cast to any pointer type, and
-# arrays smart-cast into slices or pointers.
-extern fn printf(s: *uint8, n: uint8)
+# Casting logic (issue #17): numeric casts convert values C/Rust-style.
+# Raw pointers are gone (issue #26): capabilities (`[]T`) replace them,
+# `.ptr` projects a capability's raw address for C calls, and `&b` makes
+# a one-element capability whose `p[0]` reads the pointed-to value.
+type ptr = u64
 
-fn main() {
+extern fn printf(s: ptr, n: i64)
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
     # int -> float -> int roundtrip
-    let f = 42 as float64 in
-    printf("%d\n" as *uint8, (f as int64) as uint8);
+    let f = 42 as f64 in
+    printf(fmt, (f as i64) as u8 as i64);
 
     # float -> int truncates toward zero
-    printf("%d\n" as *uint8, (2.9 as int64) as uint8);
+    printf(fmt, (2.9 as i64) as u8 as i64);
 
     # narrowing wraps modulo 256
-    printf("%d\n" as *uint8, (300 as uint8) as uint8);
+    printf(fmt, (300 as u8) as i64);
 
     # widening reads the whole value (used to read garbage from the slot)
-    let b = 200 as uint8 in
-    printf("%d\n" as *uint8, (b as int64) as uint8);
+    let b = 200 as u8 in
+    printf(fmt, (b as i64) as u8 as i64);
 
     # negative values survive the float roundtrip
-    let neg = -5 as float64 in
-    printf("%d\n" as *uint8, (neg as int64) as uint8);
+    let neg = -5 as f64 in
+    printf(fmt, (neg as i64) as u8 as i64);
 
     # bool casts normalize to 0/1
-    printf("%d\n" as *uint8, (5 as bool) as uint8);
-    printf("%d\n" as *uint8, (0.0 as bool) as uint8);
+    printf(fmt, (5 as bool) as u8 as i64);
+    printf(fmt, (0.0 as bool) as u8 as i64);
 
     # comparison results are materialized as clean 0/1 values; casting one
     # directly must not read garbage from the upper bits of a raw flag
-    printf("%d\n" as *uint8, (2.5 != 0.0) as uint8);
-    printf("%d\n" as *uint8, (2.5 == 0.0) as uint8);
+    printf(fmt, (2.5 != 0.0) as u8 as i64);
+    printf(fmt, (2.5 == 0.0) as u8 as i64);
 
-    # pointers cast to any other pointer type
-    let p = &b as *mut uint8 in
-    printf("%d\n" as *uint8, *p as uint8);
+    # a one-element capability reads and writes its element
+    let p = &b in
+    printf(fmt, p[0] as i64);
 
-    # string literals (arrays) smart-cast into slices and pointers
-    let s = "xyz" as []uint8 in
-    printf("%d\n" as *uint8, s[2] as uint8);
-    printf("%d\n" as *uint8, s.len as uint8);
-
-    let cp = "xyz" as *uint8 in
-    printf("%d\n" as *uint8, *cp as uint8);
+    # string literals (arrays) smart-cast into slices; the array type
+    # includes the NUL terminator, so "xyz" has length 4
+    let s = "xyz" as []u8 in
+    printf(fmt, s[2] as i64);
+    printf(fmt, s.len as i64);
 
     # slicing an array yields a slice; casting it again is a no-op
-    let sub = "xyz"[0..3] as []uint8 in
-    printf("%d\n" as *uint8, sub[2] as uint8)
+    let sub = "xyz"[0..3] as []u8 in
+    printf(fmt, sub[2] as i64);
+    0
 }

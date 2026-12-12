@@ -1,5 +1,6 @@
-//! Name resolution: collects the top-level items (functions, structs,
-//! statics) visible in a source file, including those pulled in by `import`.
+//! Name resolution: collects the top-level items (functions, type
+//! definitions, statics) visible in a source file, including those pulled in
+//! by `import`.
 //!
 //! Results are salsa-tracked per file, so repeated lookups during type
 //! checking and lowering are memoized.
@@ -52,7 +53,7 @@ fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
                     },
                 );
             }
-            ast::Def::Struct(tp_def) => {
+            ast::Def::Type(tp_def) => {
                 let name = tp_def.name(db);
 
                 let item = Item::Type { def: tp_def };
@@ -95,7 +96,7 @@ pub enum Item<'db> {
         def: ast::FnDef<'db>,
     },
     Type {
-        def: ast::StructDef<'db>,
+        def: ast::TypeDef<'db>,
     },
     Static {
         is_mut: bool,

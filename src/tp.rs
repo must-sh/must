@@ -117,19 +117,25 @@ pub enum TypeData<'db> {
     /// An unresolved inference variable.
     Infer(InferVar<'db>),
 
-    /// A built-in type (`int64`, `bool`, ...).
+    /// A built-in type (`i64`, `bool`, ...).
     Primitive(bytecode::Type),
     /// The type of a `a..b` range expression, laid out as `{start, end}`.
     Range,
     /// A function type with the given signature.
     Fn(FnSig<'db>),
-    /// `*T` or `*mut T`; the `bool` records mutability.
-    Ptr(TypeId<'db>, bool),
-    /// `[]T` or `[]mut T`, laid out as `{ptr, len}`.
+    /// A struct type `.{ field: type, ... }`. Struct definitions are
+    /// transparent aliases for this (there are no nominal struct types),
+    /// so this is the only struct kind in the language.
+    Struct(Vec<(Ident<'db>, TypeId<'db>)>),
+    /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
+    /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
     /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
-    /// A reference to a user-defined `struct` by name.
+    /// A named type (`type Name = ...`) referenced by name. Named types are
+    /// transparent aliases: wherever their structure matters (coercion,
+    /// layout, field lookup) they expand to their definition. [`Env::zonk`]
+    /// replaces them with the expanded type in final inferred types.
     Var(Ident<'db>),
     /// A fixed-size array `[N; T]`.
     Array(usize, TypeId<'db>),
@@ -146,7 +152,7 @@ impl<'db> TypeData<'db> {
         match self {
             TypeData::Error => format!("{:?}", self),
             TypeData::Infer(infer_var) => format!("?{}", infer_var.index()),
-            TypeData::Primitive(tp) => format!("{:?}", tp),
+            TypeData::Primitive(tp) => tp.name().to_string(),
             TypeData::Range => "Range".to_string(),
             TypeData::Fn(fn_sig) => {
                 format!(
@@ -160,8 +166,14 @@ impl<'db> TypeData<'db> {
                     fn_sig.ret.to_string(db)
                 )
             }
-            TypeData::Ptr(tp, true) => format!("*mut {}", tp.to_string(db)),
-            TypeData::Ptr(tp, false) => format!("*{}", tp.to_string(db)),
+            TypeData::Struct(fields) => format!(
+                ".{{ {} }}",
+                fields
+                    .iter()
+                    .map(|(n, t)| format!("{}: {}", n.text(db), t.to_string(db)))
+                    .collect::<Vec<String>>()
+                    .join(", ")
+            ),
             TypeData::Slice(tp, true) => format!("[]mut {}", tp.to_string(db)),
             TypeData::Slice(tp, false) => format!("[]{}", tp.to_string(db)),
             TypeData::Tuple(tps) => format!(
@@ -191,7 +203,6 @@ impl<'db> TypeId<'db> {
                 bytecode::Layout::primitive(bytecode::Type::UInt64),
             ]),
             TypeData::Fn(_) => bytecode::Layout::ptr(),
-            TypeData::Ptr(_, _) => bytecode::Layout::ptr(),
             TypeData::Slice(_, _) => bytecode::Layout::strct(&[
                 bytecode::Layout::ptr(),
                 bytecode::Layout::primitive(bytecode::Type::UInt64),
@@ -199,36 +210,118 @@ impl<'db> TypeId<'db> {
             TypeData::Tuple(items) => bytecode::Layout::strct(
                 &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
             ),
-            TypeData::Var(tv) => {
-                let fields = struct_fields(db, sf, tv)
-                    .unwrap_or_else(|| panic!("type '{}' is not a struct", tv.text(db)));
-                let mut fields = fields
+            TypeData::Struct(fields) => bytecode::Layout::strct(
+                &fields
                     .iter()
-                    .map(|(_, (id, tp))| (id, tp))
-                    .collect::<Vec<_>>();
-                fields.sort_by_key(|(id, _)| **id);
-                bytecode::Layout::strct(
-                    &fields
-                        .iter()
-                        .map(|(_, tp)| tp.layout(db, sf))
-                        .collect::<Vec<_>>()[..],
-                )
+                    .map(|(_, tp)| tp.layout(db, sf))
+                    .collect::<Vec<_>>()[..],
+            ),
+            TypeData::Var(tv) => {
+                // Named types expand to their definition; the panic is a
+                // backstop — `check_type` rejects undefined and cyclic type
+                // names before lowering runs.
+                let expanded = expand_type(db, sf, *self)
+                    .unwrap_or_else(|| panic!("type '{}' is not a defined type", tv.text(db)));
+                expanded.layout(db, sf)
             }
             TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, sf)),
         }
     }
 }
 
-/// Looks up the fields of a user-defined struct, mapping each field name to
-/// its declaration index and type, or `None` if `tv` does not name a struct.
+/// Looks up the right-hand side of a `type Name = ...` definition.
+///
+/// Returns `None` if `name` does not name a type definition.
+pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> Option<TypeId<'a>> {
+    match resolve::get_item(db, sf, name) {
+        Some(Item::Type { def, .. }) => Some(def.tp(db)),
+        _ => None,
+    }
+}
+
+/// Expands `tp` through any chain of `type` alias definitions until a
+/// non-`Var` type is reached.
+///
+/// Returns `None` if the chain passes through a name that does not resolve
+/// or if it is cyclic.
+pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Option<TypeId<'a>> {
+    let mut seen: Vec<Ident<'a>> = vec![];
+    let mut tp = tp;
+    while let TypeData::Var(id) = tp.data(db) {
+        if seen.contains(&id) {
+            return None;
+        }
+        seen.push(id);
+        tp = named_type_tp(db, sf, id)?;
+    }
+    Some(tp)
+}
+
+/// Validates a type expression taken from source: every [`TypeData::Var`]
+/// must name a type definition, and the chain of definitions must be
+/// acyclic. Reports [`Diagnostic::unknown_type`] or
+/// [`Diagnostic::cyclic_type`] (pointed at `span`) otherwise.
+///
+/// `seen` tracks the definitions on the current recursion path, so a name
+/// reached twice along one path is a cycle, while a name reached from two
+/// independent branches is fine.
+pub fn check_type<'a>(
+    db: &'a dyn Database,
+    sf: Source,
+    span: Span,
+    tp: TypeId<'a>,
+    seen: &mut Vec<Ident<'a>>,
+) {
+    match tp.data(db) {
+        TypeData::Var(id) => {
+            if seen.contains(&id) {
+                Diagnostic::cyclic_type(db, span, id, sf).accumulate(db);
+                return;
+            }
+            match named_type_tp(db, sf, id) {
+                None => Diagnostic::unknown_type(db, span, id, sf).accumulate(db),
+                Some(def_tp) => {
+                    seen.push(id);
+                    check_type(db, sf, span, def_tp, seen);
+                    seen.pop();
+                }
+            }
+        }
+        TypeData::Struct(fields) => {
+            for (_, tp) in &fields {
+                check_type(db, sf, span, *tp, seen);
+            }
+        }
+        TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
+            check_type(db, sf, span, tp, seen);
+        }
+        TypeData::Tuple(tps) => {
+            for tp in tps {
+                check_type(db, sf, span, tp, seen);
+            }
+        }
+        TypeData::Fn(sig) => {
+            for tp in &sig.args {
+                check_type(db, sf, span, *tp, seen);
+            }
+            check_type(db, sf, span, sig.ret, seen);
+        }
+        _ => (),
+    }
+}
+
+/// Looks up the fields of a named type, mapping each field name to its
+/// declaration index and type, or `None` if `tv` does not name a type whose
+/// definition is an anonymous struct.
 pub fn struct_fields<'a>(
     db: &'a dyn Database,
     sf: Source,
     tv: Ident<'a>,
 ) -> Option<HashMap<Ident<'a>, (usize, TypeId<'a>)>> {
-    match resolve::get_item(db, sf, tv) {
-        Some(Item::Type { def, .. }) => Some(
-            def.fields(db)
+    let tp = expand_type(db, sf, TypeData::Var(tv).wrap(db))?;
+    match tp.data(db) {
+        TypeData::Struct(fields) => Some(
+            fields
                 .into_iter()
                 .enumerate()
                 .map(|(id, (name, tp))| (name, (id, tp)))
@@ -320,14 +413,41 @@ impl Diagnostic {
         )
     }
 
-    /// Reported when a struct literal or type annotation names something
-    /// that is not a struct.
-    pub fn unknown_struct(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+    /// Reported when a type expression or struct literal names something
+    /// that is not a type definition.
+    pub fn unknown_type(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(db, source, span, format!("unknown type: {}", name.text(db)))
+    }
+
+    /// Reported when a struct literal's name resolves to a type whose
+    /// definition is not a (anonymous) struct.
+    pub fn not_a_struct(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
             db,
             source,
             span,
-            format!("unknown struct: {}", name.text(db)),
+            format!("{} is not a struct type", name.text(db)),
+        )
+    }
+
+    /// Reported when a chain of `type` definitions contains a cycle.
+    pub fn cyclic_type(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("cyclic type definition: {}", name.text(db)),
+        )
+    }
+
+    /// Reported when a struct literal initializes a field that the type does
+    /// not have.
+    pub fn unknown_field(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("unknown field: {}", name.text(db)),
         )
     }
 
@@ -409,16 +529,6 @@ impl Diagnostic {
             source,
             span,
             "this expression cannot be used as an index".to_string(),
-        )
-    }
-
-    /// Reported when dereferencing a non-pointer.
-    pub fn cannot_dereference(db: &dyn Database, span: Span, source: Source) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            "this expression cannot be dereferenced".to_string(),
         )
     }
 
@@ -524,7 +634,7 @@ impl<'a> Env<'a> {
     ///
     /// The constraint check is what rejects, e.g., using an integer literal
     /// where a `bool` is expected (`if 1 { ... }`) or passing a float where an
-    /// integer is expected (`f(1.5)` for `f(x: int64)`); without it those
+    /// integer is expected (`f(1.5)` for `f(x: i64)`); without it those
     /// programs slip through type checking and crash codegen instead.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
         // TODO: occurs check
@@ -552,10 +662,13 @@ impl<'a> Env<'a> {
     /// contravariantly and return types covariantly.
     pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
         let db = self.db;
-        match (
-            self.weak_resolve(from).data(db),
-            self.weak_resolve(into).data(db),
-        ) {
+        // Inference variables and named type aliases are resolved so that,
+        // e.g., an anonymous struct literal coerces into the named struct
+        // type it matches (the "compiler infers it's a point" case from
+        // issue #26).
+        let from = self.resolve(from);
+        let into = self.resolve(into);
+        match (from.data(db), into.data(db)) {
             (_, TypeData::Error) | (TypeData::Error, _) => true,
             (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => tp1 == tp2,
             (TypeData::Range, TypeData::Range) => true,
@@ -565,18 +678,21 @@ impl<'a> Env<'a> {
 
             (TypeData::Infer(var), _) => self.bind_var(var, into),
             (_, TypeData::Infer(var)) => self.bind_var(var, from),
-            (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
+            (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
+                fields1.len() == fields2.len()
+                    && fields1
+                        .into_iter()
+                        .zip(fields2)
+                        .all(|((_, tp1), (_, tp2))| {
+                            self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
+                        })
+            }
             (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
                 tps1.len() == tps2.len()
                     && tps1
                         .into_iter()
                         .zip(tps2)
                         .all(|(tp1, tp2)| self.coerce_into(tp1, tp2))
-            }
-            (TypeData::Ptr(tp1, is_mut1), TypeData::Ptr(tp2, is_mut2)) => {
-                (!is_mut2 || is_mut1)
-                    && self.coerce_into(tp1, tp2)
-                    && (!is_mut2 || self.coerce_into(tp2, tp1))
             }
             (TypeData::Slice(tp1, is_mut1), TypeData::Slice(tp2, is_mut2)) => {
                 (!is_mut2 || is_mut1)
@@ -603,22 +719,43 @@ impl<'a> Env<'a> {
                         .all(|(arg1, arg2)| self.coerce_into(arg2, arg1))
                     && self.coerce_into(ret1, ret2)
             }
+            // After expansion only unresolvable `Var`s are left; they coerce
+            // into nothing (the name was already reported as unknown).
             _ => false,
         }
     }
 
-    /// Follows chains of bound inference variables until a non-`Infer` type
-    /// (or an unbound variable) is reached.
-    pub fn weak_resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
-        while let TypeData::Infer(var) = tp.data(self.db) {
-            match self.unif_table.probe_value(var) {
-                InferValue::Bound(bound_tp) => {
-                    tp = bound_tp;
+    /// Follows chains of bound inference variables and named type aliases
+    /// until a type that is neither an [`Infer`] nor a [`Var`] is reached.
+    ///
+    /// Both steps are always needed together before the underlying
+    /// structure of a type can be inspected: an inference variable may be
+    /// bound to an alias, and an alias may expand to another inference
+    /// variable or alias. Unbound inference variables, and aliases that do
+    /// not resolve or are cyclic (already diagnosed), are returned
+    /// unchanged.
+    pub fn resolve(&mut self, mut tp: TypeId<'a>) -> TypeId<'a> {
+        let db = self.db;
+        let mut seen: Vec<Ident<'a>> = vec![];
+        loop {
+            tp = match tp.data(db) {
+                TypeData::Infer(var) => match self.unif_table.probe_value(var) {
+                    InferValue::Bound(bound_tp) => bound_tp,
+                    _ => return tp,
+                },
+                TypeData::Var(id) => {
+                    if seen.contains(&id) {
+                        return tp;
+                    }
+                    seen.push(id);
+                    match named_type_tp(db, self.source, id) {
+                        Some(tp) => tp,
+                        None => return tp,
+                    }
                 }
-                _ => break,
-            }
+                _ => return tp,
+            };
         }
-        tp
     }
 
     /// Infers the type of `e`, recursing into subexpressions and accumulating
@@ -707,7 +844,7 @@ impl<'a> Env<'a> {
             },
             ExprData::FnCall(fn_expr, exprs) => {
                 let (tp, _) = self.infer_expr(fn_expr);
-                let sig = match tp.data(db) {
+                let sig = match self.resolve(tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => return (TypeData::Error.wrap(db), true),
                     _ => {
@@ -773,16 +910,19 @@ impl<'a> Env<'a> {
                 self.check_expr(e2, tp, false);
                 (TypeData::Tuple(vec![]).wrap(db), false)
             }
-            ExprData::Deref(e) => match self.infer_expr(e).0.data(db) {
-                TypeData::Ptr(tp, is_mut) => (tp, is_mut),
-                _ => {
-                    Diagnostic::cannot_dereference(db, e.span(db), self.source).accumulate(db);
-                    (TypeData::Error.wrap(db), true)
-                }
-            },
             ExprData::AddressOf(e) => {
                 let (tp, is_mut) = self.infer_expr(e);
-                (TypeData::Ptr(tp, is_mut).wrap(db), false)
+                // `&e` creates a capability (a slice-like reference) to `e`:
+                // over the whole array for `[N; T]`, or over a single element
+                // otherwise. Mutability is inherited from the place. The
+                // capability's length is materialized by the lowerer, which
+                // sees the zonked (alias-expanded) type.
+                let cap = match self.resolve(tp).data(db) {
+                    TypeData::Error => TypeData::Error.wrap(db),
+                    TypeData::Array(_, elem) => TypeData::Slice(elem, is_mut).wrap(db),
+                    _ => TypeData::Slice(tp, is_mut).wrap(db),
+                };
+                (cap, false)
             }
             ExprData::Tuple(exprs) => {
                 let tps = exprs.into_iter().map(|e| self.infer_expr(e).0).collect();
@@ -793,38 +933,78 @@ impl<'a> Env<'a> {
                 self.infer_expr(e1);
                 self.infer_expr(e2)
             }
-            ExprData::Struct(name, mut items) => {
-                let tp = match struct_fields(db, self.source, name) {
-                    Some(fields) => {
-                        for (field, tp) in fields {
-                            let mut iter = items.extract_if(.., |(name, _)| *name == field);
-                            match (iter.next(), iter.next()) {
-                                (Some((_, expr)), None) => {
-                                    self.check_expr(expr, tp.1, false);
-                                }
-                                (Some(_), Some(_)) => {
-                                    Diagnostic::duplicate_field(db, e.span(db), field, self.source)
+            ExprData::Struct(name, mut items) => match name {
+                Some(name) => {
+                    let tp = match struct_fields(db, self.source, name) {
+                        Some(fields) => {
+                            for (field, tp) in fields {
+                                let mut iter = items.extract_if(.., |(name, _)| *name == field);
+                                match (iter.next(), iter.next()) {
+                                    (Some((_, expr)), None) => {
+                                        self.check_expr(expr, tp.1, false);
+                                    }
+                                    (Some(_), Some(_)) => {
+                                        Diagnostic::duplicate_field(
+                                            db,
+                                            e.span(db),
+                                            field,
+                                            self.source,
+                                        )
                                         .accumulate(db);
-                                }
-                                (None, _) => {
-                                    Diagnostic::missing_field(db, e.span(db), field, self.source)
+                                    }
+                                    (None, _) => {
+                                        Diagnostic::missing_field(
+                                            db,
+                                            e.span(db),
+                                            field,
+                                            self.source,
+                                        )
                                         .accumulate(db);
+                                    }
                                 }
                             }
+                            // Whatever is left over names fields the type does not have.
+                            if let Some((field, _)) = items.first() {
+                                Diagnostic::unknown_field(db, e.span(db), *field, self.source)
+                                    .accumulate(db);
+                            }
+                            TypeData::Var(name).wrap(db)
                         }
-                        TypeData::Var(name).wrap(db)
+                        None => {
+                            // Either the name is unbound, or it names a type
+                            // that is not a struct.
+                            if named_type_tp(db, self.source, name).is_some() {
+                                Diagnostic::not_a_struct(db, e.span(db), name, self.source)
+                                    .accumulate(db);
+                            } else {
+                                Diagnostic::unknown_type(db, e.span(db), name, self.source)
+                                    .accumulate(db);
+                            }
+                            TypeData::Error.wrap(db)
+                        }
+                    };
+                    (tp, false)
+                }
+                None => {
+                    // Anonymous struct literal: its type is built from the
+                    // fields, in the order they appear.
+                    let mut fields = vec![];
+                    let mut seen: Vec<Ident> = vec![];
+                    for (field, expr) in items {
+                        if seen.contains(&field) {
+                            Diagnostic::duplicate_field(db, e.span(db), field, self.source)
+                                .accumulate(db);
+                        }
+                        seen.push(field);
+                        let (tp, _) = self.infer_expr(expr);
+                        fields.push((field, tp));
                     }
-                    None => {
-                        Diagnostic::unknown_struct(db, e.span(db), name, self.source)
-                            .accumulate(db);
-                        TypeData::Error.wrap(db)
-                    }
-                };
-                (tp, false)
-            }
+                    (TypeData::Struct(fields).wrap(db), false)
+                }
+            },
             ExprData::Field(expr, ident) => {
                 let (tp, is_mut) = self.infer_expr(expr);
-                match self.weak_resolve(tp).data(db) {
+                match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Var(tv) => {
                         if let Some(tp) = struct_fields(db, self.source, tv)
@@ -837,7 +1017,19 @@ impl<'a> Env<'a> {
                             (TypeData::Error.wrap(db), true)
                         }
                     }
-                    TypeData::Slice(_, _) if ident.text(db) == "len" => {
+                    TypeData::Struct(fields) => {
+                        if let Some((_, tp)) = fields.iter().find(|(n, _)| *n == ident) {
+                            (*tp, is_mut)
+                        } else {
+                            Diagnostic::no_field_on_type(db, e.span(db), ident, tp, self.source)
+                                .accumulate(db);
+                            (TypeData::Error.wrap(db), true)
+                        }
+                    }
+                    // Slices project their two components: `len` (the
+                    // length) and `ptr` (the raw address, for passing to C
+                    // functions — see issue #13).
+                    TypeData::Slice(_, _) if matches!(ident.text(db).as_str(), "len" | "ptr") => {
                         (TypeData::Primitive(bytecode::Type::UInt64).wrap(db), false)
                     }
                     _ => {
@@ -866,7 +1058,7 @@ impl<'a> Env<'a> {
             }
             ExprData::Index(e1, e2) => {
                 let (tp, is_mut) = self.infer_expr(e1);
-                let (tp, is_mut) = match self.weak_resolve(tp).data(db) {
+                let (tp, is_mut) = match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Slice(tp, is_mut) => (tp, is_mut),
                     TypeData::Array(_, tp) => (tp, is_mut),
@@ -876,7 +1068,7 @@ impl<'a> Env<'a> {
                     }
                 };
                 let idx_tp = self.infer_expr(e2).0;
-                match self.weak_resolve(idx_tp).data(db) {
+                match self.resolve(idx_tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Range => (TypeData::Slice(tp, is_mut).wrap(db), false),
                     TypeData::Primitive(bytecode::Type::UInt64) => (tp, is_mut),
@@ -904,20 +1096,22 @@ impl<'a> Env<'a> {
                 (TypeData::Range.wrap(db), false)
             }
             ExprData::Cast(expr, tp) => {
-                let (from, _) = self.infer_expr(expr);
-                let from = self.weak_resolve(from);
-                let to = self.weak_resolve(tp);
+                // Validate the source-level target type (unknown names are
+                // reported here rather than surfacing as bad casts later).
+                check_type(db, self.source, e.span(db), tp, &mut vec![]);
+                let (from_tp, _) = self.infer_expr(expr);
+                // The cast rules operate on the resolved structure; the
+                // diagnostic below reports the types as the user wrote
+                // them, so aliases keep their names.
+                let from = self.resolve(from_tp);
+                let to = self.resolve(tp);
                 let result = match (from.data(db), to.data(db)) {
                     (TypeData::Error, _) | (_, TypeData::Error) => TypeData::Error.wrap(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
                     (TypeData::Primitive(_), TypeData::Primitive(_)) => tp,
-                    // Pointers convert to any other pointer type.
-                    (TypeData::Ptr(..), TypeData::Ptr(..)) => tp,
-                    // Arrays smart-cast to slices or to pointers to their
-                    // first element, and slices to slices of the same
-                    // element type.
+                    // Arrays smart-cast to slices, and slices to slices of
+                    // the same element type.
                     (TypeData::Array(_, elem_from), TypeData::Slice(elem_to, _))
-                    | (TypeData::Array(_, elem_from), TypeData::Ptr(elem_to, _))
                     | (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
                         if self.coerce_into(elem_from, elem_to)
                             && self.coerce_into(elem_to, elem_from) =>
@@ -934,7 +1128,7 @@ impl<'a> Env<'a> {
                         unreachable!("cast targets are never inference variables")
                     }
                     _ => {
-                        Diagnostic::invalid_cast(db, e.span(db), from, to, self.source)
+                        Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
                             .accumulate(db);
                         TypeData::Error.wrap(db)
                     }
@@ -1042,10 +1236,11 @@ impl<'a> Env<'a> {
 
     /// Recursively replaces inference variables inside `tp` with concrete
     /// types: constrained variables become their default (`Int64`/`Float32`),
-    /// unbound ones become [`TypeData::Error`].
+    /// unbound ones become [`TypeData::Error`]. Named types are expanded to
+    /// their definitions, so final inferred types never mention [`TypeData::Var`].
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let db = self.db;
-        let tp = self.weak_resolve(tp);
+        let tp = self.resolve(tp);
         match tp.data(db) {
             TypeData::Infer(id) => match self.unif_table.probe_value(id) {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
@@ -1053,14 +1248,25 @@ impl<'a> Env<'a> {
                 InferValue::Bound(tp) => self.zonk(tp),
                 InferValue::Unbound => TypeData::Error.wrap(db),
             },
-            TypeData::Var(_) | TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
+            // `resolve` has already expanded every resolvable alias; the
+            // remaining `Var`s are unresolvable or cyclic. `check_type` has
+            // reported them, and the driver aborts before lowering, so
+            // `Error` never reaches codegen.
+            TypeData::Var(_) => TypeData::Error.wrap(db),
+            TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
                 let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
                 let ret = self.zonk(fn_sig.ret);
                 let sig = FnSig { args, ret };
                 TypeData::Fn(sig).wrap(db)
             }
-            TypeData::Ptr(ptr_tp, is_mut) => TypeData::Ptr(self.zonk(ptr_tp), is_mut).wrap(db),
+            TypeData::Struct(fields) => TypeData::Struct(
+                fields
+                    .into_iter()
+                    .map(|(n, tp)| (n, self.zonk(tp)))
+                    .collect(),
+            )
+            .wrap(db),
             TypeData::Slice(elem_tp, is_mut) => {
                 TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
             }

@@ -1,0 +1,9 @@
+# Regression: an unbound type name must produce a diagnostic instead of
+# panicking during layout (issue #26).
+fn f(x: Foo) {
+    x
+}
+
+fn main() {
+    ()
+}

@@ -1,15 +1,14 @@
-
-struct S {
+type S = .{
     x: bool,
-    y: int32,
-    z: int32,
+    y: i32,
+    z: i32,
 }
 
-fn modify(s: *mut S) {
-    (*s).y = (*s).z + 42
+fn modify(s: []mut S) {
+    s[0].y = s[0].z + 42
 }
 
-fn main() -> int32 {
+fn main() -> i32 {
     let mut arr = [
         S .{ x = true, y = 0, z = 1 },
         S .{ x = false, y = 2, z = 3 },

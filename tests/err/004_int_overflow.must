@@ -1,5 +1,5 @@
 # Regression: an integer literal that overflows `u64` must produce a
 # diagnostic, not panic the parser.
-fn main() -> int64 {
+fn main() -> i64 {
     99999999999999999999999
 }

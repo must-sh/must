@@ -1,0 +1,17 @@
+# The cycle check for type definitions is path-based: the same type
+# reached from two independent branches is not a cycle. Also exercises
+# nested anonymous literals coerced into named types.
+type Base = .{ x: i64 }
+
+type Left = .{ base: Base, n: i64 }
+type Right = .{ base: Base, m: i64 }
+
+type Pair = .{ left: Left, right: Right }
+
+fn main() -> i64 {
+    let p = Pair .{
+        left = Left .{ base = Base .{ x = 1 }, n = 10 },
+        right = .{ base = .{ x = 2 }, m = 20 },
+    } in
+    p.left.base.x + p.right.base.x + p.left.n + p.right.m
+}
