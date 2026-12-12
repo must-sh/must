@@ -490,9 +490,10 @@ impl<'a> Builder<'a> {
             }
             ExprData::Cast(expr, tp) => {
                 let from = self.get_tp(expr);
-                // Named types are transparent aliases: expand both sides so
-                // the cast sees the underlying structure (the type checker
-                // validated the names already).
+                // Named types are nominal, but a cast is the explicit escape
+                // hatch across that boundary: expand both sides so the cast
+                // sees the underlying structure (the type checker validated
+                // the names already).
                 let from = tp::expand_type(self.db, self.source, from).unwrap_or(from);
                 let to = tp::expand_type(self.db, self.source, tp).unwrap_or(tp);
                 match (from.data(self.db), to.data(self.db)) {

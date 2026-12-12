@@ -1,0 +1,39 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/010_nominal_types.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: type mismatch: expected u64, found ptr
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:30:17 ]
+    │
+ 30 │     takes_u64(p);
+    │                 ┬  
+    │                 ╰── type mismatch: expected u64, found ptr
+────╯
+Error: type mismatch: expected other_ptr, found ptr
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:31:19 ]
+    │
+ 31 │     takes_other(p);
+    │                   ┬  
+    │                   ╰── type mismatch: expected other_ptr, found ptr
+────╯
+Error: type mismatch: expected .{ x: i64, y: i64 }, found Point
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:32:18 ]
+    │
+ 32 │     takes_anon(Point .{ x = 1, y = 2 });
+    │                  ───────────┬───────────  
+    │                             ╰───────────── type mismatch: expected .{ x: i64, y: i64 }, found Point
+────╯
+Error: type mismatch: expected Flag, found ?3
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:33:18 ]
+    │
+ 33 │     takes_flag(42);
+    │                  ─┬  
+    │                   ╰── type mismatch: expected Flag, found ?3
+────╯
+error: aborting due to 4 error(s)
