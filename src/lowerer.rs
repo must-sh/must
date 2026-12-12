@@ -97,6 +97,32 @@ impl Place {
         };
     }
 
+    /// Emits instructions that push the pointer *value* stored at this
+    /// place — the inverse of [`Place::leave_addr`], which pushes the
+    /// place's address. A direct slot is simply loaded from; a location
+    /// behind a capability is addressed and then dereferenced. Used when
+    /// calling through an `fn`-typed value, where the callee must end up
+    /// on the stack as a pointer rather than as an address of a slot
+    /// holding one (issue #29).
+    pub fn load_ptr(self, b: &mut Builder) {
+        match self {
+            Place::Local { id, offset } => {
+                b.push_inst(Inst::Get {
+                    id,
+                    offset,
+                    tp: bytecode::Type::UInt64,
+                });
+            }
+            Place::Ref { .. } => {
+                self.leave_addr(b);
+                b.push_inst(Inst::Load {
+                    offset: 0,
+                    tp: bytecode::Type::UInt64,
+                });
+            }
+        }
+    }
+
     /// Emits instructions copying `layout`-sized data from `self` into
     /// `dest` via an address + memcpy pair.
     pub fn copy_to(self, b: &mut Builder, dest: Self, layout: &bytecode::Layout) {
@@ -291,9 +317,18 @@ impl<'a> Builder<'a> {
                 self.lower(e2, dest)
             }
             ExprData::Var(x) => {
-                let layout = self.get_layout_of_expr(e);
-                let src = self.get_var(x);
-                src.copy_to(self, dest, &layout);
+                // A top-level function is a value, not a place: its pointer
+                // is materialized directly. Copying it like an ordinary
+                // variable would memcpy through the `FnAddr` result, i.e.
+                // read the function's code as data (issue #29).
+                if let Some(name) = self.top_level_fn(x) {
+                    self.push_inst(Inst::FnAddr(name));
+                    dest.store(self);
+                } else {
+                    let layout = self.get_layout_of_expr(e);
+                    let src = self.get_var(x);
+                    src.copy_to(self, dest, &layout);
+                }
             }
             ExprData::FnCall(expr, args) => {
                 match self.get_layout_of_expr(e).abi() {
@@ -317,7 +352,20 @@ impl<'a> Builder<'a> {
                     }
                 }
 
-                self.lower_place(expr).leave_addr(self);
+                // Push the callee's function pointer *value*: `CallDynamic`
+                // pops the pointer itself off the stack (above the args),
+                // not the address of a slot holding it. Top-level functions
+                // materialize their address directly; everything else
+                // (parameters, local bindings, struct fields, array
+                // elements) stores the pointer in memory, so the place has
+                // to be loaded (issue #29).
+                match expr.data(self.db) {
+                    ExprData::Var(x) => match self.top_level_fn(x) {
+                        Some(name) => self.push_inst(Inst::FnAddr(name)),
+                        None => self.get_var(x).load_ptr(self),
+                    },
+                    _ => self.lower_place(expr).load_ptr(self),
+                }
 
                 let sig = match self.get_tp(expr).data(self.db) {
                     TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, sig, self.source),
@@ -705,6 +753,19 @@ impl<'a> Builder<'a> {
         let id = self.variables.len();
         self.variables.push(layout);
         Place::Local { id, offset: 0 }
+    }
+
+    /// The fully qualified name of top-level function `x`, if `x` names a
+    /// top-level function rather than a local binding or another kind of
+    /// item. Local bindings shadow top-level names.
+    fn top_level_fn(&self, x: Ident<'a>) -> Option<String> {
+        if self.variable_map.contains_key(&x) {
+            return None;
+        }
+        match resolve::get_item(self.db, self.func.sf(self.db), x) {
+            Some(Item::Function { full_name, .. }) => Some(full_name.clone()),
+            _ => None,
+        }
     }
 
     /// Resolves a variable name to its [`Place`]. Local bindings win; names
