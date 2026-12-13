@@ -32,10 +32,20 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
                     type_check_func(db, func);
                 }
                 ast::Def::Type(tp_def) => {
-                    // Validate the right-hand side: every named type in it
-                    // must resolve, and the chain of definitions must be
-                    // acyclic.
-                    tp::check_type(db, sf, tp_def.span(db), tp_def.tp(db), &mut vec![]);
+                    // Report duplicate type parameters, then validate the
+                    // right-hand side: every named type in it must resolve
+                    // (or be one of the definition's own type parameters),
+                    // and the chain of definitions must be acyclic.
+                    let params = tp_def.params(db);
+                    let mut seen: Vec<ast::Ident> = vec![];
+                    for p in &params {
+                        if seen.contains(p) {
+                            Diagnostic::duplicate_type_param(db, tp_def.span(db), *p, sf)
+                                .accumulate(db);
+                        }
+                        seen.push(*p);
+                    }
+                    tp::check_type(db, sf, tp_def.span(db), tp_def.tp(db), &mut vec![], &params);
                 }
                 ast::Def::Import(name) => match get_child_sf(db, sf, name) {
                     Ok(child) => {
@@ -46,7 +56,7 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
                     }
                 },
                 ast::Def::Static { tp, value, .. } => {
-                    tp::check_type(db, sf, value.span(db), tp, &mut vec![]);
+                    tp::check_type(db, sf, value.span(db), tp, &mut vec![], &[]);
                     type_check_expr(db, sf, value, tp);
                 }
             }
@@ -65,12 +75,12 @@ pub fn type_check_func<'db>(
     for (arg, tp) in func.args(db) {
         // Validate source-level type names in the signature; undefined or
         // cyclic ones are reported here rather than crashing layout later.
-        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![]);
+        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &[]);
         let bindings = env.check_pat(arg, tp);
         env.extend(bindings);
     }
     let ret_tp = resolve::parse_fn_signature(db, func).ret;
-    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![]);
+    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![], &[]);
     match func.body(db) {
         Some(body) => env.check_expr(body, ret_tp, false),
         None => assert!(func.is_ext(db)),

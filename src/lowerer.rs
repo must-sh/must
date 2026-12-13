@@ -607,6 +607,25 @@ impl<'a> Builder<'a> {
                     _ => panic!(),
                 }
             }
+            TypeData::App(..) => {
+                // Instantiations expand to their substituted definition;
+                // type checking resolved every field access through it.
+                let expanded = tp::expand_type(self.db, self.func.sf(self.db), tp)
+                    .expect("generic instantiation was not resolved during type checking");
+                let fields = match expanded.data(self.db) {
+                    TypeData::Struct(fields) => fields,
+                    _ => panic!("generic type is not a struct type"),
+                };
+                let field_id = fields
+                    .iter()
+                    .position(|(name, _)| *name == field_name)
+                    .expect("field was not resolved during type checking");
+                let layout = tp.layout(self.db, self.source);
+                match layout.fields {
+                    bytecode::Fields::Struct { fields } => fields[field_id].0,
+                    _ => panic!(),
+                }
+            }
             _ => panic!(),
         }
     }

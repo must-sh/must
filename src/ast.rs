@@ -45,13 +45,22 @@ pub enum Def<'db> {
     },
 }
 
-/// A `type` definition: `type Name = <type_expr>`. The right-hand side is
-/// usually a struct type (`.{ field: type, ... }`), but any type
-/// expression is allowed; named types behave as transparent aliases.
+/// A `type` definition: `type Name[T, ...] = <type_expr>`. The right-hand
+/// side is usually a struct type (`.{ field: type, ... }`), but any type
+/// expression is allowed.
+///
+/// `params` are the type parameters declared by the definition. With an
+/// empty list the type is a plain named type (nominal, one-way coercion).
+/// With a non-empty list it is *generic*: use sites apply concrete type
+/// arguments (`Name[i64, u8]`), which substitute the parameters in the
+/// definition. Instantiations are nominal like named types.
 #[salsa::tracked(debug)]
 pub struct TypeDef<'db> {
     #[returns(clone)]
     pub name: Ident<'db>,
+    /// The type parameters of `type Name[T, U] = ...`, in declaration order.
+    #[returns(clone)]
+    pub params: Vec<Ident<'db>>,
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
