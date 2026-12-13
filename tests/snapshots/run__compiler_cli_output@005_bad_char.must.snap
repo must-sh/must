@@ -12,7 +12,7 @@ Error: invalid character literal: invalid char literal format
    ╭─[ [PROJECT_ROOT]/tests/err/005_bad_char.must:4:5 ]
    │
  4 │     'é'
-   │     ──┬─  
-   │       ╰─── invalid character literal: invalid char literal format
+   │     ─┬─  
+   │      ╰─── invalid character literal: invalid char literal format
 ───╯
 error: aborting due to 1 error(s)
