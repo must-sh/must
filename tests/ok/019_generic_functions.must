@@ -1,0 +1,57 @@
+# Generic functions (issue #8, part 2): `fn name[T, ...](...)` defines a
+# function parameterized by type arguments, applied at each call site:
+# `name[i64](y)`. Generic functions are type-erased — compiled once, with
+# no per-instantiation code — so a type parameter may only appear where its
+# layout does not matter, e.g. inside a slice (see err/012 for the
+# rejected forms). A call must always apply the type arguments; indexing a
+# value and then calling it stays available as `(x[i])(y)`.
+type ptr = u64
+
+extern fn printf(s: ptr, n: i64)
+
+fn double(x: i64) -> i64 {
+    x * 2
+}
+
+fn triple(x: i64) -> i64 {
+    x * 3
+}
+
+fn slice_len[T](x: []mut T) -> u64 {
+    x.len
+}
+
+fn wrap[T](x: []mut T) -> []mut T {
+    x
+}
+
+# A generic function may forward its own parameters to another generic one.
+fn outer[T, U](x: []mut T, y: []mut U) -> u64 {
+    slice_len[T](x) + slice_len[U](y)
+}
+
+# A phantom parameter: `T` never affects the layout, so it is unrestricted.
+fn ghost[T](x: u64) -> u64 {
+    x
+}
+
+fn get_arr() -> [3]i64 {
+    [10, 20, 30]
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = get_arr() in
+    printf(fmt, slice_len[i64](&arr) as i64);
+    # the type argument is substituted into the signature before checking
+    printf(fmt, slice_len[i64](wrap[i64](&arr)) as i64);
+    # forwarding one function's parameters to another's
+    let mut b = [1, 2] in
+    printf(fmt, outer[i64, u8](&arr, &b) as i64);
+    printf(fmt, ghost[i64](7) as i64);
+    # index-then-call with explicit parentheses: no type arguments
+    let fns = [double, triple] in
+    printf(fmt, (fns[0])(3));
+    printf(fmt, (fns[1])(3));
+    0
+}

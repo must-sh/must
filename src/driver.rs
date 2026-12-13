@@ -29,6 +29,17 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
         for def in ast.defs(db) {
             match def {
                 ast::Def::Fn(func) => {
+                    // Report duplicate type parameters, mirroring the check
+                    // for type definitions.
+                    let params = func.params(db);
+                    let mut seen: Vec<ast::Ident> = vec![];
+                    for p in &params {
+                        if seen.contains(p) {
+                            Diagnostic::duplicate_type_param(db, func.span(db), *p, sf)
+                                .accumulate(db);
+                        }
+                        seen.push(*p);
+                    }
                     type_check_func(db, func);
                 }
                 ast::Def::Type(tp_def) => {
@@ -72,15 +83,42 @@ pub fn type_check_func<'db>(
     func: ast::FnDef<'db>,
 ) -> tp::InferenceResult<'db> {
     let mut env: tp::Env = tp::Env::new(db, func.sf(db));
+    // Generic functions are type-erased: compiled once, with no
+    // per-instantiation code generation. Two consequences, both checked
+    // here: the signature's type parameters are in scope (source-level
+    // names validate against them), and no type parameter may appear in a
+    // position whose layout depends on it — the machine signature has to
+    // be the same for every instantiation. The body is checked once with
+    // the parameters opaque; `Env`'s erasure gate rejects materializing
+    // values whose layout depends on one.
+    let params = func.params(db);
+    env.set_type_params(params.clone());
+    // Every type parameter the signature forces into a layout-dependent
+    // position, reported once each (a parameter used as both an argument
+    // and the return type would otherwise be reported twice).
+    let mut erased_params: Vec<ast::Ident> = vec![];
     for (arg, tp) in func.args(db) {
         // Validate source-level type names in the signature; undefined or
         // cyclic ones are reported here rather than crashing layout later.
-        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &[]);
+        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &params);
+        if let Some(param) = tp::layout_param(db, func.sf(db), tp, &params, &mut vec![])
+            && !erased_params.contains(&param)
+        {
+            erased_params.push(param);
+        }
         let bindings = env.check_pat(arg, tp);
         env.extend(bindings);
     }
     let ret_tp = resolve::parse_fn_signature(db, func).ret;
-    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![], &[]);
+    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![], &params);
+    if let Some(param) = tp::layout_param(db, func.sf(db), ret_tp, &params, &mut vec![])
+        && !erased_params.contains(&param)
+    {
+        erased_params.push(param);
+    }
+    for param in erased_params {
+        Diagnostic::erased_type_param(db, func.span(db), param, func.sf(db)).accumulate(db);
+    }
     match func.body(db) {
         Some(body) => env.check_expr(body, ret_tp, false),
         None => assert!(func.is_ext(db)),

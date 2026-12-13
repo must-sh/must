@@ -96,25 +96,27 @@ TypeDef: TypeDef<'db> = {
         }
 }
 
+// A generic function's type parameters: `fn name[T, U](...)`. The same
+// bracket syntax as a type definition's parameters.
 FnDef: FnDef<'db> = {
-    "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
+    "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
         <body: Expr0>
     "}" => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, false, name, span, args, ret, Some(body), source)
+            FnDef::new(db, false, name, params.unwrap_or_default(), span, args, ret, Some(body), source)
         },
 
-    "extern" "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
+    "extern" "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
         <body: Expr0>
     "}" => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, true, name, span, args, ret, Some(body), source)
+            FnDef::new(db, true, name, params.unwrap_or_default(), span, args, ret, Some(body), source)
         },
 
-    "extern" "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?>
+    "extern" "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?>
         => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, true, name, span, args, ret, None, source)
+            FnDef::new(db, true, name, params.unwrap_or_default(), span, args, ret, None, source)
         }
 }
 
@@ -265,7 +267,23 @@ Expr40Data: ExprData<'db> = {
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
     <id: Ident> => ExprData::Var(id),
-    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, args),
+    // A call. When the callee is `f[i64, u8]` — an index whose contents are
+    // all type-shaped — the brackets held type arguments rather than an
+    // index, so the call carries them instead: `f[i64](y)` parses through
+    // the ordinary index rule and becomes a type-argument call here.
+    // Indexing a value and then calling it stays available spelled
+    // `(f[i])(y)`.
+    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => {
+        match e.data(db) {
+            ExprData::Index(base, idx_items)
+                if matches!(base.data(db), ExprData::Var(_))
+                    && let Some(type_args) = crate::tp::type_args_from_exprs(db, &idx_items) =>
+            {
+                ExprData::FnCall(base, type_args, args)
+            }
+            _ => ExprData::FnCall(e, vec![], args),
+        }
+    },
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),
     <s: StrLit> => ExprData::Str(s),
@@ -274,7 +292,10 @@ Expr40Data: ExprData<'db> = {
     "false" => ExprData::Bool(false),
 
     <e: Expr40> "." <id: Ident> => ExprData::Field(e, id),
-    <e1: Expr40> "[" <e2: Expr0> "]" => ExprData::Index(e1, e2),
+    // Index brackets hold a comma-separated list: an ordinary index has one
+    // element; `f[i64, u8](y)` puts type arguments in the brackets, and the
+    // call rule below reinterprets them (see `IdxExpr`).
+    <e1: Expr40> "[" <e2s: CommaSep<IdxExpr>> "]" => ExprData::Index(e1, e2s),
     <id: Ident> ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(Some(id), fields),
     ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(None, fields),
     "[" <exprs: CommaSep<Expr0>> "]" => ExprData::Array(exprs),
@@ -287,6 +308,34 @@ Expr40Data: ExprData<'db> = {
 
 StructInit: (Ident<'db>, ExprId<'db>) = {
     <id: Ident> "=" <e: Expr0> => (id, e),
+}
+
+// ==== Index-bracket contents ================================================
+
+// What may appear inside `x[...]`. Ordinary expressions, plus primitive type
+// names — `i64` is not a value expression, but `f[i64](y)` needs it to parse
+// so the call rule can reinterpret the brackets as type arguments. The type
+// names are confined to this nonterminal, so they never leak into value
+// position (`let a = i64` stays a syntax error).
+IdxExpr = SpannedExpr<IdxExprData>;
+
+IdxExprData: ExprData<'db> = {
+    Expr0Data,
+    "i8" => ExprData::TypeRef(bytecode::Type::Int8),
+    "i16" => ExprData::TypeRef(bytecode::Type::Int16),
+    "i32" => ExprData::TypeRef(bytecode::Type::Int32),
+    "i64" => ExprData::TypeRef(bytecode::Type::Int64),
+    "i128" => ExprData::TypeRef(bytecode::Type::Int128),
+    "u8" => ExprData::TypeRef(bytecode::Type::UInt8),
+    "u16" => ExprData::TypeRef(bytecode::Type::UInt16),
+    "u32" => ExprData::TypeRef(bytecode::Type::UInt32),
+    "u64" => ExprData::TypeRef(bytecode::Type::UInt64),
+    "u128" => ExprData::TypeRef(bytecode::Type::UInt128),
+    "f16" => ExprData::TypeRef(bytecode::Type::Float16),
+    "f32" => ExprData::TypeRef(bytecode::Type::Float32),
+    "f64" => ExprData::TypeRef(bytecode::Type::Float64),
+    "f128" => ExprData::TypeRef(bytecode::Type::Float128),
+    "bool" => ExprData::TypeRef(bytecode::Type::Bool),
 }
 
 // ==== Patterns ===============================================================

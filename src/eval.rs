@@ -39,7 +39,7 @@ pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
         ExprData::Unop(_unop, _expr_id) => todo!(),
         ExprData::Let(_pattern_id, _expr_id, _expr_id1) => todo!(),
         ExprData::Var(_ident) => todo!(),
-        ExprData::FnCall(_expr_id, _expr_ids) => todo!(),
+        ExprData::FnCall(_expr_id, _type_ids, _expr_ids) => todo!(),
         ExprData::If(_expr_id, _expr_id1, _expr_id2) => todo!(),
         ExprData::While(_expr_id, _expr_id1) => todo!(),
         ExprData::Assign(_expr_id, _expr_id1) => todo!(),
@@ -49,9 +49,10 @@ pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
         ExprData::Struct(_name, _items) => todo!(),
         ExprData::Field(_expr_id, _ident) => todo!(),
         ExprData::Array(_expr_ids) => todo!(),
-        ExprData::Index(_expr_id, _expr_id1) => todo!(),
+        ExprData::Index(_expr_id, _expr_ids) => todo!(),
         ExprData::Range(_expr_id, _expr_id1) => todo!(),
         ExprData::Cast(e, _) => eval_expr(db, e),
+        ExprData::TypeRef(_) => todo!(),
         ExprData::Error => todo!(),
     }
 }
