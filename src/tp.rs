@@ -261,17 +261,17 @@ impl<'db> TypeId<'db> {
                 // Named types expand to their definition; the panic is a
                 // backstop — `check_type` rejects undefined and cyclic type
                 // names before lowering runs.
-                let expanded = expand_type(db, sf, *self)
-                    .unwrap_or_else(|| panic!("type '{}' is not a defined type", tv.text(db)));
-                expanded.layout(db, sf)
+                expand_type(db, sf, *self)
+                    .unwrap_or_else(|| panic!("type '{}' is not a defined type", tv.text(db)))
+                    .layout(db, sf)
             }
             TypeData::App(..) => {
                 // Instantiations expand to their substituted definition;
                 // the panic is a backstop — `check_type` rejects unknown,
                 // cyclic, and wrongly-arity'd names before lowering runs.
-                let expanded = expand_type(db, sf, *self)
-                    .unwrap_or_else(|| panic!("generic type instantiation is invalid"));
-                expanded.layout(db, sf)
+                expand_type(db, sf, *self)
+                    .unwrap_or_else(|| panic!("generic type instantiation is invalid"))
+                    .layout(db, sf)
             }
             TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, sf)),
         }
@@ -313,6 +313,8 @@ pub fn subst_params<'a>(
     params: &[Ident<'a>],
     args: &[TypeId<'a>],
 ) -> TypeId<'a> {
+    assert_eq!(params.len(), args.len());
+
     match tp.data(db) {
         TypeData::Var(id) => match params.iter().position(|p| *p == id) {
             Some(i) => args[i],
