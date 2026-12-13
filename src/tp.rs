@@ -28,7 +28,10 @@
 //! what must never depend on a type parameter is generated code — see the
 //! type-erasure rules for generic functions.
 
-use std::{collections::HashMap, marker::PhantomData};
+use std::{
+    collections::{HashMap, HashSet},
+    marker::PhantomData,
+};
 
 use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
@@ -977,6 +980,44 @@ impl Diagnostic {
     }
 }
 
+/// The chain of expansions [`Env::occurs_in`] is walking: which bound
+/// inference variables and type definitions have already been followed on
+/// the path from the type the check started at.
+///
+/// Immutable — a step that follows a bound variable or expands a definition
+/// extends a *copy* of the path for its subexpression, so an entry can never
+/// outlive the subtree that added it. (A shared push/pop stack would leak
+/// such entries whenever one `pop` is missed along an early return.) The
+/// paths stay shallow — one entry per nested expansion — and the sets tiny,
+/// so the copies cost nothing measurable next to the walk itself.
+#[derive(Default)]
+struct OccursPath<'a> {
+    vars: HashSet<InferVar<'a>>,
+    names: HashSet<Ident<'a>>,
+}
+
+impl<'a> OccursPath<'a> {
+    /// The path with one more followed bound variable.
+    fn with_var(&self, var: InferVar<'a>) -> Self {
+        let mut vars = self.vars.clone();
+        vars.insert(var);
+        Self {
+            vars,
+            names: self.names.clone(),
+        }
+    }
+
+    /// The path with one more expanded definition or instantiation.
+    fn with_name(&self, id: Ident<'a>) -> Self {
+        let mut names = self.names.clone();
+        names.insert(id);
+        Self {
+            vars: self.vars.clone(),
+            names,
+        }
+    }
+}
+
 impl<'a> Env<'a> {
     pub fn new(db: &'a dyn Database, source: Source) -> Self {
         let scopes = vec![HashMap::new()];
@@ -1045,7 +1086,7 @@ impl<'a> Env<'a> {
     /// is rejected like a constraint violation; the caller's `type_mismatch`
     /// diagnostic localizes the problem.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
-        if self.occurs_in(var, ty, &mut vec![], &mut vec![]) {
+        if self.occurs_in(var, ty, &OccursPath::default()) {
             return false;
         }
         // The type the constraint is checked against: for named types,
@@ -1078,77 +1119,55 @@ impl<'a> Env<'a> {
     /// named types and instantiations are expanded through their definitions
     /// — an instantiation's type arguments are checked directly as well, so
     /// a phantom parameter (one the definition ignores) cannot hide a cycle
-    /// inside `Name[ty]`. `seen_vars` guards the (possibly cyclic) chains of
-    /// bound variables, and `seen_names` the chain of expanded definitions;
-    /// a cyclic definition was already reported by `check_type`, so it
-    /// counts as containing nothing.
-    fn occurs_in(
-        &mut self,
-        var: InferVar<'a>,
-        ty: TypeId<'a>,
-        seen_vars: &mut Vec<InferVar<'a>>,
-        seen_names: &mut Vec<Ident<'a>>,
-    ) -> bool {
+    /// inside `Name[ty]`. [`OccursPath`] records the expansions followed so
+    /// far on this path: it guards the (possibly cyclic) chains of bound
+    /// variables and of expanded definitions; a cyclic definition was
+    /// already reported by `check_type`, so it counts as containing nothing.
+    fn occurs_in(&mut self, var: InferVar<'a>, ty: TypeId<'a>, path: &OccursPath<'a>) -> bool {
         match ty.data(self.db) {
             TypeData::Infer(v) => {
                 if v == var {
                     return true;
                 }
-                if seen_vars.contains(&v) {
+                if path.vars.contains(&v) {
                     return false;
                 }
-                seen_vars.push(v);
-                let r = match self.unif_table.probe_value(v) {
-                    InferValue::Bound(tp) => self.occurs_in(var, tp, seen_vars, seen_names),
+                match self.unif_table.probe_value(v) {
+                    InferValue::Bound(tp) => self.occurs_in(var, tp, &path.with_var(v)),
                     _ => false,
-                };
-                seen_vars.pop();
-                r
+                }
             }
             TypeData::Var(id) => {
-                if seen_names.contains(&id) {
+                if path.names.contains(&id) {
                     return false;
                 }
-                seen_names.push(id);
-                let r = match expand_type(self.db, self.source, ty) {
-                    Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
+                match expand_type(self.db, self.source, ty) {
+                    Some(exp) => self.occurs_in(var, exp, &path.with_name(id)),
                     None => false,
-                };
-                seen_names.pop();
-                r
+                }
             }
             TypeData::App(id, args) => {
-                if seen_names.contains(&id) {
+                if path.names.contains(&id) {
                     return false;
                 }
-                seen_names.push(id);
                 // The arguments of an instantiation can hold inference
                 // variables even when the expansion does not (phantom
                 // parameter), so check them before expanding.
-                let r = args
-                    .iter()
-                    .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names))
+                let next = path.with_name(id);
+                args.iter().any(|tp| self.occurs_in(var, *tp, &next))
                     || match expand_type(self.db, self.source, ty) {
-                        Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
+                        Some(exp) => self.occurs_in(var, exp, &next),
                         None => false,
-                    };
-                seen_names.pop();
-                r
+                    }
             }
-            TypeData::Struct(fields) => fields
-                .iter()
-                .any(|(_, tp)| self.occurs_in(var, *tp, seen_vars, seen_names)),
-            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
-                self.occurs_in(var, tp, seen_vars, seen_names)
-            }
-            TypeData::Tuple(tps) => tps
-                .iter()
-                .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names)),
+            TypeData::Struct(fields) => fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path)),
+            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.occurs_in(var, tp, path),
+            TypeData::Tuple(tps) => tps.iter().any(|tp| self.occurs_in(var, *tp, path)),
             TypeData::Fn(sig) => sig
                 .args
                 .iter()
                 .chain(std::iter::once(&sig.ret))
-                .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names)),
+                .any(|tp| self.occurs_in(var, *tp, path)),
             // Error, Primitive, Range: nothing to look into.
             _ => false,
         }
