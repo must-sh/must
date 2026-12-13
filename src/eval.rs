@@ -49,10 +49,9 @@ pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
         ExprData::Struct(_name, _items) => todo!(),
         ExprData::Field(_expr_id, _ident) => todo!(),
         ExprData::Array(_expr_ids) => todo!(),
-        ExprData::Index(_expr_id, _expr_ids) => todo!(),
+        ExprData::Index(_expr_id, _expr_id1) => todo!(),
         ExprData::Range(_expr_id, _expr_id1) => todo!(),
         ExprData::Cast(e, _) => eval_expr(db, e),
-        ExprData::TypeRef(_) => todo!(),
         ExprData::Error => todo!(),
     }
 }

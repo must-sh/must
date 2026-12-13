@@ -225,44 +225,39 @@ impl<'a> Builder<'a> {
                 self.lower_into_tmp(e1);
                 self.lower_place(e2)
             }
-            ExprData::Index(e1, e2s) => {
-                // The type checker rejects indexes whose brackets hold
-                // anything but one expression.
-                let [e2] = e2s.as_slice() else { panic!() };
-                match self.get_tp(*e2).data(self.db) {
-                    TypeData::Primitive(_) => {
-                        let elem_layout = match self.get_tp(e1).data(self.db) {
-                            TypeData::Slice(tp, _) => {
-                                self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                                {
-                                    let this = &self;
-                                    tp.layout(this.db, self.source)
-                                }
+            ExprData::Index(e1, e2) => match self.get_tp(e2).data(self.db) {
+                TypeData::Primitive(_) => {
+                    let elem_layout = match self.get_tp(e1).data(self.db) {
+                        TypeData::Slice(tp, _) => {
+                            self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
+                            {
+                                let this = &self;
+                                tp.layout(this.db, self.source)
                             }
-                            TypeData::Array(_, tp) => {
-                                self.lower_place(e1).leave_addr(self);
-                                tp.layout(self.db, self.source)
-                            }
-                            _ => panic!(),
-                        };
+                        }
+                        TypeData::Array(_, tp) => {
+                            self.lower_place(e1).leave_addr(self);
+                            tp.layout(self.db, self.source)
+                        }
+                        _ => panic!(),
+                    };
 
-                        let idx_place = self.lower_into_tmp(*e2);
+                    let idx_place = self.lower_into_tmp(e2);
 
-                        idx_place.load(self, bytecode::Type::UInt64); // start
-                        self.push_inst(Inst::PushInt(
-                            elem_layout.size() as u64,
-                            bytecode::Type::UInt64,
-                        ));
-                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                    idx_place.load(self, bytecode::Type::UInt64); // start
+                    self.push_inst(Inst::PushInt(
+                        elem_layout.size() as u64,
+                        bytecode::Type::UInt64,
+                    ));
+                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
 
-                        self.push_inst(Inst::CapOffset);
+                    self.push_inst(Inst::CapOffset);
 
-                        self.store_ptr()
-                    }
-                    TypeData::Range => self.lower_into_tmp(e),
-                    _ => panic!(),
+                    self.store_ptr()
                 }
-            }
+                TypeData::Range => self.lower_into_tmp(e),
+                _ => panic!(),
+            },
             _ => self.lower_into_tmp(e),
         }
     }
@@ -502,10 +497,7 @@ impl<'a> Builder<'a> {
                     x += elem_size as u32;
                 }
             }
-            ExprData::Index(e1, e2s) => {
-                // The type checker rejects indexes whose brackets hold
-                // anything but one expression.
-                let [e2] = e2s.as_slice() else { panic!() };
+            ExprData::Index(e1, e2) => {
                 let elem_layout = match self.get_tp(e1).data(self.db) {
                     TypeData::Slice(tp, _) => {
                         self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
@@ -518,7 +510,7 @@ impl<'a> Builder<'a> {
                     _ => panic!(),
                 };
 
-                let idx_place = self.lower_into_tmp(*e2);
+                let idx_place = self.lower_into_tmp(e2);
 
                 idx_place.load(self, bytecode::Type::UInt64); // start
                 self.push_inst(Inst::PushInt(
@@ -529,7 +521,7 @@ impl<'a> Builder<'a> {
 
                 self.push_inst(Inst::CapOffset);
 
-                match self.get_tp(*e2).data(self.db) {
+                match self.get_tp(e2).data(self.db) {
                     TypeData::Primitive(_) => {
                         let place = self.store_ptr();
                         place.copy_to(self, dest, &elem_layout)
@@ -581,9 +573,6 @@ impl<'a> Builder<'a> {
                     }
                     _ => unreachable!("type checker rejected this cast"),
                 }
-            }
-            ExprData::TypeRef(_) => {
-                unreachable!("type checker rejects type names in value position")
             }
         }
     }

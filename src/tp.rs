@@ -359,41 +359,6 @@ pub fn subst_params<'a>(
     }
 }
 
-/// Reinterprets the contents of index brackets as a type-argument list.
-///
-/// `f[i64, Option[u8]](y)` parses through the ordinary index rule, whose
-/// brackets hold expressions; the parser's call rule calls this to turn the
-/// contents into types. Returns `None` if any item is not type-shaped (e.g.
-/// a value expression like `x[a + b]` or a number), in which case the
-/// brackets are a plain index.
-pub fn type_args_from_exprs<'a>(
-    db: &'a dyn Database,
-    items: &[ExprId<'a>],
-) -> Option<Vec<TypeId<'a>>> {
-    items.iter().map(|e| expr_as_type(db, *e)).collect()
-}
-
-/// Converts one index-bracket expression to the type it spells, if it
-/// spells a type: a primitive name ([`ExprData::TypeRef`]), a named type or
-/// type parameter (`Ident`), an instantiation `Name[...]` (an index whose
-/// base is a name), or a tuple type `(A, B)`. Anything else is `None`.
-pub fn expr_as_type<'a>(db: &'a dyn Database, e: ExprId<'a>) -> Option<TypeId<'a>> {
-    match e.data(db) {
-        ExprData::TypeRef(t) => Some(TypeData::Primitive(t).wrap(db)),
-        ExprData::Var(name) => Some(TypeData::Var(name).wrap(db)),
-        // `Name[args]` — an instantiation spelled as an index expression.
-        ExprData::Index(base, args) => match base.data(db) {
-            ExprData::Var(name) => {
-                Some(TypeData::App(name, type_args_from_exprs(db, &args)?).wrap(db))
-            }
-            _ => None,
-        },
-        // `(A, B)` — a tuple type spelled as a tuple expression.
-        ExprData::Tuple(exprs) => Some(TypeData::Tuple(type_args_from_exprs(db, &exprs)?).wrap(db)),
-        _ => None,
-    }
-}
-
 /// The erasure check behind generic functions: does `tp`'s machine layout
 /// depend on any of `params`?
 ///
@@ -753,24 +718,29 @@ impl Diagnostic {
     /// whose layout depends on it. Generic functions are type-erased —
     /// compiled once, with no per-instantiation code generation — so a
     /// parameter may only appear in size-independent positions, e.g. inside
-    /// a slice.
+    /// a slice. The short message states the requirement; the note explains
+    /// why.
     pub fn erased_type_param(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
-        Diagnostic::error(
+        let mut diag = Diagnostic::error(
             db,
             source,
             span,
             format!(
-                "type parameter `{}` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `{}` may only appear in size-independent positions, e.g. inside a slice `[]mut {}`",
-                name.text(db),
-                name.text(db),
-                name.text(db),
+                "type parameter `{}` must have a known size here",
+                name.text(db)
             ),
-        )
+        );
+        diag.notes.push(format!(
+            "generic functions are type-erased (compiled once, without instantiations), so `{}` may only appear in size-independent positions, e.g. inside a slice `[]mut {}`",
+            name.text(db),
+            name.text(db),
+        ));
+        diag
     }
 
     /// Reported when a generic function is called without its type
     /// arguments. Type parameters cannot be inferred, so every call must
-    /// apply them: `f[i64](...)`.
+    /// apply them: `f::[i64](...)`.
     pub fn unapplied_fn(
         db: &dyn Database,
         span: Span,
@@ -783,7 +753,7 @@ impl Diagnostic {
             source,
             span,
             format!(
-                "generic function `{}` requires {} type argument{}: write `{}[{}]`(...)",
+                "generic function `{}` requires {} type argument{}: write `{}::[{}]`(...)",
                 name.text(db),
                 arity,
                 if arity == 1 { "" } else { "s" },
@@ -818,23 +788,6 @@ impl Diagnostic {
             )
         };
         Diagnostic::error(db, source, span, message)
-    }
-
-    /// Reported when a primitive type name (`i64`, `bool`, ...) is used
-    /// where a value is expected. Type names belong in type positions, or in
-    /// a call's type-argument brackets (`f[i64](...)`).
-    pub fn type_in_value_position(
-        db: &dyn Database,
-        span: Span,
-        tp: bytecode::Type,
-        source: Source,
-    ) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!("expected a value, found the type `{}`", tp.name()),
-        )
     }
 
     /// Reported when a generic type is applied to the wrong number of type
@@ -1152,7 +1105,19 @@ impl<'a> Env<'a> {
                 seen_vars.pop();
                 r
             }
-            TypeData::Var(id) | TypeData::App(id, _) => {
+            TypeData::Var(id) => {
+                if seen_names.contains(&id) {
+                    return false;
+                }
+                seen_names.push(id);
+                let r = match expand_type(self.db, self.source, ty) {
+                    Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
+                    None => false,
+                };
+                seen_names.pop();
+                r
+            }
+            TypeData::App(id, args) => {
                 if seen_names.contains(&id) {
                     return false;
                 }
@@ -1160,20 +1125,13 @@ impl<'a> Env<'a> {
                 // The arguments of an instantiation can hold inference
                 // variables even when the expansion does not (phantom
                 // parameter), so check them before expanding.
-                let r = match ty.data(self.db) {
-                    TypeData::App(_, args) => {
-                        args.iter()
-                            .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names))
-                            || match expand_type(self.db, self.source, ty) {
-                                Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
-                                None => false,
-                            }
-                    }
-                    _ => match expand_type(self.db, self.source, ty) {
+                let r = args
+                    .iter()
+                    .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names))
+                    || match expand_type(self.db, self.source, ty) {
                         Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
                         None => false,
-                    },
-                };
+                    };
                 seen_names.pop();
                 r
             }
@@ -1492,8 +1450,8 @@ impl<'a> Env<'a> {
             },
             ExprData::FnCall(fn_expr, type_args, exprs) => {
                 if !type_args.is_empty() {
-                    // `f[i64](y)`: a call passing type arguments to a generic
-                    // function (the parser reinterpreted the index brackets).
+                    // `f::[i64](y)`: a call passing type arguments to a generic
+                    // function.
                     (self.infer_type_call(fn_expr, type_args, exprs), false)
                 } else {
                     // Calling a generic function without type arguments: the
@@ -1522,14 +1480,6 @@ impl<'a> Env<'a> {
                     };
                     (self.check_call_args(sig, exprs, e.span(db)), false)
                 }
-            }
-            ExprData::TypeRef(t) => {
-                // A primitive type name only parses inside index brackets
-                // (see `IdxExpr`); as a value it is an error — `x[i64]` is
-                // not an index, and a call with those brackets would have
-                // been reinterpreted into type arguments already.
-                Diagnostic::type_in_value_position(db, e.span(db), t, self.source).accumulate(db);
-                (TypeData::Error.wrap(db), false)
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
@@ -1726,17 +1676,7 @@ impl<'a> Env<'a> {
                     (TypeData::Array(n, tp).wrap(db), false)
                 }
             }
-            ExprData::Index(e1, e2s) => {
-                // An ordinary index has exactly one bracket element. Several
-                // would be type arguments — but those are reinterpreted into
-                // a type-argument call by the parser, so reaching here means
-                // the brackets held a mix of types and values, or a plain
-                // multi-element index; neither is an index.
-                if e2s.len() != 1 {
-                    Diagnostic::cannot_index_with(db, e.span(db), self.source).accumulate(db);
-                    return (TypeData::Error.wrap(db), true);
-                }
-                let e2 = e2s.into_iter().next().unwrap();
+            ExprData::Index(e1, e2) => {
                 let (tp, is_mut) = self.infer_expr(e1);
                 let (tp, is_mut) = match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
@@ -1839,7 +1779,7 @@ impl<'a> Env<'a> {
         (tp, is_mut)
     }
 
-    /// Checks a call that passes type arguments — `f[i64, u8](y)` — against
+    /// Checks a call that passes type arguments — `f::[i64, u8](y)` — against
     /// the generic function `f` it names.
     ///
     /// The type arguments must match the function's parameters in number

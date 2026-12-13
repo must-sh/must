@@ -6,7 +6,6 @@
 //! diagnostics. The parser is generated from `src/parser.lalrpop`.
 
 use crate::{
-    bytecode,
     common::{Binop, Unop},
     input::Source,
     tp::TypeId,
@@ -123,16 +122,11 @@ pub enum ExprData<'db> {
     Let(PatternId<'db>, ExprId<'db>, ExprId<'db>),
     Var(Ident<'db>),
     /// `callee(args)`, or — when `type_args` is non-empty — a call passing
-    /// type arguments: `callee[type_args](args)`. The parser produces this
-    /// from the ordinary index-and-call syntax `f[i64](y)`; an empty
-    /// `type_args` is an ordinary call. Type arguments only make sense on
-    /// generic function calls, which the type checker enforces.
+    /// type arguments: `callee::[i64](args)`. The parser produces this from
+    /// the `::` type-application syntax; an empty `type_args` is an ordinary
+    /// call. Type arguments only make sense on generic function calls,
+    /// which the type checker enforces.
     FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<ExprId<'db>>),
-    /// A primitive type name (`i64`, `bool`, ...) used where a value is
-    /// expected. Only produced inside index brackets — `f[i64](y)` — where
-    /// the parser reinterprets the contents as type arguments; reaching the
-    /// type checker as a value is an error.
-    TypeRef(bytecode::Type),
     If(ExprId<'db>, ExprId<'db>, Option<ExprId<'db>>),
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
@@ -154,10 +148,7 @@ pub enum ExprData<'db> {
     Field(ExprId<'db>, Ident<'db>),
 
     Array(Vec<ExprId<'db>>),
-    /// `e1[e2]` — indexing. `e2s` holds the bracket contents; an ordinary
-    /// index has exactly one, while `f[i64, u8](y)` (type arguments) has
-    /// several and is reinterpreted into [`ExprData::FnCall`] by the parser.
-    Index(ExprId<'db>, Vec<ExprId<'db>>),
+    Index(ExprId<'db>, ExprId<'db>),
 
     /// `start..end`.
     Range(ExprId<'db>, ExprId<'db>),

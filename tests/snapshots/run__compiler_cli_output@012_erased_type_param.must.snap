@@ -8,67 +8,72 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:17:4 ]
     │
  17 │ fn bad_param[T](x: T) -> u64 {
     │    ────┬────  
-    │        ╰────── type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+    │        ╰────── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:22:4 ]
     │
  22 │ fn bad_ret[T](x: []mut T) -> T {
     │    ───┬───  
-    │       ╰───── type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+    │       ╰───── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:23:5 ]
     │
  23 │     x[0]
     │     ──┬─  
-    │       ╰─── type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+    │       ╰─── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:28:4 ]
     │
  28 │ fn bad_nested[T](o: Option[T]) -> u64 {
     │    ─────┬────  
-    │         ╰────── type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+    │         ╰────── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:29:5 ]
     │
  29 │     o.tag
     │     ┬  
-    │     ╰── type parameter `T` is used where its layout matters; generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+    │     ╰── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: generic function `slice_len` requires 1 type argument: write `slice_len[_]`(...)
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:36:17 ]
+Error: type parameter `T` must have a known size here
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:34:13 ]
     │
- 36 │     printf(fmt, slice_len(&arr) as i64);
+ 34 │     let v = x[0] in
+    │             ──┬─  
+    │               ╰─── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+────╯
+Error: generic function `slice_len` requires 1 type argument: write `slice_len::[_]`(...)
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:42:17 ]
+    │
+ 42 │     printf(fmt, slice_len(&arr) as i64);
     │                 ───────┬───────  
-    │                        ╰───────── generic function `slice_len` requires 1 type argument: write `slice_len[_]`(...)
+    │                        ╰───────── generic function `slice_len` requires 1 type argument: write `slice_len::[_]`(...)
 ────╯
 Error: generic function `slice_len` expects 1 type argument, got 2
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:38:17 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:44:17 ]
     │
- 38 │     printf(fmt, slice_len[i64, u8](&arr) as i64);
+ 44 │     printf(fmt, slice_len::[i64, u8](&arr) as i64);
     │                 ────┬────  
     │                     ╰────── generic function `slice_len` expects 1 type argument, got 2
 ────╯
-Error: this expression cannot be indexed
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:40:13 ]
-    │
- 40 │     let f = slice_len[i64] in
-    │             ────┬────  
-    │                 ╰────── this expression cannot be indexed
-────╯
-Error: expected a value, found the type `i64`
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:40:23 ]
-    │
- 40 │     let f = slice_len[i64] in
-    │                       ─┬─  
-    │                        ╰─── expected a value, found the type `i64`
-────╯
-error: aborting due to 9 error(s)
+error: aborting due to 8 error(s)
