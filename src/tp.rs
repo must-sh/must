@@ -888,8 +888,16 @@ impl<'a> Env<'a> {
     /// A named type satisfies a constraint when its *definition* does, so an
     /// integer literal can take the pointer type `type ptr = u64`, while
     /// `type Flag = bool` still rejects integers.
+    ///
+    /// A variable may never be bound to a type that contains itself (the
+    /// occurs check): `a = Option[a]` would be an infinite type, and
+    /// downstream phases that walk types would not terminate. Such a binding
+    /// is rejected like a constraint violation; the caller's `type_mismatch`
+    /// diagnostic localizes the problem.
     fn bind_var(&mut self, var: InferVar<'a>, ty: TypeId<'a>) -> bool {
-        // TODO: occurs check
+        if self.occurs_in(var, ty, &mut vec![], &mut vec![]) {
+            return false;
+        }
         // The type the constraint is checked against: for named types,
         // their definition (undefined or cyclic names were already reported
         // by `check_type`, and satisfy nothing).
@@ -911,6 +919,84 @@ impl<'a> Env<'a> {
         self.unif_table
             .unify_var_value(var, InferValue::Bound(ty))
             .is_ok()
+    }
+
+    /// The occurs check behind [`Env::bind_var`]: does `var` occur anywhere
+    /// inside `ty`?
+    ///
+    /// Inference variables are followed through the union-find table, and
+    /// named types and instantiations are expanded through their definitions
+    /// — an instantiation's type arguments are checked directly as well, so
+    /// a phantom parameter (one the definition ignores) cannot hide a cycle
+    /// inside `Name[ty]`. `seen_vars` guards the (possibly cyclic) chains of
+    /// bound variables, and `seen_names` the chain of expanded definitions;
+    /// a cyclic definition was already reported by `check_type`, so it
+    /// counts as containing nothing.
+    fn occurs_in(
+        &mut self,
+        var: InferVar<'a>,
+        ty: TypeId<'a>,
+        seen_vars: &mut Vec<InferVar<'a>>,
+        seen_names: &mut Vec<Ident<'a>>,
+    ) -> bool {
+        match ty.data(self.db) {
+            TypeData::Infer(v) => {
+                if v == var {
+                    return true;
+                }
+                if seen_vars.contains(&v) {
+                    return false;
+                }
+                seen_vars.push(v);
+                let r = match self.unif_table.probe_value(v) {
+                    InferValue::Bound(tp) => self.occurs_in(var, tp, seen_vars, seen_names),
+                    _ => false,
+                };
+                seen_vars.pop();
+                r
+            }
+            TypeData::Var(id) | TypeData::App(id, _) => {
+                if seen_names.contains(&id) {
+                    return false;
+                }
+                seen_names.push(id);
+                // The arguments of an instantiation can hold inference
+                // variables even when the expansion does not (phantom
+                // parameter), so check them before expanding.
+                let r = match ty.data(self.db) {
+                    TypeData::App(_, args) => {
+                        args.iter()
+                            .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names))
+                            || match expand_type(self.db, self.source, ty) {
+                                Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
+                                None => false,
+                            }
+                    }
+                    _ => match expand_type(self.db, self.source, ty) {
+                        Some(exp) => self.occurs_in(var, exp, seen_vars, seen_names),
+                        None => false,
+                    },
+                };
+                seen_names.pop();
+                r
+            }
+            TypeData::Struct(fields) => fields
+                .iter()
+                .any(|(_, tp)| self.occurs_in(var, *tp, seen_vars, seen_names)),
+            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
+                self.occurs_in(var, tp, seen_vars, seen_names)
+            }
+            TypeData::Tuple(tps) => tps
+                .iter()
+                .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names)),
+            TypeData::Fn(sig) => sig
+                .args
+                .iter()
+                .chain(std::iter::once(&sig.ret))
+                .any(|tp| self.occurs_in(var, *tp, seen_vars, seen_names)),
+            // Error, Primitive, Range: nothing to look into.
+            _ => false,
+        }
     }
 
     /// Checks that a value of type `from` can be used where `into` is
