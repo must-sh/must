@@ -330,7 +330,11 @@ impl<'a> Builder<'a> {
                     src.copy_to(self, dest, &layout);
                 }
             }
-            ExprData::FnCall(expr, args) => {
+            ExprData::FnCall(expr, _type_args, args) => {
+                // Type arguments are erased: a generic function is compiled
+                // once, so the call is emitted exactly like a call to a
+                // non-generic function (the type checker has already
+                // instantiated the signature for checking).
                 match self.get_layout_of_expr(e).abi() {
                     bytecode::Abi::Unit | bytecode::Abi::Scalar(_) => (),
                     bytecode::Abi::Struct => {

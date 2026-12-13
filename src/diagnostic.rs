@@ -65,7 +65,14 @@ impl Diagnostic {
             ariadne::Label::new((filename, self.start_byte..self.end_byte))
                 .with_message(&self.message),
         )
-        .with_config(Config::new().with_color(color));
+        // Spans are byte offsets (as produced by the lexer); ariadne's
+        // default index type is character offsets, which drifts on any
+        // non-ASCII character before the diagnostic.
+        .with_config(
+            Config::new()
+                .with_color(color)
+                .with_index_type(ariadne::IndexType::Byte),
+        );
         builder.with_notes(&self.notes);
         builder.finish()
     }

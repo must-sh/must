@@ -71,11 +71,20 @@ pub struct TypeDef<'db> {
 
 /// A function definition. `is_ext` marks `extern` functions, which may lack
 /// a body (in which case they are only declared/imported from the C side).
+///
+/// `params` are the type parameters declared by the definition
+/// (`fn name[T, U](...)`). Generic functions are *type-erased*: compiled
+/// exactly once, with no per-instantiation code generation, so a type
+/// parameter may only appear in size-independent positions (see the
+/// erasure check in `driver::type_check_func`).
 #[salsa::tracked(debug)]
 pub struct FnDef<'db> {
     #[returns(clone)]
     pub is_ext: bool,
     pub name: Ident<'db>,
+    /// The type parameters of `fn name[T, U](...)`, in declaration order.
+    #[returns(clone)]
+    pub params: Vec<Ident<'db>>,
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
@@ -112,7 +121,12 @@ pub enum ExprData<'db> {
     /// `let pat = e1 in e2`.
     Let(PatternId<'db>, ExprId<'db>, ExprId<'db>),
     Var(Ident<'db>),
-    FnCall(ExprId<'db>, Vec<ExprId<'db>>),
+    /// `callee(args)`, or — when `type_args` is non-empty — a call passing
+    /// type arguments: `callee::[i64](args)`. The parser produces this from
+    /// the `::` type-application syntax; an empty `type_args` is an ordinary
+    /// call. Type arguments only make sense on generic function calls,
+    /// which the type checker enforces.
+    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<ExprId<'db>>),
     If(ExprId<'db>, ExprId<'db>, Option<ExprId<'db>>),
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),

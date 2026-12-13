@@ -4,17 +4,17 @@
 # structs — but a named value never coerces back out; crossing the
 # boundary takes an explicit `as` cast (see err/010 for the rejected
 # directions).
-type ptr = u64
+type ptr[T] = u64
 type Point = .{ x: i64, y: i64 }
 type Ints = []i64
 
-extern fn printf(s: ptr, n: i64)
+extern fn printf(s: ptr[u8], n: i64)
 
 fn dist_sq(p: Point) -> i64 {
     p.x * p.x + p.y * p.y
 }
 
-fn as_int(p: ptr) -> i64 {
+fn as_int(p: ptr[u8]) -> i64 {
     p as i64
 }
 
@@ -26,7 +26,7 @@ fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     # an integer literal coerces into the named pointer type, and an
     # explicit cast reads it back as an integer
-    let p = 42 as ptr in
+    let p = 42 as ptr[u8] in
     printf(fmt, as_int(p));
     # so does a plain integer, when passed to a ptr-typed parameter
     let n = 7 in

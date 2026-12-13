@@ -8,32 +8,32 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: type mismatch: expected u64, found ptr
-    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:30:17 ]
+Error: type mismatch: expected u64, found ptr[u8]
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:30:15 ]
     │
  30 │     takes_u64(p);
-    │                 ┬  
-    │                 ╰── type mismatch: expected u64, found ptr
+    │               ┬  
+    │               ╰── type mismatch: expected u64, found ptr[u8]
 ────╯
-Error: type mismatch: expected other_ptr, found ptr
-    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:31:19 ]
+Error: type mismatch: expected other_ptr[u8], found ptr[u8]
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:31:17 ]
     │
  31 │     takes_other(p);
-    │                   ┬  
-    │                   ╰── type mismatch: expected other_ptr, found ptr
+    │                 ┬  
+    │                 ╰── type mismatch: expected other_ptr[u8], found ptr[u8]
 ────╯
 Error: type mismatch: expected .{ x: i64, y: i64 }, found Point
-    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:32:18 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:32:16 ]
     │
  32 │     takes_anon(Point .{ x = 1, y = 2 });
-    │                  ───────────┬───────────  
-    │                             ╰───────────── type mismatch: expected .{ x: i64, y: i64 }, found Point
+    │                ───────────┬───────────  
+    │                           ╰───────────── type mismatch: expected .{ x: i64, y: i64 }, found Point
 ────╯
 Error: type mismatch: expected Flag, found ?3
-    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:33:18 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:33:16 ]
     │
  33 │     takes_flag(42);
-    │                  ─┬  
-    │                   ╰── type mismatch: expected Flag, found ?3
+    │                ─┬  
+    │                 ╰── type mismatch: expected Flag, found ?3
 ────╯
 error: aborting due to 4 error(s)

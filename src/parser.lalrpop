@@ -96,25 +96,27 @@ TypeDef: TypeDef<'db> = {
         }
 }
 
+// A generic function's type parameters: `fn name[T, U](...)`. The same
+// bracket syntax as a type definition's parameters.
 FnDef: FnDef<'db> = {
-    "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
+    "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
         <body: Expr0>
     "}" => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, false, name, span, args, ret, Some(body), source)
+            FnDef::new(db, false, name, params.unwrap_or_default(), span, args, ret, Some(body), source)
         },
 
-    "extern" "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
+    "extern" "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?> "{"
         <body: Expr0>
     "}" => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, true, name, span, args, ret, Some(body), source)
+            FnDef::new(db, true, name, params.unwrap_or_default(), span, args, ret, Some(body), source)
         },
 
-    "extern" "fn" <l: @L> <name: Ident> <r: @R> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?>
+    "extern" "fn" <l: @L> <name: Ident> <r: @R> <params: TypeParams?> "(" <args: CommaSep<FnArg>> ")" <ret: ("->" <Type>)?>
         => {
             let span = Span::new(db, l, r);
-            FnDef::new(db, true, name, span, args, ret, None, source)
+            FnDef::new(db, true, name, params.unwrap_or_default(), span, args, ret, None, source)
         }
 }
 
@@ -265,7 +267,13 @@ Expr40Data: ExprData<'db> = {
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
     <id: Ident> => ExprData::Var(id),
-    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, args),
+    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, vec![], args),
+    // A call passing type arguments to a generic function:
+    // `foo::[i64, Option[u8]](y)`. The `::` keeps type application distinct
+    // from indexing, so brackets never have to be guessed as values or
+    // types; the brackets hold full type expressions.
+    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<Expr0>> ")" =>
+        ExprData::FnCall(e, type_args, args),
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),
     <s: StrLit> => ExprData::Str(s),

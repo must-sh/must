@@ -4,8 +4,8 @@
 # similar anonymous type, and a numeric literal cannot take a named type
 # based on `bool`. Crossing a nominal boundary requires an explicit cast
 # (ok/016 shows the allowed direction).
-type ptr = u64
-type other_ptr = u64
+type ptr[T] = u64
+type other_ptr[T] = u64
 type Point = .{ x: i64, y: i64 }
 type Flag = bool
 
@@ -13,7 +13,7 @@ fn takes_u64(x: u64) -> u64 {
     x
 }
 
-fn takes_other(p: other_ptr) -> u64 {
+fn takes_other(p: other_ptr[u8]) -> u64 {
     p as u64
 }
 
@@ -26,7 +26,7 @@ fn takes_flag(f: Flag) -> Flag {
 }
 
 fn main() {
-    let p = 42 as ptr in
+    let p = 42 as ptr[u8] in
     takes_u64(p);
     takes_other(p);
     takes_anon(Point .{ x = 1, y = 2 });

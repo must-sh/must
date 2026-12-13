@@ -1,0 +1,47 @@
+# Type-erased generic functions (issue #8, part 2): a type parameter may
+# only appear in size-independent positions — inside a slice, or nested in
+# structs, tuples, or instantiations whose layout does not depend on it.
+# Materializing a value whose layout depends on `T` is rejected, and a
+# generic function must be called with exactly its number of type arguments
+# (ok/019 shows the accepted forms).
+type ptr[T] = u64
+type Option[T] = .{ value: T, tag: u64 }
+
+extern fn printf(s: ptr[u8], n: i64)
+
+fn slice_len[T](x: []mut T) -> u64 {
+    x.len
+}
+
+# T by value: its layout matters.
+fn bad_param[T](x: T) -> u64 {
+    0
+}
+
+# T as the return type: same problem.
+fn bad_ret[T](x: []mut T) -> T {
+    x[0]
+}
+
+# T inside a generic type's value position: `Option[T]` expands to a struct
+# with a `T` field, whose layout depends on `T`.
+fn bad_nested[T](o: Option[T]) -> u64 {
+    o.tag
+}
+
+# Indexing a slice of `T` yields a `T` value: materializing it is rejected.
+fn bad_index[T](x: []mut T) {
+    let v = x[0] in
+    ()
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = [1, 2] in
+    # a generic function must be called with its type arguments
+    printf(fmt, slice_len(&arr) as i64);
+    # ...and with exactly the right number of them
+    printf(fmt, slice_len::[i64, u8](&arr) as i64);
+    printf(fmt, 0);
+    0
+}
