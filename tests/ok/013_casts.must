@@ -2,9 +2,9 @@
 # Raw pointers are gone (issue #26): capabilities (`[]T`) replace them,
 # `.ptr` projects a capability's raw address for C calls, and `&b` makes
 # a one-element capability whose `p[0]` reads the pointed-to value.
-type ptr = u64
+type ptr[T] = u64
 
-extern fn printf(s: ptr, n: i64)
+extern fn printf(s: ptr[u8], n: i64)
 
 fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in

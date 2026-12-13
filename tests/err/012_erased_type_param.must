@@ -4,10 +4,10 @@
 # Materializing a value whose layout depends on `T` is rejected, and a
 # generic function must be called with exactly its number of type arguments
 # (ok/019 shows the accepted forms).
-type ptr = u64
+type ptr[T] = u64
 type Option[T] = .{ value: T, tag: u64 }
 
-extern fn printf(s: ptr, n: i64)
+extern fn printf(s: ptr[u8], n: i64)
 
 fn slice_len[T](x: []mut T) -> u64 {
     x.len
