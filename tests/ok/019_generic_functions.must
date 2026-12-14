@@ -1,10 +1,14 @@
 # Generic functions (issue #8, part 2): `fn name[T, ...](...)` defines a
-# function parameterized by type arguments, applied at each call site:
-# `name::[i64](y)`. Generic functions are type-erased — compiled once, with
-# no per-instantiation code — so a type parameter may only appear where its
-# layout does not matter, e.g. inside a slice (see err/012 for the
-# rejected forms). A call must always apply the type arguments.
+# function parameterized by type arguments. A call infers them from its
+# value arguments (issue #33): `name(y)`; they can also be applied
+# explicitly: `name::[i64](y)`. Generic functions are type-erased —
+# compiled once, with no per-instantiation code — so a type parameter may
+# only appear where its layout does not matter, e.g. inside a slice (see
+# err/012 for the rejected forms and err/013 for a call whose type
+# arguments cannot be inferred).
 type ptr[T] = u64
+# A phantom type parameter: `U64[T]` is just `u64` underneath.
+type U64[T] = u64
 
 extern fn printf(s: ptr[u8], n: i64)
 
@@ -29,8 +33,20 @@ fn outer[T, U](x: []mut T, y: []mut U) -> u64 {
     slice_len::[T](x) + slice_len::[U](y)
 }
 
+# ...or let the calls infer them from this function's own parameters.
+fn inner[T](x: []mut T) -> u64 {
+    slice_len(x)
+}
+
 # A phantom parameter: `T` never affects the layout, so it is unrestricted.
 fn ghost[T](x: u64) -> u64 {
+    x
+}
+
+# A parameter the arguments never determine is fine as long as it never
+# reaches the call's type: `U64[T]` is just `u64`, so the result does not
+# depend on `T`.
+fn phantom[T](x: u64) -> U64[T] {
     x
 }
 
@@ -41,13 +57,22 @@ fn get_arr() -> [3]i64 {
 fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     let mut arr = get_arr() in
+    # the type arguments are inferred from the value arguments
+    printf(fmt, slice_len(&arr) as i64);
+    # ...and can always be applied explicitly
     printf(fmt, slice_len::[i64](&arr) as i64);
-    # the type argument is substituted into the signature before checking
-    printf(fmt, slice_len::[i64](wrap::[i64](&arr)) as i64);
-    # forwarding one function's parameters to another's
+    # inference composes: the argument's type is itself inferred
+    printf(fmt, slice_len(wrap(&arr)) as i64);
+    # forwarding one function's parameters to another's, explicitly
     let mut b = [1, 2] in
     printf(fmt, outer::[i64, u8](&arr, &b) as i64);
-    printf(fmt, ghost::[i64](7) as i64);
+    # ...or by inference, even from inside a generic function
+    printf(fmt, inner(&arr) as i64);
+    # a phantom parameter: nothing to infer it from, nothing to infer it for
+    printf(fmt, ghost(7) as i64);
+    # a parameter the call cannot determine is fine when it never reaches
+    # the call's type
+    printf(fmt, phantom(7) as i64);
     # index-then-call with explicit parentheses: no type arguments
     let fns = [double, triple] in
     printf(fmt, (fns[0])(3));

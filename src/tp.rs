@@ -37,7 +37,7 @@ use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
 
 use crate::{
-    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
+    ast::{ExprData, ExprId, FnDef, Ident, PatternData, PatternId, Span, TypeDef},
     bytecode::{self, Type::UInt8},
     diagnostic::Diagnostic,
     input::Source,
@@ -741,27 +741,30 @@ impl Diagnostic {
         diag
     }
 
-    /// Reported when a generic function is called without its type
-    /// arguments. Type parameters cannot be inferred, so every call must
-    /// apply them: `f::[i64](...)`.
-    pub fn unapplied_fn(
+    /// Reported when a generic function is called without type arguments
+    /// and the call site does not determine one of them: the parameter
+    /// reaches the call's return type, but no argument's type fixes it, so
+    /// the call's type would be ambiguous. The type arguments must be
+    /// applied explicitly: `f::[i64](...)`.
+    pub fn cannot_infer_type_args(
         db: &dyn Database,
         span: Span,
         name: Ident,
+        param: Ident,
         arity: usize,
         source: Source,
     ) -> Self {
+        let placeholders = vec!["_"; arity].join(", ");
         Diagnostic::error(
             db,
             source,
             span,
             format!(
-                "generic function `{}` requires {} type argument{}: write `{}::[{}]`(...)",
+                "cannot infer type argument `{}` of generic function `{}`: write `{}::[{}]`(...)",
+                param.text(db),
                 name.text(db),
-                arity,
-                if arity == 1 { "" } else { "s" },
                 name.text(db),
-                "_".repeat(arity),
+                placeholders,
             ),
         )
     }
@@ -1472,21 +1475,16 @@ impl<'a> Env<'a> {
                     // `f::[i64](y)`: a call passing type arguments to a generic
                     // function.
                     (self.infer_type_call(fn_expr, type_args, exprs), false)
-                } else {
+                } else if let ExprData::Var(x) = fn_expr.data(db)
+                    && let Some(Item::Function { def, .. }) = resolve::get_item(db, self.source, x)
+                    && !def.params(db).is_empty()
+                {
                     // Calling a generic function without type arguments: the
-                    // parameters cannot be inferred, and the function is
-                    // compiled once regardless, so every call must apply them.
-                    if let ExprData::Var(x) = fn_expr.data(db)
-                        && let Some(Item::Function { def, .. }) =
-                            resolve::get_item(db, self.source, x)
-                    {
-                        let arity = def.params(db).len();
-                        if arity > 0 {
-                            Diagnostic::unapplied_fn(db, e.span(db), x, arity, self.source)
-                                .accumulate(db);
-                            return (TypeData::Error.wrap(db), true);
-                        }
-                    }
+                    // parameters are inferred from the value arguments (issue
+                    // #33). The function is compiled once regardless, so this
+                    // only affects the checking of this call.
+                    (self.infer_generic_call(*def, x, exprs, e.span(db)), false)
+                } else {
                     let (tp, _) = self.infer_expr(fn_expr);
                     let sig = match self.resolve(tp).data(db) {
                         TypeData::Fn(sig) => sig,
@@ -1497,7 +1495,7 @@ impl<'a> Env<'a> {
                             return (TypeData::Error.wrap(db), true);
                         }
                     };
-                    (self.check_call_args(sig, exprs, e.span(db)), false)
+                    (self.check_call_args(sig, exprs, e.span(db)).0, false)
                 }
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
@@ -1881,39 +1879,182 @@ impl<'a> Env<'a> {
                 .collect(),
             ret: subst_params(db, sig.ret, &params, &type_args),
         };
-        self.check_call_args(sig, exprs, fn_expr.span(db))
+        self.check_call_args(sig, exprs, fn_expr.span(db)).0
+    }
+
+    /// Checks a call to the generic function `name` (defined by `def`) that
+    /// passes no type arguments, inferring each parameter from the call
+    /// site (issue #33).
+    ///
+    /// Each type parameter becomes a fresh inference variable; the
+    /// signature is instantiated with those variables and the call's value
+    /// arguments are checked against it, unifying the variables with the
+    /// argument types. Since the function is type-erased — compiled exactly
+    /// once — this only affects the checking of this call: the result is
+    /// the instantiated return type, and the call lowers like a call to any
+    /// non-generic function.
+    ///
+    /// A parameter the arguments leave undetermined — one whose variable is
+    /// still unbound and still reaches the call's return type — makes the
+    /// call's type ambiguous: [`Diagnostic::cannot_infer_type_args`] asks
+    /// for the type arguments to be applied explicitly, and the call's type
+    /// is poisoned. Parameters the signature never mentions are irrelevant
+    /// (their value cannot affect the call's type) and are left
+    /// unconstrained.
+    ///
+    /// If the arguments themselves failed to check, that failure is already
+    /// reported, so the under-determined check is skipped rather than
+    /// compounding the diagnostics.
+    fn infer_generic_call(
+        &mut self,
+        def: FnDef<'a>,
+        name: Ident<'a>,
+        exprs: Vec<ExprId<'a>>,
+        call_span: Span<'a>,
+    ) -> TypeId<'a> {
+        let db = self.db;
+        let params = def.params(db);
+        // One unconstrained inference variable per type parameter: a
+        // parameter may stand for any type the arguments determine.
+        let mut type_vars = Vec::with_capacity(params.len());
+        let mut type_args = Vec::with_capacity(params.len());
+        for _ in &params {
+            let var = self.unif_table.new_key(InferValue::Unbound);
+            type_vars.push(var);
+            type_args.push(TypeData::Infer(var).wrap(db));
+        }
+        // Instantiate the signature with the inference variables and check
+        // the call against it: this is where the parameters get inferred.
+        let sig = parse_fn_signature(db, def);
+        let sig = FnSig {
+            args: sig
+                .args
+                .clone()
+                .into_iter()
+                .map(|tp| subst_params(db, tp, &params, &type_args))
+                .collect(),
+            ret: subst_params(db, sig.ret, &params, &type_args),
+        };
+        let (ret, args_ok) = self.check_call_args(sig, exprs, call_span);
+        if args_ok {
+            // Solve: every parameter whose variable is still unbound *and*
+            // still reaches the call's return type leaves the call's type
+            // ambiguous, so ask for explicit application. A variable that
+            // stays unbound but never reaches the return type (a phantom
+            // parameter, or one the signature only mentions in a position
+            // that expands away) does not affect the call's type and is
+            // accepted.
+            let mut ambiguous = vec![];
+            for (var, param) in type_vars.iter().zip(params.iter()) {
+                if matches!(self.unif_table.probe_value(*var), InferValue::Bound(_)) {
+                    // Determined by the arguments.
+                    continue;
+                }
+                if self.type_mentions_var(ret, *var) {
+                    ambiguous.push(*param);
+                }
+            }
+            if !ambiguous.is_empty() {
+                for param in ambiguous {
+                    Diagnostic::cannot_infer_type_args(
+                        db,
+                        call_span,
+                        name,
+                        param,
+                        params.len(),
+                        self.source,
+                    )
+                    .accumulate(db);
+                }
+                return TypeData::Error.wrap(db);
+            }
+        }
+        ret
     }
 
     /// Checks a call's arguments against `sig` (consuming it) and returns
     /// the return type, reporting missing and unexpected arguments. The
     /// diagnostics for a missing argument point at `call_span`, the whole
     /// call expression.
+    ///
+    /// Also returns whether every argument checked out: `false` when an
+    /// argument was missing, unexpected, or could not be coerced into its
+    /// expected type (each already reported). Callers that infer — like
+    /// [`Env::infer_generic_call`] — use the flag to avoid compounding an
+    /// already-reported failure with a follow-up inference error.
     fn check_call_args(
         &mut self,
         sig: FnSig<'a>,
         exprs: Vec<ExprId<'a>>,
         call_span: Span<'a>,
-    ) -> TypeId<'a> {
+    ) -> (TypeId<'a>, bool) {
         let db = self.db;
         let mut tp_args = sig.args.into_iter();
         let mut id = 0;
+        let mut ok = true;
         for e in exprs {
             id += 1;
             let exp_tp = match tp_args.next() {
                 Some(tp) => tp,
                 None => {
                     Diagnostic::unexpected_argument(db, id, e.span(db), self.source).accumulate(db);
+                    ok = false;
                     continue;
                 }
             };
-            self.check_expr(e, exp_tp, false);
+            ok &= self.check_expr(e, exp_tp, false);
         }
         if let Some(tp) = tp_args.next() {
             // `id` counts the arguments provided, so the first missing one
             // sits at position `id + 1`.
+            ok = false;
             Diagnostic::missing_argument(db, id + 1, call_span, tp, self.source).accumulate(db);
         }
-        sig.ret
+        (sig.ret, ok)
+    }
+
+    /// Does the inference variable `var` survive into the resolved form of
+    /// `tp`?
+    ///
+    /// This is the walk behind inference for generic calls: named types and
+    /// instantiations are expanded (a parameter behind a phantom
+    /// instantiation disappears with its expansion), bound variables are
+    /// followed, and the search stops at an unbound variable — which makes
+    /// `tp`, and therefore a call whose return type is `tp`, ambiguous.
+    fn type_mentions_var(&mut self, tp: TypeId<'a>, var: InferVar<'a>) -> bool {
+        // Only inference variables are resolved here; `Var`s and `App`s are
+        // expanded below, exactly like [`Env::resolve`], but the walk stops
+        // at unbound variables instead of defaulting them.
+        let tp = self.resolve_infer(tp);
+        match tp.data(self.db) {
+            TypeData::Infer(v) => v == var,
+            TypeData::Var(_) => match expand_type(self.db, self.source, tp) {
+                Some(exp) => self.type_mentions_var(exp, var),
+                // Unresolvable or cyclic; `check_type` already reported it.
+                None => false,
+            },
+            // The instantiation's shape is its substituted definition's, so
+            // a variable behind a phantom parameter disappears here; the
+            // arguments themselves are not walked — they are only meaningful
+            // through the expansion. An unresolvable or cyclic instantiation
+            // was already reported by `check_type`.
+            TypeData::App(..) => match expand_type(self.db, self.source, tp) {
+                Some(exp) => self.type_mentions_var(exp, var),
+                None => false,
+            },
+            TypeData::Struct(fields) => fields
+                .iter()
+                .any(|(_, tp)| self.type_mentions_var(*tp, var)),
+            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.type_mentions_var(tp, var),
+            TypeData::Tuple(tps) => tps.iter().any(|tp| self.type_mentions_var(*tp, var)),
+            TypeData::Fn(sig) => sig
+                .args
+                .iter()
+                .chain(std::iter::once(&sig.ret))
+                .any(|tp| self.type_mentions_var(*tp, var)),
+            // Error, Primitive, Range: no inference variables inside.
+            _ => false,
+        }
     }
 
     /// Binds a set of pattern variables into the current scope.
@@ -1927,12 +2068,20 @@ impl<'a> Env<'a> {
     /// reporting a [`Diagnostic::type_mismatch`] if they are incompatible.
     ///
     /// When `exp_mut` is set, `e` must additionally be a mutable place.
-    pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) {
+    ///
+    /// Returns whether the check succeeded: `false` when the inferred type
+    /// could not be coerced into `tp` (the mismatch is reported) or when
+    /// `e` is not the mutable place `exp_mut` requires. Callers that infer
+    /// can use the flag to avoid compounding an already-reported failure
+    /// with follow-up diagnostics.
+    pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
         let (tp_inferred, mut_inferred) = self.infer_expr(e);
-        if !(self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred)) {
+        let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
+        if !ok {
             Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
                 .accumulate(self.db);
         }
+        ok
     }
 
     /// Adds a single variable binding to the innermost scope.

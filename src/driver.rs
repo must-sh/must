@@ -120,7 +120,9 @@ pub fn type_check_func<'db>(
         Diagnostic::erased_type_param(db, func.span(db), param, func.sf(db)).accumulate(db);
     }
     match func.body(db) {
-        Some(body) => env.check_expr(body, ret_tp, false),
+        Some(body) => {
+            env.check_expr(body, ret_tp, false);
+        }
         None => assert!(func.is_ext(db)),
     }
     env.finish()
