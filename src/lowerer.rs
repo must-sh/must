@@ -461,24 +461,50 @@ impl<'a> Builder<'a> {
                 self.lower(e2, dest)
             }
             ExprData::Struct(_, exprs) => {
-                // The type checker records the literal's type: the named
-                // type (zonked to its anonymous-struct definition) or an
-                // anonymous struct built from the fields. Either way the
-                // fields here are in declaration order, matching the layout.
-                let fields = match self.get_tp(e).data(self.db) {
-                    TypeData::Struct(fields) => fields.clone(),
+                // The type checker records the literal's type: a named type
+                // (zonked to its definition), an anonymous struct, or — for a
+                // variant value (issue #36) — a variant. Dispatch on it.
+                match self.get_tp(e).data(self.db) {
+                    TypeData::Struct(fields) => {
+                        let fields = fields.clone();
+                        let offsets = match self.get_layout_of_expr(e).fields {
+                            bytecode::Fields::Struct { fields } => fields,
+                            _ => panic!(),
+                        };
+                        let mut exprs_map: HashMap<_, _> = exprs.into_iter().collect();
+                        for (i, (name, _)) in fields.iter().enumerate() {
+                            let e = exprs_map
+                                .remove(name)
+                                .expect("field was not resolved during type checking");
+                            self.lower(e, dest.add_offset(offsets[i].0));
+                        }
+                    }
+                    TypeData::Variant(alts) => {
+                        let alts = alts.clone();
+                        // A variant value is a single field selecting the
+                        // alternative; the field's value is the payload.
+                        let mut exprs = exprs.into_iter();
+                        let (tag, payload) =
+                            exprs.next().expect("variant value selects one alternative");
+                        debug_assert!(
+                            exprs.next().is_none(),
+                            "variant value selects one alternative"
+                        );
+                        let tag_index = alts
+                            .iter()
+                            .position(|(n, _)| *n == tag)
+                            .expect("variant tag was not resolved during type checking");
+                        // The layout is `{ tag: u64, payload: <union> }`: store
+                        // the discriminant at offset 0, then the payload.
+                        let offsets = match self.get_layout_of_expr(e).fields {
+                            bytecode::Fields::Struct { fields } => fields,
+                            _ => panic!(),
+                        };
+                        self.push_inst(Inst::PushInt(tag_index as u64, bytecode::Type::UInt64));
+                        dest.store(self);
+                        self.lower(payload, dest.add_offset(offsets[1].0));
+                    }
                     _ => panic!("struct literal was not resolved during type checking"),
-                };
-                let offsets = match self.get_layout_of_expr(e).fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                let mut exprs_map: HashMap<_, _> = exprs.into_iter().collect();
-                for (i, (name, _)) in fields.iter().enumerate() {
-                    let e = exprs_map
-                        .remove(name)
-                        .expect("field was not resolved during type checking");
-                    self.lower(e, dest.add_offset(offsets[i].0));
                 }
             }
             ExprData::Field(_, _) => {

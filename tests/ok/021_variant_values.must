@@ -1,0 +1,32 @@
+# Variant values (issue #36): `.{ tag }` and `.{ tag = value }` build a value
+# of a variant type whenever one is expected. Reading them back via `match`
+# lands in the next PR; this test verifies values are created and threaded
+# through calls without error.
+type ptr[T] = u64
+
+extern fn printf(s: ptr[u8], n: i64)
+
+type color = .{ red | green | blue }
+type option[T] = .{ some: T | none }
+
+fn describe(c: color) -> i64 {
+    1
+}
+
+fn make_green() -> color {
+    .{ green }
+}
+
+fn or_default(o: option[i64], d: i64) -> i64 {
+    d
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    printf(fmt, describe(.{ red }));
+    printf(fmt, describe(make_green()));
+    printf(fmt, describe(color .{ blue }));
+    printf(fmt, or_default(.{ some = 42 }, 10));
+    printf(fmt, or_default(.{ none }, 20));
+    0
+}

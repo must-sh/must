@@ -292,6 +292,13 @@ Expr40Data: ExprData<'db> = {
 
 StructInit: (Ident<'db>, ExprId<'db>) = {
     <id: Ident> "=" <e: Expr0> => (id, e),
+    // A bare name with no `= expr` stands for the unit value `()`: in a
+    // struct literal it is a data-free field, and (issue #36) in a variant
+    // context it selects a data-free alternative.
+    <l: @L> <id: Ident> <r: @R> => {
+        let span = Span::new(db, l, r);
+        (id, ExprId::new(db, ExprData::Tuple(vec![]), span))
+    },
 }
 
 // ==== Patterns ===============================================================

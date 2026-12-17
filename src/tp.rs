@@ -748,6 +748,31 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a variant value (issue #36) does not select exactly one
+    /// alternative.
+    pub fn variant_arity(db: &dyn Database, span: Span, count: usize, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "a variant value must select exactly one alternative, but {} were given",
+                count
+            ),
+        )
+    }
+
+    /// Reported when a variant value (issue #36) names a tag that is not one
+    /// of the variant's alternatives.
+    pub fn unknown_variant_alt(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("`{}` is not an alternative of this variant", name.text(db)),
+        )
+    }
+
     /// Reported when a chain of `type` definitions contains a cycle.
     pub fn cyclic_type(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
@@ -1704,16 +1729,28 @@ impl<'a> Env<'a> {
                                 TypeData::Var(name).wrap(db)
                             }
                             None => {
-                                // Either the name is unbound, or it names a type
-                                // that is not a struct.
-                                if named_type_tp(db, self.source, name).is_some() {
+                                // Issue #36: the name may name a variant type,
+                                // in which case `name .{ .. }` is an explicit
+                                // up-cast building a variant value. Otherwise
+                                // the name is unbound, or names a type that is
+                                // not a struct.
+                                let variant_tp = TypeData::Var(name).wrap(db);
+                                if matches!(self.resolve(variant_tp).data(db), TypeData::Variant(_))
+                                {
+                                    if self.check_variant_selection(e, &items, variant_tp) {
+                                        variant_tp
+                                    } else {
+                                        TypeData::Error.wrap(db)
+                                    }
+                                } else if named_type_tp(db, self.source, name).is_some() {
                                     Diagnostic::not_a_struct(db, e.span(db), name, self.source)
                                         .accumulate(db);
+                                    TypeData::Error.wrap(db)
                                 } else {
                                     Diagnostic::unknown_type(db, e.span(db), name, self.source)
                                         .accumulate(db);
+                                    TypeData::Error.wrap(db)
                                 }
-                                TypeData::Error.wrap(db)
                             }
                         };
                         (tp, false)
@@ -1911,13 +1948,68 @@ impl<'a> Env<'a> {
     /// can use the flag to avoid compounding an already-reported failure
     /// with follow-up diagnostics.
     pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
-        let (tp_inferred, mut_inferred) = self.infer_expr(e);
-        let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
-        if !ok {
-            Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
-                .accumulate(self.db);
+        // Issue #36: an anonymous struct literal `.{ .. }` checked against a
+        // variant type is a variant value selecting the named alternative.
+        // The expected type is what disambiguates the two readings of
+        // `.{ .. }` (struct literal vs. variant value). A *named* literal
+        // `T .{ .. }` carries its own type and is handled in `infer_expr`.
+        if matches!(e.data(self.db), ExprData::Struct(None, _))
+            && matches!(self.resolve(tp).data(self.db), TypeData::Variant(_))
+        {
+            let items = match e.data(self.db) {
+                ExprData::Struct(_, items) => items.clone(),
+                _ => unreachable!(),
+            };
+            if self.check_variant_selection(e, &items, tp) {
+                self.type_map.insert(e, tp);
+                true
+            } else {
+                self.type_map.insert(e, TypeData::Error.wrap(self.db));
+                false
+            }
+        } else {
+            let (tp_inferred, mut_inferred) = self.infer_expr(e);
+            let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
+            if !ok {
+                Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
+                    .accumulate(self.db);
+            }
+            ok
         }
-        ok
+    }
+
+    /// Checks that the struct-literal fields `items` select a valid alternative
+    /// of the variant type `variant_tp` (issue #36): there must be exactly one
+    /// field, its name must be one of the variant's alternatives, and its value
+    /// must coerce to that alternative's payload type. Reports a diagnostic and
+    /// returns `false` when the selection itself is invalid; a bad payload is
+    /// reported by the recursive [`Env::check_expr`] call. The caller records
+    /// the resulting type for the expression.
+    fn check_variant_selection(
+        &mut self,
+        e: ExprId<'a>,
+        items: &[(Ident<'a>, ExprId<'a>)],
+        variant_tp: TypeId<'a>,
+    ) -> bool {
+        let db = self.db;
+        let alts = match self.resolve(variant_tp).data(db) {
+            TypeData::Variant(alts) => alts.clone(),
+            _ => unreachable!("caller verified the expected type is a variant"),
+        };
+        if items.len() != 1 {
+            Diagnostic::variant_arity(db, e.span(db), items.len(), self.source).accumulate(db);
+            return false;
+        }
+        let (tag, expr) = items[0];
+        let payload_tp = match alts.iter().find(|(n, _)| *n == tag) {
+            Some((_, tp)) => *tp,
+            None => {
+                Diagnostic::unknown_variant_alt(db, e.span(db), tag, self.source).accumulate(db);
+                return false;
+            }
+        };
+        self.check_expr(expr, payload_tp, false);
+        true
     }
 
     /// Adds a single variable binding to the innermost scope.
