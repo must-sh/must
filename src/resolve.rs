@@ -30,7 +30,11 @@ pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig
     } else {
         TypeId::new(db, TypeData::Tuple(vec![]))
     };
-    FnSig { args, ret }
+    FnSig {
+        args,
+        params: func.params(db),
+        ret,
+    }
 }
 
 /// Collects the items defined (or imported) in one file. Imported items are

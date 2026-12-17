@@ -315,14 +315,14 @@ impl<'a> Subst<'a> {
         }
     }
 
-    fn with_fresh(env: &'a mut Env, params: Vec<Ident<'a>>) -> Self {
+    fn with_fresh(env: &mut Env<'a>, params: Vec<Ident<'a>>) -> Self {
         let args = vec![env.new_unbound_var(); params.len()];
         Self {
             map: params.into_iter().zip(args).collect(),
         }
     }
 
-    fn mk(&self, db: &'a dyn Database, tp: TypeId<'_>) -> TypeId<'_> {
+    fn mk(&self, db: &'a dyn Database, tp: TypeId<'a>) -> TypeId<'a> {
         match tp.data(db) {
             TypeData::Var(id) => self.map[&id].clone(),
             TypeData::Struct(fields) => TypeData::Struct(
@@ -447,7 +447,7 @@ pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Opti
                 if def_params.len() != args.len() {
                     return None;
                 }
-                tp = subst_params(db, def.tp(db), &def_params, &args);
+                tp = Subst::new(def_params, args).mk(db, def.tp(db));
             }
             _ => return Some(tp),
         }
@@ -1887,14 +1887,16 @@ impl<'a> Env<'a> {
         }
         // Instantiate the signature and check the call against it.
         let sig = parse_fn_signature(db, def);
+        let subst = Subst::new(params, type_args);
         let sig = FnSig {
             args: sig
                 .args
                 .clone()
                 .into_iter()
-                .map(|tp| subst_params(db, tp, &params, &type_args))
+                .map(|tp| subst.mk(db, tp))
                 .collect(),
-            ret: subst_params(db, sig.ret, &params, &type_args),
+            params: vec![],
+            ret: subst.mk(db, sig.ret),
         };
         self.check_call_args(sig, exprs, fn_expr.span(db)).0
     }
@@ -1943,14 +1945,16 @@ impl<'a> Env<'a> {
         // Instantiate the signature with the inference variables and check
         // the call against it: this is where the parameters get inferred.
         let sig = parse_fn_signature(db, def);
+        let subst = Subst::new(params.clone(), type_args);
         let sig = FnSig {
             args: sig
                 .args
                 .clone()
                 .into_iter()
-                .map(|tp| subst_params(db, tp, &params, &type_args))
+                .map(|tp| subst.mk(db, tp))
                 .collect(),
-            ret: subst_params(db, sig.ret, &params, &type_args),
+            params: vec![],
+            ret: subst.mk(db, sig.ret),
         };
         let (ret, args_ok) = self.check_call_args(sig, exprs, call_span);
         if args_ok {
