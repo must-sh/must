@@ -1,0 +1,37 @@
+# Pattern matching (issue #36): `match` dispatches on a variant's runtime tag
+# and must be exhaustive — every alternative needs an arm. Exercises unit
+# alternatives, scalar and tuple payloads, wildcard sub-patterns, nested
+# destructuring, and named variant types built with the `T .{ .. }` up-cast.
+type ptr[T] = u64
+
+extern fn printf(s: ptr[u8], n: i64)
+
+type color = .{ red | green | blue }
+type inst = .{ call: i64 | add: (i32, i32) | push: i32 | dup }
+
+fn run(i: inst) -> i64 {
+    match i {
+        .{ call = n } -> n,
+        .{ add = (x, y) } -> (x as i64) + (y as i64),
+        .{ push = _ } -> 100,
+        .{ dup } -> 7,
+    }
+}
+
+fn describe(c: color) -> i64 {
+    match c {
+        .{ red } -> 1,
+        .{ green } -> 2,
+        .{ blue } -> 3,
+    }
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    printf(fmt, run(inst .{ call = 10 }));
+    printf(fmt, run(inst .{ add = (3, 4) }));
+    printf(fmt, run(inst .{ push = 99 }));
+    printf(fmt, run(inst .{ dup }));
+    printf(fmt, describe(color .{ green }));
+    0
+}

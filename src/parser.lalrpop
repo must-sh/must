@@ -209,7 +209,31 @@ Expr1Data: ExprData<'db> = {
 Expr3Data: ExprData<'db> = {
     "if" <cond: Expr0> "{" <th: Expr0> "}" <el: ("else" "{" <Expr0> "}")?> => ExprData::If(cond, th, el),
     "while" <cond: Expr5> "{" <body: Expr0> "}" => ExprData::While(cond, body),
+    // Exhaustive pattern match on a variant value (issue #36). Arms are
+    // separated by commas; the separator is what keeps a trailing arm body
+    // from being read as the head of a named struct literal `T .{ .. }`
+    // running into the next arm's `.{ .. }` pattern.
+    "match" <scrutinee: Expr0> "{" <arms: CommaSep<MatchArm>> "}" => ExprData::Match(scrutinee, arms),
     Expr5Data,
+}
+
+// One `match` arm: a variant pattern, `->`, and the body evaluated when that
+// alternative is active.
+MatchArm: (PatternId<'db>, ExprId<'db>) = {
+    <pat: VariantPattern> "->" <body: Expr0> => (pat, body),
+}
+
+// A variant pattern: `.{ tag }` (payload ignored) or `.{ tag = subpattern }`
+// (payload bound / destructured through `subpattern`).
+VariantPattern: PatternId<'db> = {
+    <l: @L> ".{" <tag: Ident> "}" <r: @R> => {
+        let span = Span::new(db, l, r);
+        PatternId::new(db, PatternData::Variant(tag, None), span)
+    },
+    <l: @L> ".{" <tag: Ident> "=" <pat: Pattern> "}" <r: @R> => {
+        let span = Span::new(db, l, r);
+        PatternId::new(db, PatternData::Variant(tag, Some(pat)), span)
+    },
 }
 
 Expr5Data: ExprData<'db> = {

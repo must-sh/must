@@ -156,6 +156,12 @@ pub enum ExprData<'db> {
     /// `expr as type`.
     Cast(ExprId<'db>, TypeId<'db>),
 
+    /// `match scrutinee { .{ tag = pat } -> body ... }` — an exhaustive
+    /// pattern match on a variant value (issue #36). Each arm pairs a
+    /// variant pattern with the body evaluated when that alternative is
+    /// active.
+    Match(ExprId<'db>, Vec<(PatternId<'db>, ExprId<'db>)>),
+
     /// Placeholder produced after a parse error; type-checking treats it as
     /// the [`crate::tp::TypeData::Error`] type.
     Error,
@@ -179,6 +185,10 @@ pub enum PatternData<'db> {
     Var(Ident<'db>, bool),
     /// `(p1, p2, ...)`.
     Tuple(Vec<PatternId<'db>>),
+    /// `.{ tag }` or `.{ tag = subpattern }` — matches a variant value whose
+    /// active alternative is `tag`, binding the payload through `subpattern`
+    /// (issue #36). Used by `match`.
+    Variant(Ident<'db>, Option<PatternId<'db>>),
 }
 
 /// An interned identifier (variable, function, field, or type name).

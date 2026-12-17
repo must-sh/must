@@ -52,6 +52,7 @@ pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
         ExprData::Index(_expr_id, _expr_id1) => todo!(),
         ExprData::Range(_expr_id, _expr_id1) => todo!(),
         ExprData::Cast(e, _) => eval_expr(db, e),
+        ExprData::Match(_scrutinee, _arms) => todo!(),
         ExprData::Error => todo!(),
     }
 }

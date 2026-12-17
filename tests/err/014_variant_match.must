@@ -1,0 +1,15 @@
+# Non-exhaustive match (issue #36): `match` must cover every alternative of
+# the matched variant. This one handles `red` and `green` but leaves `blue`
+# uncovered, so it is rejected.
+type color = .{ red | green | blue }
+
+fn describe(c: color) -> i64 {
+    match c {
+        .{ red } -> 1,
+        .{ green } -> 2,
+    }
+}
+
+fn main() -> i64 {
+    describe(color .{ blue })
+}

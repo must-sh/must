@@ -773,6 +773,46 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when the scrutinee of a `match` (issue #36) does not have a
+    /// variant type: `match` dispatches on a sum type's runtime tag, so it
+    /// can only be applied to a variant.
+    pub fn not_a_variant(db: &dyn Database, span: Span, tp: TypeId, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "match requires a variant type, but this expression has type {}",
+                tp.to_string(db)
+            ),
+        )
+    }
+
+    /// Reported when a `match` (issue #36) leaves some alternatives of the
+    /// matched variant uncovered. Matching must be exhaustive: every
+    /// alternative needs at least one arm. `missing` lists the alternatives
+    /// no arm handles.
+    pub fn non_exhaustive_match(
+        db: &dyn Database,
+        span: Span,
+        missing: &[Ident],
+        source: Source,
+    ) -> Self {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|name| format!("`{}`", name.text(db)))
+            .collect();
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("non-exhaustive match: no arm covers {}", names.join(", ")),
+        );
+        diag.notes
+            .push("every alternative of the matched variant must be covered by an arm".to_string());
+        diag
+    }
+
     /// Reported when a chain of `type` definitions contains a cycle.
     pub fn cyclic_type(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
         Diagnostic::error(
@@ -1913,6 +1953,66 @@ impl<'a> Env<'a> {
                 };
                 (result, false)
             }
+            ExprData::Match(scrutinee, arms) => {
+                // The scrutinee must be a variant: `match` dispatches on its
+                // runtime tag. Resolve through aliases / instantiations to
+                // see the sum type's alternatives.
+                let (scrut_tp, _) = self.infer_expr(scrutinee);
+                let alts = match self.resolve(scrut_tp).data(db) {
+                    TypeData::Variant(alts) => alts.clone(),
+                    TypeData::Error => return (TypeData::Error.wrap(db), false),
+                    _ => {
+                        Diagnostic::not_a_variant(db, scrutinee.span(db), scrut_tp, self.source)
+                            .accumulate(db);
+                        return (TypeData::Error.wrap(db), false);
+                    }
+                };
+                // Every arm produces the same type; a single shared inference
+                // variable lets the first arm fix it and the rest coerce into
+                // it (reporting a mismatch where they disagree).
+                let ret_tp = self.new_unbound_var();
+                // Indices of the alternatives covered by some arm, for the
+                // exhaustiveness check below.
+                let mut covered: Vec<usize> = vec![];
+                for (pat, body) in arms {
+                    // The grammar only ever puts a variant pattern in an arm.
+                    let (tag, sub) = match pat.data(db) {
+                        PatternData::Variant(tag, sub) => (tag, sub),
+                        _ => unreachable!("match arms are always variant patterns"),
+                    };
+                    let alt_idx = match alts.iter().position(|(n, _)| *n == tag) {
+                        Some(i) => i,
+                        None => {
+                            Diagnostic::unknown_variant_alt(db, pat.span(db), tag, self.source)
+                                .accumulate(db);
+                            continue;
+                        }
+                    };
+                    covered.push(alt_idx);
+                    let payload_tp = alts[alt_idx].1;
+                    // Bind the sub-pattern's variables for the arm body only.
+                    self.with_scope(|env| {
+                        let bindings = match sub {
+                            Some(sub) => env.check_pat(sub, payload_tp),
+                            None => vec![],
+                        };
+                        env.extend(bindings);
+                        env.check_expr(body, ret_tp, false);
+                    });
+                }
+                // Exhaustiveness: every alternative must be covered.
+                let missing: Vec<Ident> = alts
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !covered.contains(i))
+                    .map(|(_, (name, _))| *name)
+                    .collect();
+                if !missing.is_empty() {
+                    Diagnostic::non_exhaustive_match(db, e.span(db), &missing, self.source)
+                        .accumulate(db);
+                }
+                (ret_tp, false)
+            }
         };
         // Erasure gate: inside a generic function, a value whose layout
         // depends on a type parameter cannot be materialized — the function
@@ -2072,6 +2172,15 @@ impl<'a> Env<'a> {
                     .accumulate(self.db);
                     vec![]
                 }
+            }
+            PatternData::Variant(_, _) => {
+                // Variant patterns are destructured by `match`'s type checker,
+                // which resolves the scrutinee and checks the sub-pattern
+                // against the selected alternative's payload before binding.
+                // A bare variant pattern never reaches `check_pat` (let and
+                // parameter patterns are grammatically restricted to the
+                // non-variant forms); return no bindings defensively.
+                vec![]
             }
         }
     }
