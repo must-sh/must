@@ -62,11 +62,11 @@ Error: type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
-Error: generic function `slice_len` expects 1 type argument, got 2
+Error: generic function expects 1 type argument, got 2
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:45:17 ]
     │
  45 │     printf(fmt, slice_len::[i64, u8](&arr) as i64);
     │                 ────┬────  
-    │                     ╰────── generic function `slice_len` expects 1 type argument, got 2
+    │                     ╰────── generic function expects 1 type argument, got 2
 ────╯
 error: aborting due to 7 error(s)
