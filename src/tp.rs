@@ -37,7 +37,7 @@ use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
 
 use crate::{
-    ast::{ExprData, ExprId, FnDef, Ident, PatternData, PatternId, Span, TypeDef},
+    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
     bytecode::{self, Type::UInt8},
     diagnostic::Diagnostic,
     input::Source,
@@ -325,7 +325,7 @@ impl<'a> Subst<'a> {
     fn mk(&self, db: &'a dyn Database, tp: TypeId<'a>) -> TypeId<'a> {
         match tp.data(db) {
             TypeData::Var(id) => match self.map.get(&id) {
-                Some(tp) => tp.clone(),
+                Some(tp) => *tp,
                 None => tp,
             },
             TypeData::Struct(fields) => TypeData::Struct(
@@ -750,34 +750,6 @@ impl Diagnostic {
         diag
     }
 
-    /// Reported when a generic function is called without type arguments
-    /// and the call site does not determine one of them: the parameter
-    /// reaches the call's return type, but no argument's type fixes it, so
-    /// the call's type would be ambiguous. The type arguments must be
-    /// applied explicitly: `f::[i64](...)`.
-    pub fn cannot_infer_type_args(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        param: Ident,
-        arity: usize,
-        source: Source,
-    ) -> Self {
-        let placeholders = vec!["_"; arity].join(", ");
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!(
-                "cannot infer type argument `{}` of generic function `{}`: write `{}::[{}]`(...)",
-                param.text(db),
-                name.text(db),
-                name.text(db),
-                placeholders,
-            ),
-        )
-    }
-
     /// Reported when a call passes the wrong number of type arguments to a
     /// function, or passes type arguments to a function that is not generic.
     pub fn fn_type_args(
@@ -788,7 +760,7 @@ impl Diagnostic {
         source: Source,
     ) -> Self {
         let message = if expected == 0 {
-            format!("this function is not generic; it takes no type arguments",)
+            "this function is not generic; it takes no type arguments".to_string()
         } else {
             format!(
                 "generic function expects {} type argument{}, got {}",
@@ -1389,7 +1361,7 @@ impl<'a> Env<'a> {
                         Some(def) if def.params(self.db).len() == args.len() => {
                             let def_params = def.params(self.db);
                             let subst = Subst::new(def_params, args);
-                            tp = subst.mk(self.db, def.tp(self.db)).clone();
+                            tp = subst.mk(self.db, def.tp(self.db));
                         }
                         // Unknown, cyclic, or wrong arity; `check_type`
                         // already reported it.
