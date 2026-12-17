@@ -187,7 +187,9 @@ pub enum PatternData<'db> {
     Tuple(Vec<PatternId<'db>>),
     /// `.{ tag }` or `.{ tag = subpattern }` — matches a variant value whose
     /// active alternative is `tag`, binding the payload through `subpattern`
-    /// (issue #36). Used by `match`.
+    /// (issue #36). Part of the shared `Pattern` grammar, but only meaningful
+    /// at the top level of a `match` arm; the type checker rejects it in a
+    /// `let`/parameter position or nested inside another pattern.
     Variant(Ident<'db>, Option<PatternId<'db>>),
 }
 

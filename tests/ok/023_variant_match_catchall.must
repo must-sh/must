@@ -1,0 +1,41 @@
+# Catch-all match arms (issue #36): `match` arms use the same pattern grammar
+# as `let`, so a wildcard `_` or a variable arm is a valid catch-all that
+# matches every alternative the preceding arms did not. Such a match is
+# exhaustive even without an arm per alternative; a variable arm binds the
+# whole scrutinee value.
+type ptr[T] = u64
+
+extern fn printf(s: ptr[u8], n: i64)
+
+type color = .{ red | green | blue }
+
+# A wildcard arm stands in for the alternatives it does not name.
+fn first_two_or_other(c: color) -> i64 {
+    match c {
+        .{ red } -> 1,
+        .{ green } -> 2,
+        _ -> 3,
+    }
+}
+
+# A variable arm binds the whole scrutinee; here it is matched again.
+fn nested(c: color) -> i64 {
+    match c {
+        .{ red } -> 10,
+        other -> match other {
+            .{ green } -> 20,
+            _ -> 30,
+        },
+    }
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    printf(fmt, first_two_or_other(color .{ red }));
+    printf(fmt, first_two_or_other(color .{ green }));
+    printf(fmt, first_two_or_other(color .{ blue }));
+    printf(fmt, nested(color .{ red }));
+    printf(fmt, nested(color .{ green }));
+    printf(fmt, nested(color .{ blue }));
+    0
+}

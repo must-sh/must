@@ -1,0 +1,29 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/015_variant_pattern_position.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: variant patterns are only allowed at the top level of a match arm
+    ╭─[ [PROJECT_ROOT]/tests/err/015_variant_pattern_position.must:10:9 ]
+    │
+ 10 │     let .{ red } = c in
+    │         ────┬───  
+    │             ╰───── variant patterns are only allowed at the top level of a match arm
+    │ 
+    │ Note: only a match arm can dispatch on a variant's runtime tag
+────╯
+Error: variant patterns are only allowed at the top level of a match arm
+    ╭─[ [PROJECT_ROOT]/tests/err/015_variant_pattern_position.must:17:18 ]
+    │
+ 17 │         .{ red = .{ green } } -> 1,
+    │                  ─────┬────  
+    │                       ╰────── variant patterns are only allowed at the top level of a match arm
+    │ 
+    │ Note: only a match arm can dispatch on a variant's runtime tag
+────╯
+error: aborting due to 2 error(s)

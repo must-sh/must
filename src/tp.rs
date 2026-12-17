@@ -788,6 +788,22 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a variant pattern (issue #36) appears somewhere other
+    /// than the top level of a `match` arm: nested inside another pattern, or
+    /// in a `let` / parameter position. Only a `match` arm can dispatch on a
+    /// variant's runtime tag.
+    pub fn misplaced_variant_pattern(db: &dyn Database, span: Span, source: Source) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            "variant patterns are only allowed at the top level of a match arm".to_string(),
+        );
+        diag.notes
+            .push("only a match arm can dispatch on a variant's runtime tag".to_string());
+        diag
+    }
+
     /// Reported when a `match` (issue #36) leaves some alternatives of the
     /// matched variant uncovered. Matching must be exhaustive: every
     /// alternative needs at least one arm. `missing` lists the alternatives
@@ -1975,27 +1991,41 @@ impl<'a> Env<'a> {
                 // exhaustiveness check below.
                 let mut covered: Vec<usize> = vec![];
                 for (pat, body) in arms {
-                    // The grammar only ever puts a variant pattern in an arm.
-                    let (tag, sub) = match pat.data(db) {
-                        PatternData::Variant(tag, sub) => (tag, sub),
-                        _ => unreachable!("match arms are always variant patterns"),
-                    };
-                    let alt_idx = match alts.iter().position(|(n, _)| *n == tag) {
-                        Some(i) => i,
-                        None => {
-                            Diagnostic::unknown_variant_alt(db, pat.span(db), tag, self.source)
-                                .accumulate(db);
-                            continue;
+                    // A variant pattern dispatches on its tag and destructures
+                    // the payload through the sub-pattern. Every other pattern
+                    // form is a catch-all that matches all alternatives: a
+                    // wildcard binds nothing, a variable binds the whole
+                    // scrutinee, and a tuple pattern is a type error against a
+                    // variant (reported by `check_pat`).
+                    let bindings = match pat.data(db) {
+                        PatternData::Variant(tag, sub) => {
+                            let alt_idx = match alts.iter().position(|(n, _)| *n == tag) {
+                                Some(i) => i,
+                                None => {
+                                    Diagnostic::unknown_variant_alt(
+                                        db,
+                                        pat.span(db),
+                                        tag,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
+                                    continue;
+                                }
+                            };
+                            covered.push(alt_idx);
+                            let payload_tp = alts[alt_idx].1;
+                            match sub {
+                                Some(sub) => self.check_pat(sub, payload_tp),
+                                None => vec![],
+                            }
+                        }
+                        _ => {
+                            covered.extend(0..alts.len());
+                            self.check_pat(pat, scrut_tp)
                         }
                     };
-                    covered.push(alt_idx);
-                    let payload_tp = alts[alt_idx].1;
-                    // Bind the sub-pattern's variables for the arm body only.
+                    // Bind the arm's pattern variables for the arm body only.
                     self.with_scope(|env| {
-                        let bindings = match sub {
-                            Some(sub) => env.check_pat(sub, payload_tp),
-                            None => vec![],
-                        };
                         env.extend(bindings);
                         env.check_expr(body, ret_tp, false);
                     });
@@ -2174,12 +2204,15 @@ impl<'a> Env<'a> {
                 }
             }
             PatternData::Variant(_, _) => {
-                // Variant patterns are destructured by `match`'s type checker,
-                // which resolves the scrutinee and checks the sub-pattern
-                // against the selected alternative's payload before binding.
-                // A bare variant pattern never reaches `check_pat` (let and
-                // parameter patterns are grammatically restricted to the
-                // non-variant forms); return no bindings defensively.
+                // A variant pattern is only meaningful at the top level of a
+                // `match` arm, where the scrutinee's tag is known and the
+                // sub-pattern is checked against the selected alternative's
+                // payload; `match`'s type checker handles those itself.
+                // Reaching here means the pattern is nested inside another
+                // pattern or sits in a `let` / parameter position, none of
+                // which can dispatch on a runtime tag.
+                Diagnostic::misplaced_variant_pattern(self.db, pat.span(self.db), self.source)
+                    .accumulate(self.db);
                 vec![]
             }
         }

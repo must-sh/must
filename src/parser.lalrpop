@@ -217,23 +217,12 @@ Expr3Data: ExprData<'db> = {
     Expr5Data,
 }
 
-// One `match` arm: a variant pattern, `->`, and the body evaluated when that
-// alternative is active.
+// One `match` arm: a pattern, `->`, and the body evaluated when that
+// alternative is active. Arms use the same `Pattern` grammar as `let`, so
+// every pattern form is available; a variant pattern dispatches on its tag,
+// while a wildcard or variable arm is a catch-all matching all alternatives.
 MatchArm: (PatternId<'db>, ExprId<'db>) = {
-    <pat: VariantPattern> "->" <body: Expr0> => (pat, body),
-}
-
-// A variant pattern: `.{ tag }` (payload ignored) or `.{ tag = subpattern }`
-// (payload bound / destructured through `subpattern`).
-VariantPattern: PatternId<'db> = {
-    <l: @L> ".{" <tag: Ident> "}" <r: @R> => {
-        let span = Span::new(db, l, r);
-        PatternId::new(db, PatternData::Variant(tag, None), span)
-    },
-    <l: @L> ".{" <tag: Ident> "=" <pat: Pattern> "}" <r: @R> => {
-        let span = Span::new(db, l, r);
-        PatternId::new(db, PatternData::Variant(tag, Some(pat)), span)
-    },
+    <pat: Pattern> "->" <body: Expr0> => (pat, body),
 }
 
 Expr5Data: ExprData<'db> = {
@@ -342,6 +331,13 @@ PatternData: PatternData<'db> = {
     <id: Ident> => PatternData::Var(id, false),
     "mut" <id: Ident> => PatternData::Var(id, true),
     "(" <pats: TwoOrMore<Pattern>> ")" => PatternData::Tuple(pats),
+    // A variant pattern: `.{ tag }` (payload ignored) or
+    // `.{ tag = subpattern }` (payload bound / destructured through
+    // `subpattern`). Only meaningful at the top level of a `match` arm
+    // (issue #36), where the scrutinee's tag is known; the type checker
+    // rejects it in any other position.
+    ".{" <tag: Ident> "}" => PatternData::Variant(tag, None),
+    ".{" <tag: Ident> "=" <pat: Pattern> "}" => PatternData::Variant(tag, Some(pat)),
 };
 
 // ==== Type expressions =======================================================

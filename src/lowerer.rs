@@ -606,12 +606,13 @@ impl<'a> Builder<'a> {
                 // so the discriminant sits at offset 0 and the payload region
                 // begins right after it.
                 let scrut_place = self.lower_into_tmp(scrutinee);
+                let scrut_tp = self.get_tp(scrutinee);
                 let offsets = match self.get_layout_of_expr(scrutinee).fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => panic!(),
                 };
                 let payload_offset = offsets[1].0;
-                let alts = match self.get_tp(scrutinee).data(self.db) {
+                let alts = match scrut_tp.data(self.db) {
                     TypeData::Variant(alts) => alts.clone(),
                     _ => panic!("match scrutinee was not a variant during type checking"),
                 };
@@ -628,16 +629,6 @@ impl<'a> Builder<'a> {
                 // block as we go, because the dispatch chain itself is emitted
                 // into the flowing current block.
                 for (i, (pat, body)) in arms.iter().enumerate() {
-                    let (tag, sub) = match pat.data(self.db) {
-                        PatternData::Variant(tag, sub) => (tag, sub),
-                        _ => unreachable!("match arms are always variant patterns"),
-                    };
-                    let alt_idx = alts
-                        .iter()
-                        .position(|(n, _)| *n == tag)
-                        .expect("variant tag was not resolved during type checking");
-                    let payload_tp = alts[alt_idx].1;
-
                     let arm_block = self.new_block();
                     let no_block = if i + 1 < arms.len() {
                         self.new_block()
@@ -645,21 +636,49 @@ impl<'a> Builder<'a> {
                         next_block
                     };
 
-                    // Compare the scrutinee's tag against this arm's index.
-                    scrut_place.load(self, bytecode::Type::UInt64);
-                    self.push_inst(Inst::PushInt(alt_idx as u64, bytecode::Type::UInt64));
-                    self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
-                    self.terminate_current_block(Terminator::Br(arm_block, no_block));
+                    match pat.data(self.db) {
+                        PatternData::Variant(tag, sub) => {
+                            let alt_idx = alts
+                                .iter()
+                                .position(|(n, _)| *n == tag)
+                                .expect("variant tag was not resolved during type checking");
+                            let payload_tp = alts[alt_idx].1;
 
-                    // Lower this arm's body: bind the sub-pattern's variables
-                    // from the payload region, evaluate the body into `dest`,
-                    // and jump to the join.
-                    self.switch_to_block(arm_block);
-                    if let Some(sub) = sub {
-                        self.lower_pat(sub, payload_tp, scrut_place.add_offset(payload_offset));
+                            // Compare the scrutinee's tag against this arm's
+                            // index.
+                            scrut_place.load(self, bytecode::Type::UInt64);
+                            self.push_inst(Inst::PushInt(alt_idx as u64, bytecode::Type::UInt64));
+                            self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
+                            self.terminate_current_block(Terminator::Br(arm_block, no_block));
+
+                            // Lower this arm's body: bind the sub-pattern's
+                            // variables from the payload region, evaluate the
+                            // body into `dest`, and jump to the join.
+                            self.switch_to_block(arm_block);
+                            if let Some(sub) = sub {
+                                self.lower_pat(
+                                    sub,
+                                    payload_tp,
+                                    scrut_place.add_offset(payload_offset),
+                                );
+                            }
+                            self.lower(*body, dest);
+                            self.terminate_current_block(Terminator::Jmp(next_block));
+                        }
+                        _ => {
+                            // Catch-all arm (wildcard or variable): matches
+                            // every alternative the preceding arms did not.
+                            // Jump to the body unconditionally; any later arms
+                            // are unreachable but still lowered (the type
+                            // checker accepted them). A variable arm binds the
+                            // whole scrutinee value.
+                            self.terminate_current_block(Terminator::Jmp(arm_block));
+                            self.switch_to_block(arm_block);
+                            self.lower_pat(*pat, scrut_tp, scrut_place);
+                            self.lower(*body, dest);
+                            self.terminate_current_block(Terminator::Jmp(next_block));
+                        }
                     }
-                    self.lower(*body, dest);
-                    self.terminate_current_block(Terminator::Jmp(next_block));
 
                     // Continue the dispatch chain in the next check block.
                     self.switch_to_block(no_block);
@@ -758,10 +777,10 @@ impl<'a> Builder<'a> {
             PatternData::Variant(_, _) => {
                 // Variant patterns are destructured by `match`'s lowering,
                 // which extracts the payload region and binds the sub-pattern
-                // against the selected alternative's payload type. A bare
-                // variant pattern never reaches `lower_pat` (let and parameter
-                // patterns are grammatically restricted to the non-variant
-                // forms), so this arm guards an internal invariant.
+                // against the selected alternative's payload type. The type
+                // checker rejects a variant pattern anywhere but the top level
+                // of a match arm, so one never reaches `lower_pat`; this arm
+                // guards that internal invariant.
                 unreachable!("variant patterns are handled by match lowering")
             }
         }

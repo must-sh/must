@@ -1,0 +1,25 @@
+# Variant patterns are only meaningful at the top level of a `match` arm
+# (issue #36): there, the scrutinee's runtime tag is known and the sub-pattern
+# is checked against the selected alternative's payload. A variant pattern in
+# any other position — a `let`/parameter binding, or nested inside another
+# pattern — cannot dispatch on a tag, so it is rejected.
+type color = .{ red | green | blue }
+
+# 1. In a `let` pattern.
+fn in_let(c: color) -> i64 {
+    let .{ red } = c in
+    1
+}
+
+# 2. Nested inside a match arm's sub-pattern.
+fn nested(c: color) -> i64 {
+    match c {
+        .{ red = .{ green } } -> 1,
+        .{ green } -> 2,
+        .{ blue } -> 3,
+    }
+}
+
+fn main() -> i64 {
+    in_let(color .{ red }) + nested(color .{ red })
+}
