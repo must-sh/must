@@ -317,31 +317,23 @@ impl<'a> Subst<'a> {
 
     /// Builds a substitution mapping each of `params` to a fresh, unbound
     /// inference variable — what an unapplied call instantiates a generic
-    /// function's signature with. Returns it together with the
-    /// (parameter, variable) pairs in declaration order, so the call site
-    /// can report the parameters its arguments left undetermined.
+    /// function's signature with. The variables the arguments leave
+    /// unbound are erased to [`bytecode::Type::Irrelevant`] when their
+    /// types are zonked: the erasure gate keeps them out of sized
+    /// positions, so their value never matters.
     ///
     /// The variables are created one per parameter with a loop, not
     /// `vec![..; n]`: that macro evaluates its element exactly once, so
     /// every parameter would share a single variable, forcing them all to
     /// the same type.
-    fn with_fresh(
-        env: &mut Env<'a>,
-        params: Vec<Ident<'a>>,
-    ) -> (Self, Vec<(Ident<'a>, InferVar<'a>)>) {
+    fn with_fresh(env: &mut Env<'a>, params: Vec<Ident<'a>>) -> Self {
         let mut args = Vec::with_capacity(params.len());
-        let mut fresh = Vec::with_capacity(params.len());
-        for p in &params {
-            let var = env.unif_table.new_key(InferValue::Unbound);
-            fresh.push((*p, var));
-            args.push(TypeData::Infer(var).wrap(env.db));
+        for _ in &params {
+            args.push(env.new_unbound_var());
         }
-        (
-            Self {
-                map: params.into_iter().zip(args).collect(),
-            },
-            fresh,
-        )
+        Self {
+            map: params.into_iter().zip(args).collect(),
+        }
     }
 
     fn mk(&self, db: &'a dyn Database, tp: TypeId<'a>) -> TypeId<'a> {
@@ -770,37 +762,6 @@ impl Diagnostic {
             name.text(db),
         ));
         diag
-    }
-
-    /// Reported when a generic function is called without type arguments
-    /// and the call site does not determine one of them: the parameter
-    /// reaches the call's return type, but no argument's type fixes it, so
-    /// the call's type would be ambiguous. The type arguments must be
-    /// applied explicitly: `f::[i64](...)`.
-    ///
-    /// The callee is only nameable when the call's callee expression is a
-    /// plain variable — a local binding or a parameter — so `name` is
-    /// optional and the diagnostic degrades gracefully without it.
-    pub fn cannot_infer_type_args(
-        db: &dyn Database,
-        span: Span,
-        param: Ident,
-        name: Option<Ident>,
-        source: Source,
-    ) -> Self {
-        let of = match name {
-            Some(name) => format!(" of `{}`", name.text(db)),
-            None => String::new(),
-        };
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!(
-                "cannot infer type argument `{}`{of}: apply the type arguments explicitly with `::[...]`",
-                param.text(db)
-            ),
-        )
     }
 
     /// Reported when a call passes the wrong number of type arguments to a
@@ -1521,12 +1482,12 @@ impl<'a> Env<'a> {
                         return (TypeData::Error.wrap(db), true);
                     }
                 };
-                // Instantiate the signature. An unapplied call gets one
-                // fresh inference variable per parameter — the pairs are
-                // kept so the solve step below can name the parameters the
-                // arguments leave undetermined — while an applied call
-                // substitutes its type arguments as they are.
-                let (subst, fresh) = if type_args.is_empty() {
+                // Instantiate the signature: an unapplied call gets one
+                // fresh inference variable per parameter — the arguments
+                // below determine them, and the ones they leave are erased
+                // to `Irrelevant` when their types are zonked — while an
+                // applied call substitutes its type arguments as they are.
+                let subst = if type_args.is_empty() {
                     Subst::with_fresh(self, sig.params)
                 } else {
                     // Arity first: validating a wrong-arity call's type
@@ -1556,12 +1517,11 @@ impl<'a> Env<'a> {
                             &self.type_params,
                         );
                     }
-                    (Subst::new(sig.params, type_args), vec![])
+                    Subst::new(sig.params, type_args)
                 };
                 let ret_tp = subst.mk(db, sig.ret);
                 let mut args_tp = sig.args.into_iter().map(|tp| subst.mk(db, tp));
                 let mut id = 0;
-                let mut args_ok = true;
                 for arg in exprs {
                     id += 1;
                     let exp_tp = match args_tp.next() {
@@ -1569,59 +1529,16 @@ impl<'a> Env<'a> {
                         None => {
                             Diagnostic::unexpected_argument(db, id, arg.span(db), self.source)
                                 .accumulate(db);
-                            args_ok = false;
                             continue;
                         }
                     };
-                    args_ok &= self.check_expr(arg, exp_tp, false);
+                    self.check_expr(arg, exp_tp, false);
                 }
                 if let Some(tp) = args_tp.next() {
                     // `id` counts the arguments provided, so the first
                     // missing one sits at position `id + 1`.
                     Diagnostic::missing_argument(db, id + 1, e.span(db), tp, self.source)
                         .accumulate(db);
-                    args_ok = false;
-                }
-                // Solve: a parameter whose variable is still unbound *and*
-                // still reaches the call's return type leaves the call's
-                // type ambiguous, so ask for the type arguments to be
-                // applied explicitly. A variable that stays unbound but
-                // never reaches the return type — a phantom parameter, or
-                // one behind an instantiation that expands away — does not
-                // affect the call's type and is accepted. The check is
-                // skipped when an argument already failed, so an
-                // already-reported failure is not compounded.
-                if args_ok {
-                    let mut ambiguous = vec![];
-                    for (param, var) in &fresh {
-                        if matches!(self.unif_table.probe_value(*var), InferValue::Bound(_)) {
-                            // Determined by the arguments.
-                            continue;
-                        }
-                        if self.var_reaches(ret_tp, *var) {
-                            ambiguous.push(*param);
-                        }
-                    }
-                    if !ambiguous.is_empty() {
-                        // The callee is only nameable when it is a plain
-                        // variable; anything else (an index-then-call, a
-                        // field, ...) gets the diagnostic without one.
-                        let name = match fn_expr.data(db) {
-                            ExprData::Var(x) => Some(x),
-                            _ => None,
-                        };
-                        for param in ambiguous {
-                            Diagnostic::cannot_infer_type_args(
-                                db,
-                                e.span(db),
-                                param,
-                                name,
-                                self.source,
-                            )
-                            .accumulate(db);
-                        }
-                        return (TypeData::Error.wrap(db), false);
-                    }
                 }
                 (ret_tp, false)
             }
@@ -1930,36 +1847,6 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Does the inference variable `var` survive into the resolved form of
-    /// `tp`?
-    ///
-    /// The walk behind the call site's under-determined check, mirroring
-    /// [`Env::resolve`]: named types and instantiations are expanded (so a
-    /// parameter behind an instantiation that expands away disappears with
-    /// its expansion), bound variables are followed, and the walk stops at
-    /// an unbound variable — which makes `tp`, and therefore a call whose
-    /// return type is `tp`, ambiguous. Unresolvable or cyclic names were
-    /// already reported by `check_type`.
-    fn var_reaches(&mut self, tp: TypeId<'a>, var: InferVar<'a>) -> bool {
-        match self.resolve_infer(tp).data(self.db) {
-            TypeData::Infer(v) => v == var,
-            TypeData::Var(_) | TypeData::App(..) => match expand_type(self.db, self.source, tp) {
-                Some(exp) => self.var_reaches(exp, var),
-                None => false,
-            },
-            TypeData::Struct(fields) => fields.iter().any(|(_, tp)| self.var_reaches(*tp, var)),
-            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.var_reaches(tp, var),
-            TypeData::Tuple(tps) => tps.iter().any(|tp| self.var_reaches(*tp, var)),
-            TypeData::Fn(sig) => sig
-                .args
-                .iter()
-                .chain(std::iter::once(&sig.ret))
-                .any(|tp| self.var_reaches(*tp, var)),
-            // Error, Primitive, Range: no inference variables inside.
-            _ => false,
-        }
-    }
-
     /// Infers the type of `e` and checks it against the expected type `tp`,
     /// reporting a [`Diagnostic::type_mismatch`] if they are incompatible.
     ///
@@ -2057,8 +1944,11 @@ impl<'a> Env<'a> {
 
     /// Recursively replaces inference variables inside `tp` with concrete
     /// types: constrained variables become their default (`Int64`/`Float32`),
-    /// unbound ones become [`TypeData::Error`]. Named types are expanded to
-    /// their definitions, so final inferred types never mention [`TypeData::Var`].
+    /// unconstrained ones become [`bytecode::Type::Irrelevant`] — type
+    /// arguments no call site determined, whose layout never matters (the
+    /// erasure gate keeps them out of sized positions). Named types are
+    /// expanded to their definitions, so final inferred types never mention
+    /// [`TypeData::Var`].
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let db = self.db;
         let tp = self.resolve(tp);
@@ -2067,7 +1957,7 @@ impl<'a> Env<'a> {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
                 InferValue::Float => TypeData::Primitive(bytecode::Type::Float32).wrap(db),
                 InferValue::Bound(tp) => self.zonk(tp),
-                InferValue::Unbound => TypeData::Error.wrap(db),
+                InferValue::Unbound => TypeData::Primitive(bytecode::Type::Irrelevant).wrap(db),
             },
             // `resolve` has already expanded every resolvable alias and
             // instantiation; the remaining `Var`s and `App`s are unresolvable

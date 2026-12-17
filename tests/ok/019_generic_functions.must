@@ -4,8 +4,7 @@
 # explicitly: `name::[i64](y)`. Generic functions are type-erased —
 # compiled once, with no per-instantiation code — so a type parameter may
 # only appear where its layout does not matter, e.g. inside a slice (see
-# err/012 for the rejected forms and err/013 for a call whose type
-# arguments cannot be inferred).
+# err/012 for the rejected forms).
 type ptr[T] = u64
 # A phantom type parameter: `U64[T]` is just `u64` underneath.
 type U64[T] = u64

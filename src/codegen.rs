@@ -44,6 +44,8 @@ impl bytecode::Type {
             bytecode::Type::Float32 => types::F32,
             bytecode::Type::Float64 => types::F64,
             bytecode::Type::Float128 => types::F128,
+            // An erased inference variable moves like a machine word.
+            bytecode::Type::Irrelevant => types::I64,
         }
     }
 }
@@ -341,6 +343,9 @@ impl Lowerer {
                             bytecode::Type::Float32 => b.ins().f32const(n as f32),
                             bytecode::Type::Float64 => b.ins().f64const(n as f64),
                             bytecode::Type::Float128 => unimplemented!(),
+                            // Integer literals are numeric variables, which
+                            // zonk to `Int64` — never to `Irrelevant`.
+                            bytecode::Type::Irrelevant => unimplemented!(),
                         };
                         stack.push(v);
                     }
@@ -420,6 +425,10 @@ impl Lowerer {
                                 And => b.ins().band(v1, v2),
                                 Or => b.ins().bor(v1, v2),
                             },
+                            // A binop's type is `Bool` (comparisons) or a
+                            // numeric variable's default — never
+                            // `Irrelevant`, even for `Irrelevant` operands.
+                            bytecode::Type::Irrelevant => unimplemented!(),
                         };
                         // Comparisons yield a `B1` flag. It must be
                         // materialized as a clean one-byte `0`/`1` before it

@@ -180,6 +180,14 @@ pub enum Type {
     Float128,
 
     Bool,
+    /// The type of a leftover inference variable: a type argument no call
+    /// site determined. Such a parameter can only ever appear in
+    /// layout-independent positions (the erasure gate keeps it out of
+    /// sized positions — e.g. `[]mut ?T` is a `{ptr, len}` pair whatever
+    /// `T` is), so its layout never affects a value. It is erased to an
+    /// opaque pointer-sized scalar: it takes space and moves like an
+    /// integer, carrying a value no type-dependent operation inspects.
+    Irrelevant,
 }
 
 /// The memory layout of a value: total size, alignment, and a structural
@@ -344,6 +352,7 @@ impl Type {
             Type::Float64 => "f64",
             Type::Float128 => "f128",
             Type::Bool => "bool",
+            Type::Irrelevant => "Irrelevant",
         }
     }
 
@@ -365,6 +374,8 @@ impl Type {
             Type::Float32 => 4,
             Type::Float64 => 8,
             Type::Float128 => 16,
+            // Pointer-sized: an opaque scalar, like a machine word.
+            Type::Irrelevant => 8,
         }
     }
 
