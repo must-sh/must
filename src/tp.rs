@@ -302,63 +302,59 @@ pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> O
     named_type_def(db, sf, name).map(|def| def.tp(db))
 }
 
-/// Substitutes a generic type definition's type parameters with concrete
-/// type arguments.
-///
-/// Walks `tp` and replaces every [`TypeData::Var`] naming one of `params`
-/// with the corresponding entry of `args`. Named types, inference
-/// variables, and primitives are left alone. Instantiation stays lazy:
-/// nested generic names appear as arguments but are not expanded here, so
-/// a cyclic definition cannot make substitution loop.
-pub fn subst_params<'a>(
-    db: &'a dyn Database,
-    tp: TypeId<'a>,
-    params: &[Ident<'a>],
-    args: &[TypeId<'a>],
-) -> TypeId<'a> {
-    assert_eq!(params.len(), args.len());
+pub struct Subst<'a> {
+    map: HashMap<Ident<'a>, TypeId<'a>>,
+}
 
-    match tp.data(db) {
-        TypeData::Var(id) => match params.iter().position(|p| *p == id) {
-            Some(i) => args[i],
-            None => tp,
-        },
-        TypeData::Struct(fields) => TypeData::Struct(
-            fields
-                .into_iter()
-                .map(|(n, tp)| (n, subst_params(db, tp, params, args)))
-                .collect(),
-        )
-        .wrap(db),
-        TypeData::Slice(tp, is_mut) => {
-            TypeData::Slice(subst_params(db, tp, params, args), is_mut).wrap(db)
+impl<'a> Subst<'a> {
+    fn new(params: Vec<Ident<'a>>, args: Vec<TypeId<'a>>) -> Self {
+        assert_eq!(params.len(), args.len());
+
+        Self {
+            map: params.into_iter().zip(args).collect(),
         }
-        TypeData::Tuple(tps) => TypeData::Tuple(
-            tps.into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect(),
-        )
-        .wrap(db),
-        TypeData::Array(n, tp) => TypeData::Array(n, subst_params(db, tp, params, args)).wrap(db),
-        TypeData::Fn(sig) => {
-            let fn_args = sig
-                .args
-                .into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect();
-            let ret = subst_params(db, sig.ret, params, args);
-            TypeData::Fn(FnSig { args: fn_args, ret }).wrap(db)
+    }
+
+    fn with_fresh(env: &'a mut Env, params: Vec<Ident<'a>>) -> Self {
+        let args = vec![env.new_unbound_var(); params.len()];
+        Self {
+            map: params.into_iter().zip(args).collect(),
         }
-        TypeData::App(id, inner_args) => TypeData::App(
-            id,
-            inner_args
-                .into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect(),
-        )
-        .wrap(db),
-        // Error, Infer, Primitive, Range: nothing to substitute.
-        _ => tp,
+    }
+
+    fn mk(&self, db: &'a dyn Database, tp: TypeId<'_>) -> TypeId<'_> {
+        match tp.data(db) {
+            TypeData::Var(id) => self.map[&id].clone(),
+            TypeData::Struct(fields) => TypeData::Struct(
+                fields
+                    .into_iter()
+                    .map(|(n, tp)| (n, self.mk(db, tp)))
+                    .collect(),
+            )
+            .wrap(db),
+            TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
+            TypeData::Tuple(tps) => {
+                TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
+            }
+            TypeData::Array(n, tp) => TypeData::Array(n, self.mk(db, tp)).wrap(db),
+            TypeData::Fn(sig) => {
+                let fn_args = sig.args.into_iter().map(|tp| self.mk(db, tp)).collect();
+                let ret = self.mk(db, sig.ret);
+                // WARNING: variable capture: need to remove ident -> type bindings from substitution, which match any of this function parameters
+                TypeData::Fn(FnSig {
+                    args: fn_args,
+                    params: todo!(),
+                    ret,
+                })
+                .wrap(db)
+            }
+            TypeData::App(id, inner_args) => TypeData::App(
+                id,
+                inner_args.into_iter().map(|tp| self.mk(db, tp)).collect(),
+            )
+            .wrap(db),
+            _ => tp,
+        }
     }
 }
 
@@ -585,6 +581,7 @@ pub fn struct_fields<'a>(
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub struct FnSig<'db> {
     pub args: Vec<TypeId<'db>>,
+    pub params: Vec<Ident<'db>>,
     pub ret: TypeId<'db>,
 }
 
@@ -1300,23 +1297,33 @@ impl<'a> Env<'a> {
             }
             (
                 TypeData::Fn(FnSig {
+                    params: params1,
                     args: args1,
                     ret: ret1,
                 }),
                 TypeData::Fn(FnSig {
+                    params: params2,
                     args: args2,
                     ret: ret2,
                 }),
             ) => {
+                if params1.len() != params2.len() {
+                    return false;
+                }
+                let subst = Subst::new(
+                    params1,
+                    params2
+                        .iter()
+                        .map(|p| TypeId::new(db, TypeData::Var(*p)))
+                        .collect::<Vec<_>>(),
+                );
                 args1.len() == args2.len()
                     && args1
                         .into_iter()
                         .zip(args2)
-                        .all(|(arg1, arg2)| self.coerce_into(arg2, arg1))
-                    && self.coerce_into(ret1, ret2)
+                        .all(|(arg1, arg2)| self.coerce_into(arg2, subst.mk(db, arg1)))
+                    && self.coerce_into(ret1, subst.mk(db, ret2))
             }
-            // No rule for this combination (e.g. a primitive used as a
-            // slice).
             _ => false,
         }
     }
@@ -1352,7 +1359,7 @@ impl<'a> Env<'a> {
     /// returned unchanged.
     pub fn resolve(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let mut seen: Vec<Ident<'a>> = vec![];
-        let mut tp = tp;
+        let mut tp: TypeId<'a> = tp;
         loop {
             let resolved = self.resolve_infer(tp);
             match resolved.data(self.db) {
@@ -1374,7 +1381,8 @@ impl<'a> Env<'a> {
                     match named_type_def(self.db, self.source, id) {
                         Some(def) if def.params(self.db).len() == args.len() => {
                             let def_params = def.params(self.db);
-                            tp = subst_params(self.db, def.tp(self.db), &def_params, &args);
+                            let subst = Subst::new(def_params, args);
+                            tp = subst.mk(self.db, def.tp(self.db)).clone();
                         }
                         // Unknown, cyclic, or wrong arity; `check_type`
                         // already reported it.
@@ -1471,32 +1479,41 @@ impl<'a> Env<'a> {
                 }
             },
             ExprData::FnCall(fn_expr, type_args, exprs) => {
-                if !type_args.is_empty() {
-                    // `f::[i64](y)`: a call passing type arguments to a generic
-                    // function.
-                    (self.infer_type_call(fn_expr, type_args, exprs), false)
-                } else if let ExprData::Var(x) = fn_expr.data(db)
-                    && let Some(Item::Function { def, .. }) = resolve::get_item(db, self.source, x)
-                    && !def.params(db).is_empty()
-                {
-                    // Calling a generic function without type arguments: the
-                    // parameters are inferred from the value arguments (issue
-                    // #33). The function is compiled once regardless, so this
-                    // only affects the checking of this call.
-                    (self.infer_generic_call(*def, x, exprs, e.span(db)), false)
+                let (fn_tp, _) = self.infer_expr(fn_expr);
+                let sig = match self.resolve(fn_tp).data(db) {
+                    TypeData::Fn(sig) => sig,
+                    TypeData::Error => return (TypeData::Error.wrap(db), true),
+                    _ => {
+                        Diagnostic::not_a_function(db, fn_expr.span(db), self.source)
+                            .accumulate(db);
+                        return (TypeData::Error.wrap(db), true);
+                    }
+                };
+                if type_args.is_empty() {
+                    let subst = Subst::with_fresh(self, sig.params);
+                    let ret_tp = subst.mk(db, sig.ret);
+                    let mut args_tp = sig.args.into_iter().map(|tp| subst.mk(db, tp));
+                    let mut id = 0;
+                    for e in exprs {
+                        id += 1;
+                        let exp_tp = match args_tp.next() {
+                            Some(tp) => tp,
+                            None => {
+                                Diagnostic::unexpected_argument(db, id, e.span(db), self.source)
+                                    .accumulate(db);
+                                continue;
+                            }
+                        };
+                        self.check_expr(e, exp_tp, false);
+                    }
+                    if let Some(tp) = args_tp.next() {
+                        Diagnostic::missing_argument(db, id + 1, e.span(db), tp, self.source)
+                            .accumulate(db);
+                    }
                 } else {
-                    let (tp, _) = self.infer_expr(fn_expr);
-                    let sig = match self.resolve(tp).data(db) {
-                        TypeData::Fn(sig) => sig,
-                        TypeData::Error => return (TypeData::Error.wrap(db), true),
-                        _ => {
-                            Diagnostic::not_a_function(db, fn_expr.span(db), self.source)
-                                .accumulate(db);
-                            return (TypeData::Error.wrap(db), true);
-                        }
-                    };
-                    (self.check_call_args(sig, exprs, e.span(db)).0, false)
+                    todo!()
                 }
+                todo!()
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
@@ -2182,7 +2199,11 @@ impl<'a> Env<'a> {
             TypeData::Fn(fn_sig) => {
                 let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
                 let ret = self.zonk(fn_sig.ret);
-                let sig = FnSig { args, ret };
+                let sig = FnSig {
+                    args,
+                    params: fn_sig.params,
+                    ret,
+                };
                 TypeData::Fn(sig).wrap(db)
             }
             TypeData::Struct(fields) => TypeData::Struct(
