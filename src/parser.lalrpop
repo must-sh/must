@@ -357,5 +357,9 @@ TypeData: TypeData<'db> = {
     "[" "]" <tp: Type> => TypeData::Slice(tp, false),
     "[" "]" "mut" <tp: Type> => TypeData::Slice(tp, true),
     "fn" "(" <args: CommaSep<Type>> ")" "->" <ret: Type> =>
-        TypeData::Fn(FnSig { args, ret })
+        TypeData::Fn(FnSig {
+            args,
+            params: vec![],
+            ret,
+        })
 }

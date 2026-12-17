@@ -302,63 +302,85 @@ pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> O
     named_type_def(db, sf, name).map(|def| def.tp(db))
 }
 
-/// Substitutes a generic type definition's type parameters with concrete
-/// type arguments.
-///
-/// Walks `tp` and replaces every [`TypeData::Var`] naming one of `params`
-/// with the corresponding entry of `args`. Named types, inference
-/// variables, and primitives are left alone. Instantiation stays lazy:
-/// nested generic names appear as arguments but are not expanded here, so
-/// a cyclic definition cannot make substitution loop.
-pub fn subst_params<'a>(
-    db: &'a dyn Database,
-    tp: TypeId<'a>,
-    params: &[Ident<'a>],
-    args: &[TypeId<'a>],
-) -> TypeId<'a> {
-    assert_eq!(params.len(), args.len());
+pub struct Subst<'a> {
+    map: HashMap<Ident<'a>, TypeId<'a>>,
+}
 
-    match tp.data(db) {
-        TypeData::Var(id) => match params.iter().position(|p| *p == id) {
-            Some(i) => args[i],
-            None => tp,
-        },
-        TypeData::Struct(fields) => TypeData::Struct(
-            fields
-                .into_iter()
-                .map(|(n, tp)| (n, subst_params(db, tp, params, args)))
-                .collect(),
-        )
-        .wrap(db),
-        TypeData::Slice(tp, is_mut) => {
-            TypeData::Slice(subst_params(db, tp, params, args), is_mut).wrap(db)
+impl<'a> Subst<'a> {
+    fn new(params: Vec<Ident<'a>>, args: Vec<TypeId<'a>>) -> Self {
+        assert_eq!(params.len(), args.len());
+
+        Self {
+            map: params.into_iter().zip(args).collect(),
         }
-        TypeData::Tuple(tps) => TypeData::Tuple(
-            tps.into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect(),
-        )
-        .wrap(db),
-        TypeData::Array(n, tp) => TypeData::Array(n, subst_params(db, tp, params, args)).wrap(db),
-        TypeData::Fn(sig) => {
-            let fn_args = sig
-                .args
-                .into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect();
-            let ret = subst_params(db, sig.ret, params, args);
-            TypeData::Fn(FnSig { args: fn_args, ret }).wrap(db)
+    }
+
+    /// Builds a substitution mapping each of `params` to a fresh, unbound
+    /// inference variable — what an unapplied call instantiates a generic
+    /// function's signature with. The variables the arguments leave
+    /// unbound are erased to [`bytecode::Type::Irrelevant`] when their
+    /// types are zonked: the erasure gate keeps them out of sized
+    /// positions, so their value never matters.
+    ///
+    /// The variables are created one per parameter with a loop, not
+    /// `vec![..; n]`: that macro evaluates its element exactly once, so
+    /// every parameter would share a single variable, forcing them all to
+    /// the same type.
+    fn with_fresh(env: &mut Env<'a>, params: Vec<Ident<'a>>) -> Self {
+        let mut args = Vec::with_capacity(params.len());
+        for _ in &params {
+            args.push(env.new_unbound_var());
         }
-        TypeData::App(id, inner_args) => TypeData::App(
-            id,
-            inner_args
-                .into_iter()
-                .map(|tp| subst_params(db, tp, params, args))
-                .collect(),
-        )
-        .wrap(db),
-        // Error, Infer, Primitive, Range: nothing to substitute.
-        _ => tp,
+        Self {
+            map: params.into_iter().zip(args).collect(),
+        }
+    }
+
+    fn mk(&self, db: &'a dyn Database, tp: TypeId<'a>) -> TypeId<'a> {
+        match tp.data(db) {
+            TypeData::Var(id) => match self.map.get(&id) {
+                Some(tp) => *tp,
+                None => tp,
+            },
+            TypeData::Struct(fields) => TypeData::Struct(
+                fields
+                    .into_iter()
+                    .map(|(n, tp)| (n, self.mk(db, tp)))
+                    .collect(),
+            )
+            .wrap(db),
+            TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
+            TypeData::Tuple(tps) => {
+                TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
+            }
+            TypeData::Array(n, tp) => TypeData::Array(n, self.mk(db, tp)).wrap(db),
+            TypeData::Fn(sig) => {
+                // Remember to remove fresh params from substitution
+                let subst = self.remove_params(&sig.params);
+                let fn_args = sig.args.into_iter().map(|tp| subst.mk(db, tp)).collect();
+                let ret = subst.mk(db, sig.ret);
+                TypeData::Fn(FnSig {
+                    args: fn_args,
+                    params: sig.params,
+                    ret,
+                })
+                .wrap(db)
+            }
+            TypeData::App(id, inner_args) => TypeData::App(
+                id,
+                inner_args.into_iter().map(|tp| self.mk(db, tp)).collect(),
+            )
+            .wrap(db),
+            _ => tp,
+        }
+    }
+
+    fn remove_params(&self, params: &[Ident<'a>]) -> Self {
+        let mut map = self.map.clone();
+        for p in params {
+            map.remove(p);
+        }
+        Self { map }
     }
 }
 
@@ -451,7 +473,7 @@ pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Opti
                 if def_params.len() != args.len() {
                     return None;
                 }
-                tp = subst_params(db, def.tp(db), &def_params, &args);
+                tp = Subst::new(def_params, args).mk(db, def.tp(db));
             }
             _ => return Some(tp),
         }
@@ -585,6 +607,7 @@ pub fn struct_fields<'a>(
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub struct FnSig<'db> {
     pub args: Vec<TypeId<'db>>,
+    pub params: Vec<Ident<'db>>,
     pub ret: TypeId<'db>,
 }
 
@@ -741,50 +764,20 @@ impl Diagnostic {
         diag
     }
 
-    /// Reported when a generic function is called without its type
-    /// arguments. Type parameters cannot be inferred, so every call must
-    /// apply them: `f::[i64](...)`.
-    pub fn unapplied_fn(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        arity: usize,
-        source: Source,
-    ) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!(
-                "generic function `{}` requires {} type argument{}: write `{}::[{}]`(...)",
-                name.text(db),
-                arity,
-                if arity == 1 { "" } else { "s" },
-                name.text(db),
-                "_".repeat(arity),
-            ),
-        )
-    }
-
     /// Reported when a call passes the wrong number of type arguments to a
     /// function, or passes type arguments to a function that is not generic.
     pub fn fn_type_args(
         db: &dyn Database,
         span: Span,
-        name: Ident,
         expected: usize,
         got: usize,
         source: Source,
     ) -> Self {
         let message = if expected == 0 {
-            format!(
-                "function `{}` is not generic; it takes no type arguments",
-                name.text(db)
-            )
+            "this function is not generic; it takes no type arguments".to_string()
         } else {
             format!(
-                "generic function `{}` expects {} type argument{}, got {}",
-                name.text(db),
+                "generic function expects {} type argument{}, got {}",
                 expected,
                 if expected == 1 { "" } else { "s" },
                 got
@@ -1297,23 +1290,33 @@ impl<'a> Env<'a> {
             }
             (
                 TypeData::Fn(FnSig {
+                    params: params1,
                     args: args1,
                     ret: ret1,
                 }),
                 TypeData::Fn(FnSig {
+                    params: params2,
                     args: args2,
                     ret: ret2,
                 }),
             ) => {
+                if params1.len() != params2.len() {
+                    return false;
+                }
+                let subst = Subst::new(
+                    params1,
+                    params2
+                        .iter()
+                        .map(|p| TypeId::new(db, TypeData::Var(*p)))
+                        .collect::<Vec<_>>(),
+                );
                 args1.len() == args2.len()
                     && args1
                         .into_iter()
                         .zip(args2)
-                        .all(|(arg1, arg2)| self.coerce_into(arg2, arg1))
-                    && self.coerce_into(ret1, ret2)
+                        .all(|(arg1, arg2)| self.coerce_into(arg2, subst.mk(db, arg1)))
+                    && self.coerce_into(subst.mk(db, ret1), ret2)
             }
-            // No rule for this combination (e.g. a primitive used as a
-            // slice).
             _ => false,
         }
     }
@@ -1349,7 +1352,7 @@ impl<'a> Env<'a> {
     /// returned unchanged.
     pub fn resolve(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let mut seen: Vec<Ident<'a>> = vec![];
-        let mut tp = tp;
+        let mut tp: TypeId<'a> = tp;
         loop {
             let resolved = self.resolve_infer(tp);
             match resolved.data(self.db) {
@@ -1371,7 +1374,8 @@ impl<'a> Env<'a> {
                     match named_type_def(self.db, self.source, id) {
                         Some(def) if def.params(self.db).len() == args.len() => {
                             let def_params = def.params(self.db);
-                            tp = subst_params(self.db, def.tp(self.db), &def_params, &args);
+                            let subst = Subst::new(def_params, args);
+                            tp = subst.mk(self.db, def.tp(self.db));
                         }
                         // Unknown, cyclic, or wrong arity; `check_type`
                         // already reported it.
@@ -1468,37 +1472,75 @@ impl<'a> Env<'a> {
                 }
             },
             ExprData::FnCall(fn_expr, type_args, exprs) => {
-                if !type_args.is_empty() {
-                    // `f::[i64](y)`: a call passing type arguments to a generic
-                    // function.
-                    (self.infer_type_call(fn_expr, type_args, exprs), false)
-                } else {
-                    // Calling a generic function without type arguments: the
-                    // parameters cannot be inferred, and the function is
-                    // compiled once regardless, so every call must apply them.
-                    if let ExprData::Var(x) = fn_expr.data(db)
-                        && let Some(Item::Function { def, .. }) =
-                            resolve::get_item(db, self.source, x)
-                    {
-                        let arity = def.params(db).len();
-                        if arity > 0 {
-                            Diagnostic::unapplied_fn(db, e.span(db), x, arity, self.source)
-                                .accumulate(db);
-                            return (TypeData::Error.wrap(db), true);
-                        }
+                let (fn_tp, _) = self.infer_expr(fn_expr);
+                let sig = match self.resolve(fn_tp).data(db) {
+                    TypeData::Fn(sig) => sig,
+                    TypeData::Error => return (TypeData::Error.wrap(db), true),
+                    _ => {
+                        Diagnostic::not_a_function(db, fn_expr.span(db), self.source)
+                            .accumulate(db);
+                        return (TypeData::Error.wrap(db), true);
                     }
-                    let (tp, _) = self.infer_expr(fn_expr);
-                    let sig = match self.resolve(tp).data(db) {
-                        TypeData::Fn(sig) => sig,
-                        TypeData::Error => return (TypeData::Error.wrap(db), true),
-                        _ => {
-                            Diagnostic::not_a_function(db, fn_expr.span(db), self.source)
+                };
+                // Instantiate the signature: an unapplied call gets one
+                // fresh inference variable per parameter — the arguments
+                // below determine them, and the ones they leave are erased
+                // to `Irrelevant` when their types are zonked — while an
+                // applied call substitutes its type arguments as they are.
+                let subst = if type_args.is_empty() {
+                    Subst::with_fresh(self, sig.params)
+                } else {
+                    // Arity first: validating a wrong-arity call's type
+                    // arguments would only compound the diagnostics.
+                    if sig.params.len() != type_args.len() {
+                        Diagnostic::fn_type_args(
+                            db,
+                            fn_expr.span(db),
+                            sig.params.len(),
+                            type_args.len(),
+                            self.source,
+                        )
+                        .accumulate(db);
+                        return (TypeData::Error.wrap(db), false);
+                    }
+                    // The type arguments are types: validate their names,
+                    // arity, and acyclicity. They may name the caller's own
+                    // type parameters — a generic function may forward its
+                    // parameters to another.
+                    for tp in &type_args {
+                        check_type(
+                            db,
+                            self.source,
+                            fn_expr.span(db),
+                            *tp,
+                            &mut vec![],
+                            &self.type_params,
+                        );
+                    }
+                    Subst::new(sig.params, type_args)
+                };
+                let ret_tp = subst.mk(db, sig.ret);
+                let mut args_tp = sig.args.into_iter().map(|tp| subst.mk(db, tp));
+                let mut id = 0;
+                for arg in exprs {
+                    id += 1;
+                    let exp_tp = match args_tp.next() {
+                        Some(tp) => tp,
+                        None => {
+                            Diagnostic::unexpected_argument(db, id, arg.span(db), self.source)
                                 .accumulate(db);
-                            return (TypeData::Error.wrap(db), true);
+                            continue;
                         }
                     };
-                    (self.check_call_args(sig, exprs, e.span(db)), false)
+                    self.check_expr(arg, exp_tp, false);
                 }
+                if let Some(tp) = args_tp.next() {
+                    // `id` counts the arguments provided, so the first
+                    // missing one sits at position `id + 1`.
+                    Diagnostic::missing_argument(db, id + 1, e.span(db), tp, self.source)
+                        .accumulate(db);
+                }
+                (ret_tp, false)
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
@@ -1798,124 +1840,6 @@ impl<'a> Env<'a> {
         (tp, is_mut)
     }
 
-    /// Checks a call that passes type arguments — `f::[i64, u8](y)` — against
-    /// the generic function `f` it names.
-    ///
-    /// The type arguments must match the function's parameters in number
-    /// and be valid types; they are substituted into the function's
-    /// signature, which the call's value arguments are then checked
-    /// against. The function itself is compiled once (type-erased), so this
-    /// only affects the checking of this call — the result is the
-    /// instantiated return type.
-    fn infer_type_call(
-        &mut self,
-        fn_expr: ExprId<'a>,
-        type_args: Vec<TypeId<'a>>,
-        exprs: Vec<ExprId<'a>>,
-    ) -> TypeId<'a> {
-        let db = self.db;
-        // The parser only produces type arguments for calls whose callee is
-        // a name, so anything else is a defensive backstop.
-        let name = match fn_expr.data(db) {
-            ExprData::Var(x) => x,
-            _ => {
-                Diagnostic::not_a_function(db, fn_expr.span(db), self.source).accumulate(db);
-                return TypeData::Error.wrap(db);
-            }
-        };
-        let def = match resolve::get_item(db, self.source, name) {
-            Some(Item::Function { def, .. }) => *def,
-            // Not a top-level function: report what the callee is —
-            // unbound, a local binding, a static, ... — and that type
-            // arguments need a generic function.
-            _ => {
-                let (tp, _) = self.infer_expr(fn_expr);
-                if !matches!(self.resolve(tp).data(db), TypeData::Error) {
-                    Diagnostic::fn_type_args(
-                        db,
-                        fn_expr.span(db),
-                        name,
-                        0,
-                        type_args.len(),
-                        self.source,
-                    )
-                    .accumulate(db);
-                }
-                return TypeData::Error.wrap(db);
-            }
-        };
-        let params = def.params(db);
-        if params.len() != type_args.len() {
-            Diagnostic::fn_type_args(
-                db,
-                fn_expr.span(db),
-                name,
-                params.len(),
-                type_args.len(),
-                self.source,
-            )
-            .accumulate(db);
-            return TypeData::Error.wrap(db);
-        }
-        // The type arguments are types: validate their names, arity, and
-        // acyclicity. They may name the caller's own type parameters — a
-        // generic function may forward its parameters to another.
-        for tp in &type_args {
-            check_type(
-                db,
-                self.source,
-                fn_expr.span(db),
-                *tp,
-                &mut vec![],
-                &self.type_params,
-            );
-        }
-        // Instantiate the signature and check the call against it.
-        let sig = parse_fn_signature(db, def);
-        let sig = FnSig {
-            args: sig
-                .args
-                .clone()
-                .into_iter()
-                .map(|tp| subst_params(db, tp, &params, &type_args))
-                .collect(),
-            ret: subst_params(db, sig.ret, &params, &type_args),
-        };
-        self.check_call_args(sig, exprs, fn_expr.span(db))
-    }
-
-    /// Checks a call's arguments against `sig` (consuming it) and returns
-    /// the return type, reporting missing and unexpected arguments. The
-    /// diagnostics for a missing argument point at `call_span`, the whole
-    /// call expression.
-    fn check_call_args(
-        &mut self,
-        sig: FnSig<'a>,
-        exprs: Vec<ExprId<'a>>,
-        call_span: Span<'a>,
-    ) -> TypeId<'a> {
-        let db = self.db;
-        let mut tp_args = sig.args.into_iter();
-        let mut id = 0;
-        for e in exprs {
-            id += 1;
-            let exp_tp = match tp_args.next() {
-                Some(tp) => tp,
-                None => {
-                    Diagnostic::unexpected_argument(db, id, e.span(db), self.source).accumulate(db);
-                    continue;
-                }
-            };
-            self.check_expr(e, exp_tp, false);
-        }
-        if let Some(tp) = tp_args.next() {
-            // `id` counts the arguments provided, so the first missing one
-            // sits at position `id + 1`.
-            Diagnostic::missing_argument(db, id + 1, call_span, tp, self.source).accumulate(db);
-        }
-        sig.ret
-    }
-
     /// Binds a set of pattern variables into the current scope.
     pub fn extend(&mut self, bindings: Vec<(Ident<'a>, VarBinding<'a>)>) {
         for (name, binding) in bindings {
@@ -1927,12 +1851,20 @@ impl<'a> Env<'a> {
     /// reporting a [`Diagnostic::type_mismatch`] if they are incompatible.
     ///
     /// When `exp_mut` is set, `e` must additionally be a mutable place.
-    pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) {
+    ///
+    /// Returns whether the check succeeded: `false` when the inferred type
+    /// could not be coerced into `tp` (the mismatch is reported) or when
+    /// `e` is not the mutable place `exp_mut` requires. Callers that infer
+    /// can use the flag to avoid compounding an already-reported failure
+    /// with follow-up diagnostics.
+    pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
         let (tp_inferred, mut_inferred) = self.infer_expr(e);
-        if !(self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred)) {
+        let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
+        if !ok {
             Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
                 .accumulate(self.db);
         }
+        ok
     }
 
     /// Adds a single variable binding to the innermost scope.
@@ -2012,8 +1944,11 @@ impl<'a> Env<'a> {
 
     /// Recursively replaces inference variables inside `tp` with concrete
     /// types: constrained variables become their default (`Int64`/`Float32`),
-    /// unbound ones become [`TypeData::Error`]. Named types are expanded to
-    /// their definitions, so final inferred types never mention [`TypeData::Var`].
+    /// unconstrained ones become [`bytecode::Type::Irrelevant`] — type
+    /// arguments no call site determined, whose layout never matters (the
+    /// erasure gate keeps them out of sized positions). Named types are
+    /// expanded to their definitions, so final inferred types never mention
+    /// [`TypeData::Var`].
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let db = self.db;
         let tp = self.resolve(tp);
@@ -2022,7 +1957,7 @@ impl<'a> Env<'a> {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
                 InferValue::Float => TypeData::Primitive(bytecode::Type::Float32).wrap(db),
                 InferValue::Bound(tp) => self.zonk(tp),
-                InferValue::Unbound => TypeData::Error.wrap(db),
+                InferValue::Unbound => TypeData::Primitive(bytecode::Type::Irrelevant).wrap(db),
             },
             // `resolve` has already expanded every resolvable alias and
             // instantiation; the remaining `Var`s and `App`s are unresolvable
@@ -2033,7 +1968,11 @@ impl<'a> Env<'a> {
             TypeData::Fn(fn_sig) => {
                 let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
                 let ret = self.zonk(fn_sig.ret);
-                let sig = FnSig { args, ret };
+                let sig = FnSig {
+                    args,
+                    params: fn_sig.params,
+                    ret,
+                };
                 TypeData::Fn(sig).wrap(db)
             }
             TypeData::Struct(fields) => TypeData::Struct(
