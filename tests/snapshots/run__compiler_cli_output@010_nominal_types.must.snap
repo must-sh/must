@@ -29,11 +29,11 @@ Error: type mismatch: expected .{ x: i64, y: i64 }, found Point
     │                ───────────┬───────────  
     │                           ╰───────────── type mismatch: expected .{ x: i64, y: i64 }, found Point
 ────╯
-Error: type mismatch: expected Flag, found ?7
+Error: type mismatch: expected Flag, found ?3
     ╭─[ [PROJECT_ROOT]/tests/err/010_nominal_types.must:33:16 ]
     │
  33 │     takes_flag(42);
     │                ─┬  
-    │                 ╰── type mismatch: expected Flag, found ?7
+    │                 ╰── type mismatch: expected Flag, found ?3
 ────╯
 error: aborting due to 4 error(s)

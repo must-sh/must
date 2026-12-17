@@ -66,6 +66,9 @@ fn main() -> i64 {
     # forwarding one function's parameters to another's, explicitly
     let mut b = [1, 2] in
     printf(fmt, outer::[i64, u8](&arr, &b) as i64);
+    # ...or by inference, with each parameter inferred independently:
+    # T from the i64 elements, U from the u8 ones
+    printf(fmt, outer(&arr, &b) as i64);
     # ...or by inference, even from inside a generic function
     printf(fmt, inner(&arr) as i64);
     # a phantom parameter: nothing to infer it from, nothing to infer it for
