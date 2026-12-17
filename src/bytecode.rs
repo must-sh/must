@@ -291,6 +291,26 @@ impl Layout {
         }
     }
 
+    /// Layout of a union — the payload region of a tagged union (variant
+    /// type, issue #36). A union is a single opaque region sized and aligned
+    /// to hold any of its members; the surrounding tag records which member
+    /// is active, and that member's own layout interprets the region. The
+    /// `fields` are deliberately opaque (an empty struct): nothing inspects
+    /// the region's internal structure, only its total size and alignment.
+    pub fn union(members: &[Layout]) -> Self {
+        let mut size = 0;
+        let mut align = 1;
+        for m in members {
+            size = size.max(m.size);
+            align = align.max(m.align);
+        }
+        Self {
+            size,
+            align,
+            fields: Fields::Struct { fields: vec![] },
+        }
+    }
+
     /// Decides how values of this layout cross a call boundary, following the
     /// SysV rule that aggregates of at most 16 bytes are passed in registers
     /// (as an integer of matching width) and larger ones in memory.

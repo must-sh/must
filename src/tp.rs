@@ -149,6 +149,15 @@ pub enum TypeData<'db> {
     /// types are nominal ([`TypeData::Var`]): an anonymous struct coerces
     /// into one, but a named struct never coerces back out.
     Struct(Vec<(Ident<'db>, TypeId<'db>)>),
+    /// A variant (sum) type `.{ alt: type | alt: type | ... }` — a tagged
+    /// union in which exactly one alternative is active at a time. Each
+    /// alternative is a (tag name, payload type) pair; a payload type of
+    /// `()` marks a data-free alternative (`.{ none }` ≡ `.{ none: () }`).
+    /// Introduced by issue #36. Like anonymous structs, anonymous variants
+    /// are structural; a named variant (`type Name = .{ ... }`) is nominal
+    /// ([`TypeData::Var`]) and an anonymous variant coerces into it, but a
+    /// named variant never coerces back out.
+    Variant(Vec<(Ident<'db>, TypeId<'db>)>),
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
@@ -210,6 +219,13 @@ impl<'db> TypeData<'db> {
                     .collect::<Vec<String>>()
                     .join(", ")
             ),
+            TypeData::Variant(alts) => format!(
+                ".{{ {} }}",
+                alts.iter()
+                    .map(|(n, t)| format!("{}: {}", n.text(db), t.to_string(db)))
+                    .collect::<Vec<String>>()
+                    .join(" | ")
+            ),
             TypeData::Slice(tp, true) => format!("[]mut {}", tp.to_string(db)),
             TypeData::Slice(tp, false) => format!("[]{}", tp.to_string(db)),
             TypeData::Tuple(tps) => format!(
@@ -260,6 +276,22 @@ impl<'db> TypeId<'db> {
                     .map(|(_, tp)| tp.layout(db, sf))
                     .collect::<Vec<_>>()[..],
             ),
+            TypeData::Variant(alts) => {
+                // A variant is a tagged union: a `u64` tag naming the active
+                // alternative, followed by a payload region sized to hold the
+                // largest alternative. The tag comes first so the discriminant
+                // is at a fixed offset; the payload is an opaque union.
+                let payload = bytecode::Layout::union(
+                    &alts
+                        .iter()
+                        .map(|(_, tp)| tp.layout(db, sf))
+                        .collect::<Vec<_>>()[..],
+                );
+                bytecode::Layout::strct(&[
+                    bytecode::Layout::primitive(bytecode::Type::UInt64),
+                    payload,
+                ])
+            }
             TypeData::Var(tv) => {
                 // Named types expand to their definition; the panic is a
                 // backstop — `check_type` rejects undefined and cyclic type
@@ -349,6 +381,12 @@ impl<'a> Subst<'a> {
                     .collect(),
             )
             .wrap(db),
+            TypeData::Variant(alts) => TypeData::Variant(
+                alts.into_iter()
+                    .map(|(n, tp)| (n, self.mk(db, tp)))
+                    .collect(),
+            )
+            .wrap(db),
             TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
@@ -418,7 +456,10 @@ pub fn layout_param<'a>(
         // A slice is `{ptr, len}` and an `fn` type is a code pointer, whatever
         // their contents are: parameters behind either are erased harmlessly.
         TypeData::Slice(..) | TypeData::Fn(..) => None,
-        TypeData::Struct(fields) => fields
+        // A struct's size is the sum of its fields'; a variant's payload is a
+        // union sized to its largest alternative. Either way, a parameter in
+        // any member position can drive the size, so check every member.
+        TypeData::Struct(fields) | TypeData::Variant(fields) => fields
             .iter()
             .find_map(|(_, tp)| layout_param(db, sf, *tp, params, seen_names)),
         TypeData::Tuple(tps) => tps
@@ -559,7 +600,7 @@ pub fn check_type<'a>(
                 }
             }
         }
-        TypeData::Struct(fields) => {
+        TypeData::Struct(fields) | TypeData::Variant(fields) => {
             for (_, tp) in &fields {
                 check_type(db, sf, span, *tp, seen, params);
             }
@@ -1153,7 +1194,9 @@ impl<'a> Env<'a> {
                         None => false,
                     }
             }
-            TypeData::Struct(fields) => fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path)),
+            TypeData::Struct(fields) | TypeData::Variant(fields) => {
+                fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path))
+            }
             TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.occurs_in(var, tp, path),
             TypeData::Tuple(tps) => tps.iter().any(|tp| self.occurs_in(var, *tp, path)),
             TypeData::Fn(sig) => sig
@@ -1272,6 +1315,16 @@ impl<'a> Env<'a> {
                         .all(|((_, tp1), (_, tp2))| {
                             self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
                         })
+            }
+            // Two anonymous variants match when they have the same alternatives
+            // in the same order: the tag names are part of a variant's identity
+            // (they are what `match` dispatches on), so unlike struct fields
+            // they are compared, not ignored.
+            (TypeData::Variant(alts1), TypeData::Variant(alts2)) => {
+                alts1.len() == alts2.len()
+                    && alts1.into_iter().zip(alts2).all(|((n1, tp1), (n2, tp2))| {
+                        n1 == n2 && self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
+                    })
             }
             (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
                 tps1.len() == tps2.len()
@@ -1982,6 +2035,10 @@ impl<'a> Env<'a> {
                     .collect(),
             )
             .wrap(db),
+            TypeData::Variant(alts) => {
+                TypeData::Variant(alts.into_iter().map(|(n, tp)| (n, self.zonk(tp))).collect())
+                    .wrap(db)
+            }
             TypeData::Slice(elem_tp, is_mut) => {
                 TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
             }

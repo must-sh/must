@@ -82,9 +82,6 @@ Def: Def<'db> = {
     },
 }
 
-StructField: (Ident<'db>, TypeId<'db>) = {
-    <id: Ident> ":" <tp: Type> => (id, tp),
-}
 
 // The type parameters of a generic type definition: `type Name[T, U] = ...`.
 TypeParams: Vec<Ident<'db>> = "[" <params: CommaSep<Ident>> "]" => params;
@@ -327,6 +324,41 @@ SpannedType<Data>: TypeId<'db> = {
 
 Type = SpannedType<TypeData>;
 
+// The inside of `.{ ... }`: a (possibly empty) list of `Ident (: Type)?`
+// items separated by `,` (struct fields) or `|` (variant alternatives).
+// Returns the items and whether any `|` separator was used — a `|` makes
+// the type a variant, while commas (or a lone item) keep it a struct.
+// This mirrors `CommaSep`, but tracks the separator so one production can
+// serve both struct and variant types without an LALR(1) conflict.
+AnonTypeBody: (Vec<(Ident<'db>, TypeId<'db>)>, bool) = {
+    <pairs:(<AnonItem> <AnonSep>)*> <e:AnonItem?> => {
+        let mut items = vec![];
+        let mut has_pipe = false;
+        for ((item, tp), sep) in pairs {
+            items.push((item, tp));
+            has_pipe = has_pipe || sep;
+        }
+        if let Some(item) = e {
+            items.push(item);
+        }
+        (items, has_pipe)
+    },
+};
+
+// The separator between two items: `,` for struct fields, `|` for variant
+// alternatives. The bool records whether it was a `|`.
+AnonSep: bool = {
+    "," => false,
+    "|" => true,
+};
+
+// One struct field or variant alternative: `name: type`, or a bare `name`
+// meaning `name: ()` (a data-free field/alternative).
+AnonItem: (Ident<'db>, TypeId<'db>) = {
+    <id: Ident> ":" <tp: Type> => (id, tp),
+    <id: Ident> => (id, TypeData::Tuple(vec![]).wrap(db)),
+};
+
 TypeData: TypeData<'db> = {
     "i8" => TypeData::Primitive(bytecode::Type::Int8),
     "i16" => TypeData::Primitive(bytecode::Type::Int16),
@@ -348,7 +380,14 @@ TypeData: TypeData<'db> = {
     "bool" => TypeData::Primitive(bytecode::Type::Bool),
     "(" ")" => TypeData::Tuple(vec![]),
     "(" <tps: TwoOrMore<Type>> ")" => TypeData::Tuple(tps),
-    ".{" <fields: CommaSep<StructField>> "}" => TypeData::Struct(fields),
+    ".{" <body: AnonTypeBody> "}" => {
+        let (items, is_variant) = body;
+        if is_variant {
+            TypeData::Variant(items)
+        } else {
+            TypeData::Struct(items)
+        }
+    },
     <id: Ident> => TypeData::Var(id),
     // A generic type instantiation: `Name[i64, u8]` applies the type
     // arguments to the parameters of the generic definition `Name`.
