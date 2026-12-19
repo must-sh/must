@@ -17,7 +17,7 @@
 //   Expr20  + -
 //   Expr30  * / %
 //   Expr32  as <type>           (cast)
-//   Expr35  & ! - (unary), <start>..<end> (range)
+//   Expr35  * & ! - (unary), <start>..<end> (range)
 //   Expr40  primaries: literals, identifiers, grouping, calls, field/index
 
 use crate::ast::*;
@@ -265,6 +265,7 @@ Expr32Data: ExprData<'db> = {
 }
 
 Expr35Data: ExprData<'db> = {
+    "*" <e: Expr35> => ExprData::Deref(e),
     "&" <e: Expr35> => ExprData::AddressOf(e),
     "!" <e: Expr35> => ExprData::Unop(Unop::Not, e),
     "-" <e: Expr35> => ExprData::Unop(Unop::Neg, e),
@@ -411,6 +412,8 @@ TypeData: TypeData<'db> = {
     "f128" => TypeData::Primitive(bytecode::Type::Float128),
 
     "bool" => TypeData::Primitive(bytecode::Type::Bool),
+    "&" <tp: Type> => TypeData::Ref(tp, false),
+    "&" "mut" <tp: Type> => TypeData::Ref(tp, true),
     "(" ")" => TypeData::Tuple(vec![]),
     "(" <tps: TwoOrMore<Type>> ")" => TypeData::Tuple(tps),
     <l: @L> ".{" <body: AnonTypeBody> "}" <r: @R> => {

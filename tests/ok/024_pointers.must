@@ -1,0 +1,122 @@
+# One-element pointers (issue #40): `&T` / `&mut T` point to a single
+# object, `*expr` dereferences, and `&slice` is a no-op. Taking the
+# address of a whole array yields `&[N]T`, which implicitly casts to
+# `[]T` when a slice is expected.
+type ptr[T] = u64
+type Point = .{ x: i64, y: i64 }
+type SlicePair = .{ a: []i64, b: i64 }
+
+extern fn printf(s: ptr[u8], n: i64)
+
+fn read(p: &i64) -> i64 {
+    *p
+}
+
+fn bump(p: &mut i64) {
+    *p = *p + 1
+}
+
+fn sum(s: []i64) -> i64 {
+    let mut total = 0 in
+    let mut i = 0 in
+    while i < s.len {
+        total = total + s[i];
+        i = i + 1
+    };
+    total
+}
+
+fn fill(s: []mut i64) {
+    let mut i = 0 in
+    while i < s.len {
+        s[i] = s[i] * 2;
+        i = i + 1
+    }
+}
+
+fn first_of(p: SlicePair) -> i64 {
+    p.a[0] + p.b
+}
+
+fn first_tuple(p: ([]i64, i64)) -> i64 {
+    let (s, n) = p in
+    s[1] + n
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+
+    # `&x` has type `&mut i64` (x is mutable); `*p` reads it and `&mut`
+    # coerces to `&` when passed to `read`
+    let mut x = 42 in
+    let p = &x in
+    printf(fmt, *p);
+    printf(fmt, read(&x));
+
+    # mutating through a one-element pointer
+    bump(&x);
+    printf(fmt, x);
+
+    # taking the address of a slice is a no-op
+    let mut arr = [1, 2, 3, 4] in
+    let s = arr[0..4] in
+    printf(fmt, sum(&s));
+    let se = &s[1] in
+    printf(fmt, *se);
+    fill(&s);
+    printf(fmt, arr[0]);
+    printf(fmt, arr[3]);
+
+    # taking the address of a slice element yields `&T` / `&mut T`
+    let mut arr5 = [1, 2] in
+    let s5 = arr5[0..2] in
+    let p5 = &s5[1] in
+    *p5 = 8;
+    printf(fmt, arr5[1]);
+
+    # taking the address of an array element yields `&T` / `&mut T`
+    let e = &arr[1] in
+    printf(fmt, *e);
+    let mut arr2 = [10, 20, 30] in
+    let m = &arr2[1] in
+    *m = 99;
+    printf(fmt, arr2[1]);
+
+    # taking the address of a struct field yields `&T` / `&mut T`
+    let mut pt = Point .{ x = 3, y = 4 } in
+    let px = &pt.x in
+    printf(fmt, *px);
+    let py = &pt.y in
+    *py = 13;
+    printf(fmt, pt.y);
+    let pst = &pt in
+    printf(fmt, (*pst).x);
+
+    # taking the address of a whole array yields `&[N]T`, which
+    # implicitly casts to `[]T` when a slice is expected
+    let arr3 = [5, 6, 7] in
+    printf(fmt, sum(&arr3));
+    let r = &arr3 in
+    printf(fmt, sum(r));
+    printf(fmt, (*r)[2]);
+
+    # explicit cast from `&[N]T` to `[]T`
+    let sl = &arr3 as []i64 in
+    printf(fmt, sl.len as i64);
+
+    # nested coercions: `&[N]T` -> `[]T` inside structs and tuples
+    printf(fmt, first_of(.{ a = &arr3, b = 1 }));
+    printf(fmt, first_tuple((&arr3, 2)));
+
+    # `&mut [N]T` implicitly casts to `[]mut T`
+    let mut arr4 = [1, 2] in
+    fill(&arr4);
+    printf(fmt, arr4[0]);
+    printf(fmt, arr4[1]);
+
+    # pointer to pointer
+    let pp = &p in
+    printf(fmt, **pp);
+
+    0
+}
