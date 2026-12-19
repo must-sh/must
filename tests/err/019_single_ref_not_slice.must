@@ -1,0 +1,10 @@
+# A one-element pointer `&T` is distinct from a slice `[]T`: only a
+# reference to a whole array (`&[N]T`) implicitly casts to a slice.
+fn take(s: []i64) -> i64 {
+    s[0]
+}
+
+fn main() -> i64 {
+    let x = 42 in
+    take(&x)
+}

@@ -161,6 +161,10 @@ pub enum TypeData<'db> {
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
+    /// `&T` or `&mut T` — a one-element pointer (a capability to a single
+    /// object), represented for now as a plain pointer. The `bool` records
+    /// mutability (write permission).
+    Ref(TypeId<'db>, bool),
     /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
     /// A named type (`type Name = ...`) referenced by name. Named types are
@@ -228,6 +232,8 @@ impl<'db> TypeData<'db> {
             ),
             TypeData::Slice(tp, true) => format!("[]mut {}", tp.to_string(db)),
             TypeData::Slice(tp, false) => format!("[]{}", tp.to_string(db)),
+            TypeData::Ref(tp, true) => format!("&mut {}", tp.to_string(db)),
+            TypeData::Ref(tp, false) => format!("&{}", tp.to_string(db)),
             TypeData::Tuple(tps) => format!(
                 "({})",
                 tps.iter()
@@ -267,6 +273,7 @@ impl<'db> TypeId<'db> {
                 bytecode::Layout::ptr(),
                 bytecode::Layout::primitive(bytecode::Type::UInt64),
             ]),
+            TypeData::Ref(_, _) => bytecode::Layout::ptr(),
             TypeData::Tuple(items) => bytecode::Layout::strct(
                 &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
             ),
@@ -388,6 +395,7 @@ impl<'a> Subst<'a> {
             )
             .wrap(db),
             TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
+            TypeData::Ref(tp, is_mut) => TypeData::Ref(self.mk(db, tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
             }
@@ -453,9 +461,10 @@ pub fn layout_param<'a>(
 ) -> Option<Ident<'a>> {
     match tp.data(db) {
         TypeData::Var(id) => params.contains(&id).then_some(id),
-        // A slice is `{ptr, len}` and an `fn` type is a code pointer, whatever
-        // their contents are: parameters behind either are erased harmlessly.
-        TypeData::Slice(..) | TypeData::Fn(..) => None,
+        // A slice is `{ptr, len}`, a reference is a plain pointer, and an
+        // `fn` type is a code pointer, whatever their contents are:
+        // parameters behind any of them are erased harmlessly.
+        TypeData::Slice(..) | TypeData::Ref(..) | TypeData::Fn(..) => None,
         // A struct's size is the sum of its fields'; a variant's payload is a
         // union sized to its largest alternative. Either way, a parameter in
         // any member position can drive the size, so check every member.
@@ -605,7 +614,7 @@ pub fn check_type<'a>(
                 check_type(db, sf, span, *tp, seen, params);
             }
         }
-        TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
+        TypeData::Slice(tp, _) | TypeData::Array(_, tp) | TypeData::Ref(tp, _) => {
             check_type(db, sf, span, tp, seen, params);
         }
         TypeData::Tuple(tps) => {
@@ -657,6 +666,10 @@ pub struct FnSig<'db> {
 #[derive(Debug, PartialEq, Clone, salsa::SalsaValue)]
 pub struct InferenceResult<'db> {
     pub type_map: HashMap<ExprId<'db>, TypeId<'db>>,
+    /// Expressions whose inferred type was coerced to a different type at a
+    /// use site (e.g. `&[N]T` implicitly cast to `[]T`). The lowerer consults
+    /// this to emit any representation-changing conversion.
+    pub coercions: HashMap<ExprId<'db>, TypeId<'db>>,
 }
 
 /// The mutable state of a single type-checking pass over one scope tree.
@@ -669,6 +682,9 @@ pub struct Env<'a> {
     unif_table: InPlaceUnificationTable<InferVar<'a>>,
     source: Source,
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
+    /// The target type of each expression that was coerced to a different
+    /// type at a use site (see [`InferenceResult::coercions`]).
+    coercions: HashMap<ExprId<'a>, TypeId<'a>>,
     db: &'a dyn Database,
     /// The type parameters of the generic function being checked, if any.
     /// Empty for ordinary functions: the erasure gate in [`Env::infer_expr`]
@@ -1029,6 +1045,17 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when dereferencing an expression that is not a one-element
+    /// pointer (`&T` / `&mut T`).
+    pub fn cannot_dereference(db: &dyn Database, span: Span, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "this expression cannot be dereferenced".to_string(),
+        )
+    }
+
     /// Reported when an index expression's index is neither an integer nor a
     /// range.
     pub fn cannot_index_with(db: &dyn Database, span: Span, source: Source) -> Self {
@@ -1141,6 +1168,7 @@ impl<'a> Env<'a> {
             source,
             unif_table: InPlaceUnificationTable::new(),
             type_map: HashMap::new(),
+            coercions: HashMap::new(),
             db,
             type_params: vec![],
         }
@@ -1278,7 +1306,9 @@ impl<'a> Env<'a> {
             TypeData::Struct(fields) | TypeData::Variant(fields) => {
                 fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path))
             }
-            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.occurs_in(var, tp, path),
+            TypeData::Slice(tp, _) | TypeData::Array(_, tp) | TypeData::Ref(tp, _) => {
+                self.occurs_in(var, tp, path)
+            }
             TypeData::Tuple(tps) => tps.iter().any(|tp| self.occurs_in(var, *tp, path)),
             TypeData::Fn(sig) => sig
                 .args
@@ -1427,6 +1457,31 @@ impl<'a> Env<'a> {
                 (!is_mut2 || is_mut1)
                     && self.coerce_into(tp1, tp2)
                     && (!is_mut2 || self.coerce_into(tp2, tp1))
+                    && self.same_layout(tp1, tp2)
+            }
+            // One-element pointers follow the same mutability rules as
+            // slices: `&mut T` coerces to `&T`, and the pointee must keep
+            // its layout (a coercion behind a pointer cannot be materialized
+            // by the lowerer).
+            (TypeData::Ref(tp1, is_mut1), TypeData::Ref(tp2, is_mut2)) => {
+                (!is_mut2 || is_mut1)
+                    && self.coerce_into(tp1, tp2)
+                    && (!is_mut2 || self.coerce_into(tp2, tp1))
+                    && self.same_layout(tp1, tp2)
+            }
+            // A reference to a whole array implicitly casts to a slice of
+            // its elements: the pointer is kept and the length is the array
+            // length. Mutability follows the same rules as slices.
+            (TypeData::Ref(inner, is_mut1), TypeData::Slice(elem2, is_mut2)) => {
+                match self.resolve(inner).data(db) {
+                    TypeData::Array(_, elem1) => {
+                        (!is_mut2 || is_mut1)
+                            && self.coerce_into(elem1, elem2)
+                            && (!is_mut2 || self.coerce_into(elem2, elem1))
+                            && self.same_layout(elem1, elem2)
+                    }
+                    _ => false,
+                }
             }
             (TypeData::Array(n1, tp1), TypeData::Array(n2, tp2)) => {
                 n1 == n2 && self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
@@ -1462,6 +1517,76 @@ impl<'a> Env<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether two types have the same memory layout, used to reject
+    /// coercions that would change representation behind a pointer or slice
+    /// (where the lowerer cannot rewrite the pointee/elements).
+    ///
+    /// Both types are resolved through inference variables and named type
+    /// definitions first; unbound inference variables are treated as
+    /// compatible (they will be bound consistently by [`Env::coerce_into`]).
+    fn same_layout(&mut self, a: TypeId<'a>, b: TypeId<'a>) -> bool {
+        self.same_layout_inner(a, b, &mut vec![])
+    }
+
+    fn same_layout_inner(
+        &mut self,
+        a: TypeId<'a>,
+        b: TypeId<'a>,
+        seen: &mut Vec<(TypeId<'a>, TypeId<'a>)>,
+    ) -> bool {
+        let a = self.resolve(a);
+        let b = self.resolve(b);
+        if a == b {
+            return true;
+        }
+        // Cyclic definitions were already reported by `check_type`; treat a
+        // repeated pair as compatible so the walk terminates.
+        if seen.contains(&(a, b)) {
+            return true;
+        }
+        seen.push((a, b));
+        let db = self.db;
+        let result = match (a.data(db), b.data(db)) {
+            (TypeData::Error, _) | (_, TypeData::Error) => true,
+            (TypeData::Infer(_), _) | (_, TypeData::Infer(_)) => true,
+            (TypeData::Primitive(p1), TypeData::Primitive(p2)) => p1 == p2,
+            (TypeData::Range, TypeData::Range) => true,
+            (TypeData::Fn(_), TypeData::Fn(_)) => true,
+            (TypeData::Ref(tp1, _), TypeData::Ref(tp2, _)) => {
+                self.same_layout_inner(tp1, tp2, seen)
+            }
+            (TypeData::Slice(tp1, _), TypeData::Slice(tp2, _)) => {
+                self.same_layout_inner(tp1, tp2, seen)
+            }
+            (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
+                fields1.len() == fields2.len()
+                    && fields1
+                        .into_iter()
+                        .zip(fields2)
+                        .all(|((_, tp1), (_, tp2))| self.same_layout_inner(tp1, tp2, seen))
+            }
+            (TypeData::Variant(alts1), TypeData::Variant(alts2)) => {
+                alts1.len() == alts2.len()
+                    && alts1.into_iter().zip(alts2).all(|((n1, tp1), (n2, tp2))| {
+                        n1 == n2 && self.same_layout_inner(tp1, tp2, seen)
+                    })
+            }
+            (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
+                tps1.len() == tps2.len()
+                    && tps1
+                        .into_iter()
+                        .zip(tps2)
+                        .all(|(tp1, tp2)| self.same_layout_inner(tp1, tp2, seen))
+            }
+            (TypeData::Array(n1, tp1), TypeData::Array(n2, tp2)) => {
+                n1 == n2 && self.same_layout_inner(tp1, tp2, seen)
+            }
+            _ => false,
+        };
+        seen.pop();
+        result
     }
 
     /// Follows chains of bound inference variables until an unbound variable
@@ -1722,17 +1847,30 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(e) => {
                 let (tp, is_mut) = self.infer_expr(e);
-                // `&e` creates a capability (a slice-like reference) to `e`:
-                // over the whole array for `[N; T]`, or over a single element
-                // otherwise. Mutability is inherited from the place. The
-                // capability's length is materialized by the lowerer, which
-                // sees the zonked (alias-expanded) type.
-                let cap = match self.resolve(tp).data(db) {
+                // `&e` takes the address of `e`:
+                // - taking the address of a slice is a no-op (a slice is
+                //   already a capability), so the slice type is kept;
+                // - anything else yields a one-element pointer `&T` /
+                //   `&mut T`, including a whole array (`&[N]T`, which can be
+                //   implicitly cast to `[]T`).
+                // Mutability is inherited from the place.
+                let result = match self.resolve(tp).data(db) {
                     TypeData::Error => TypeData::Error.wrap(db),
-                    TypeData::Array(_, elem) => TypeData::Slice(elem, is_mut).wrap(db),
-                    _ => TypeData::Slice(tp, is_mut).wrap(db),
+                    TypeData::Slice(..) => tp,
+                    _ => TypeData::Ref(tp, is_mut).wrap(db),
                 };
-                (cap, false)
+                (result, false)
+            }
+            ExprData::Deref(e) => {
+                let (tp, _) = self.infer_expr(e);
+                match self.resolve(tp).data(db) {
+                    TypeData::Ref(inner, is_mut) => (inner, is_mut),
+                    TypeData::Error => (TypeData::Error.wrap(db), true),
+                    _ => {
+                        Diagnostic::cannot_dereference(db, e.span(db), self.source).accumulate(db);
+                        (TypeData::Error.wrap(db), true)
+                    }
+                }
             }
             ExprData::Tuple(exprs) => {
                 let tps = exprs.into_iter().map(|e| self.infer_expr(e).0).collect();
@@ -1961,6 +2099,26 @@ impl<'a> Env<'a> {
                     {
                         tp
                     }
+                    // One-element pointers convert to any other pointer type.
+                    (TypeData::Ref(..), TypeData::Ref(..)) => tp,
+                    // A reference to a whole array casts to a slice of its
+                    // elements: keep the pointer and take the length from the
+                    // array type.
+                    (TypeData::Ref(inner, _), TypeData::Slice(elem_to, _)) => {
+                        match self.resolve(inner).data(db) {
+                            TypeData::Array(_, elem_from)
+                                if self.coerce_into(elem_from, elem_to)
+                                    && self.coerce_into(elem_to, elem_from) =>
+                            {
+                                tp
+                            }
+                            _ => {
+                                Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
+                                    .accumulate(db);
+                                TypeData::Error.wrap(db)
+                            }
+                        }
+                    }
                     // An unresolved literal (numeric or float inference
                     // variable) can be cast to any primitive; it picks its
                     // default type later.
@@ -2112,6 +2270,13 @@ impl<'a> Env<'a> {
             if !ok {
                 Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
                     .accumulate(self.db);
+            } else if tp_inferred != tp
+                && !matches!(tp_inferred.data(self.db), TypeData::Error)
+                && !matches!(tp.data(self.db), TypeData::Error)
+            {
+                // Remember the coercion target so the lowerer can emit any
+                // representation-changing conversion (e.g. `&[N]T` -> `[]T`).
+                self.coercions.insert(e, tp);
             }
             ok
         }
@@ -2235,7 +2400,19 @@ impl<'a> Env<'a> {
         for tp in type_map.values_mut() {
             *tp = self.zonk(*tp);
         }
-        InferenceResult { type_map }
+        let mut coercions = HashMap::new();
+        for (e, tp) in self.coercions.clone() {
+            let to = self.zonk(tp);
+            if let Some(from) = type_map.get(&e).copied()
+                && from != to
+            {
+                coercions.insert(e, to);
+            }
+        }
+        InferenceResult {
+            type_map,
+            coercions,
+        }
     }
 
     /// Recursively replaces inference variables inside `tp` with concrete
@@ -2285,6 +2462,7 @@ impl<'a> Env<'a> {
             TypeData::Slice(elem_tp, is_mut) => {
                 TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
             }
+            TypeData::Ref(elem_tp, is_mut) => TypeData::Ref(self.zonk(elem_tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.zonk(tp)).collect()).wrap(db)
             }

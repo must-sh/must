@@ -44,6 +44,7 @@ pub fn eval_expr(db: &dyn Database, e: ExprId) -> Value {
         ExprData::While(_expr_id, _expr_id1) => todo!(),
         ExprData::Assign(_expr_id, _expr_id1) => todo!(),
         ExprData::AddressOf(_expr_id) => todo!(),
+        ExprData::Deref(_expr_id) => todo!(),
         ExprData::Tuple(_expr_ids) => todo!(),
         ExprData::Seq(_expr_id, _expr_id1) => todo!(),
         ExprData::Struct(_name, _items) => todo!(),

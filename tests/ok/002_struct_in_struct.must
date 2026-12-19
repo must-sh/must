@@ -2,8 +2,8 @@ type S = .{ x: i64, y: i64 }
 
 type T = .{ s: S, b: bool, id: i64 }
 
-fn modify(t: []mut T) {
-    t[0].b = true
+fn modify(t: &mut T) {
+    (*t).b = true
 }
 
 fn main() -> bool {

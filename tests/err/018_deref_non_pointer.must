@@ -1,0 +1,5 @@
+# `*expr` only dereferences a one-element pointer (`&T` / `&mut T`).
+fn main() {
+    let x = 42 in
+    *x
+}
