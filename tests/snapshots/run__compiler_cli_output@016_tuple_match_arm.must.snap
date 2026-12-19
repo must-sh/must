@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/016_tuple_match_arm.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: expected color, but this matches a 2-element tuple
+   ╭─[ [PROJECT_ROOT]/tests/err/016_tuple_match_arm.must:8:9 ]
+   │
+ 8 │         (a, b) -> 1,
+   │         ───┬──  
+   │            ╰──── expected color, but this matches a 2-element tuple
+───╯
+error: aborting due to 1 error(s)

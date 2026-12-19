@@ -1,0 +1,11 @@
+# Invalid variant values (issue #36): `.{ purple }` names a tag that is not
+# an alternative of `color`, so it is rejected.
+type color = .{ red | green | blue }
+
+fn describe(c: color) -> i64 {
+    1
+}
+
+fn main() -> i64 {
+    describe(.{ purple })
+}

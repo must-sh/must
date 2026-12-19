@@ -1,0 +1,14 @@
+# `match` arms use the same pattern grammar as `let` (issue #36), so a tuple
+# pattern parses in an arm — but a `match` scrutinee must be a variant, and a
+# tuple pattern does not match a variant, so the arm is a type error.
+type color = .{ red | green | blue }
+
+fn describe(c: color) -> i64 {
+    match c {
+        (a, b) -> 1,
+    }
+}
+
+fn main() -> i64 {
+    describe(color .{ red })
+}

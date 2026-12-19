@@ -1,0 +1,20 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/022_variant_match.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 0
+
+--- BINARY STDOUT ---
+10
+7
+100
+7
+2

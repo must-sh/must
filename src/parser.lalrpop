@@ -82,9 +82,6 @@ Def: Def<'db> = {
     },
 }
 
-StructField: (Ident<'db>, TypeId<'db>) = {
-    <id: Ident> ":" <tp: Type> => (id, tp),
-}
 
 // The type parameters of a generic type definition: `type Name[T, U] = ...`.
 TypeParams: Vec<Ident<'db>> = "[" <params: CommaSep<Ident>> "]" => params;
@@ -212,7 +209,20 @@ Expr1Data: ExprData<'db> = {
 Expr3Data: ExprData<'db> = {
     "if" <cond: Expr0> "{" <th: Expr0> "}" <el: ("else" "{" <Expr0> "}")?> => ExprData::If(cond, th, el),
     "while" <cond: Expr5> "{" <body: Expr0> "}" => ExprData::While(cond, body),
+    // Exhaustive pattern match on a variant value (issue #36). Arms are
+    // separated by commas; the separator is what keeps a trailing arm body
+    // from being read as the head of a named struct literal `T .{ .. }`
+    // running into the next arm's `.{ .. }` pattern.
+    "match" <scrutinee: Expr0> "{" <arms: CommaSep<MatchArm>> "}" => ExprData::Match(scrutinee, arms),
     Expr5Data,
+}
+
+// One `match` arm: a pattern, `->`, and the body evaluated when that
+// alternative is active. Arms use the same `Pattern` grammar as `let`, so
+// every pattern form is available; a variant pattern dispatches on its tag,
+// while a wildcard or variable arm is a catch-all matching all alternatives.
+MatchArm: (PatternId<'db>, ExprId<'db>) = {
+    <pat: Pattern> "->" <body: Expr0> => (pat, body),
 }
 
 Expr5Data: ExprData<'db> = {
@@ -295,6 +305,13 @@ Expr40Data: ExprData<'db> = {
 
 StructInit: (Ident<'db>, ExprId<'db>) = {
     <id: Ident> "=" <e: Expr0> => (id, e),
+    // A bare name with no `= expr` stands for the unit value `()`: in a
+    // struct literal it is a data-free field, and (issue #36) in a variant
+    // context it selects a data-free alternative.
+    <l: @L> <id: Ident> <r: @R> => {
+        let span = Span::new(db, l, r);
+        (id, ExprId::new(db, ExprData::Tuple(vec![]), span))
+    },
 }
 
 // ==== Patterns ===============================================================
@@ -314,6 +331,13 @@ PatternData: PatternData<'db> = {
     <id: Ident> => PatternData::Var(id, false),
     "mut" <id: Ident> => PatternData::Var(id, true),
     "(" <pats: TwoOrMore<Pattern>> ")" => PatternData::Tuple(pats),
+    // A variant pattern: `.{ tag }` (payload ignored) or
+    // `.{ tag = subpattern }` (payload bound / destructured through
+    // `subpattern`). Only meaningful at the top level of a `match` arm
+    // (issue #36), where the scrutinee's tag is known; the type checker
+    // rejects it in any other position.
+    ".{" <tag: Ident> "}" => PatternData::Variant(tag, None),
+    ".{" <tag: Ident> "=" <pat: Pattern> "}" => PatternData::Variant(tag, Some(pat)),
 };
 
 // ==== Type expressions =======================================================
@@ -326,6 +350,47 @@ SpannedType<Data>: TypeId<'db> = {
 };
 
 Type = SpannedType<TypeData>;
+
+// The inside of `.{ ... }`: a (possibly empty) list of `Ident (: Type)?`
+// items separated by `,` (struct fields) or `|` (variant alternatives).
+// Returns the items plus whether any `,` and any `|` separator was used —
+// a `|` makes the type a variant, while commas (or a lone item) keep it a
+// struct. Mixing the two is rejected by the caller. This mirrors
+// `CommaSep`, but tracks the separator so one production can serve both
+// struct and variant types without an LALR(1) conflict.
+AnonTypeBody: (Vec<(Ident<'db>, TypeId<'db>)>, bool, bool) = {
+    <pairs:(<AnonItem> <AnonSep>)*> <e:AnonItem?> => {
+        let mut items = vec![];
+        let mut has_comma = false;
+        let mut has_pipe = false;
+        for ((item, tp), sep) in pairs {
+            items.push((item, tp));
+            if sep {
+                has_pipe = true;
+            } else {
+                has_comma = true;
+            }
+        }
+        if let Some(item) = e {
+            items.push(item);
+        }
+        (items, has_comma, has_pipe)
+    },
+};
+
+// The separator between two items: `,` for struct fields, `|` for variant
+// alternatives. The bool records whether it was a `|`.
+AnonSep: bool = {
+    "," => false,
+    "|" => true,
+};
+
+// One struct field or variant alternative: `name: type`, or a bare `name`
+// meaning `name: ()` (a data-free field/alternative).
+AnonItem: (Ident<'db>, TypeId<'db>) = {
+    <id: Ident> ":" <tp: Type> => (id, tp),
+    <id: Ident> => (id, TypeData::Tuple(vec![]).wrap(db)),
+};
 
 TypeData: TypeData<'db> = {
     "i8" => TypeData::Primitive(bytecode::Type::Int8),
@@ -348,7 +413,27 @@ TypeData: TypeData<'db> = {
     "bool" => TypeData::Primitive(bytecode::Type::Bool),
     "(" ")" => TypeData::Tuple(vec![]),
     "(" <tps: TwoOrMore<Type>> ")" => TypeData::Tuple(tps),
-    ".{" <fields: CommaSep<StructField>> "}" => TypeData::Struct(fields),
+    <l: @L> ".{" <body: AnonTypeBody> "}" <r: @R> => {
+        let (items, has_comma, has_pipe) = body;
+        if has_comma && has_pipe {
+            // A single `.{ ... }` is either a struct (`,`-separated fields)
+            // or a variant (`|`-separated alternatives); mixing the two has
+            // no meaning, so reject it instead of silently picking one.
+            Diagnostic::error(
+                db,
+                source,
+                Span::new(db, l, r),
+                "cannot mix `,` and `|` separators in an anonymous type: \
+                 `,` declares struct fields, `|` declares variant alternatives",
+            )
+            .accumulate(db);
+            TypeData::Error
+        } else if has_pipe {
+            TypeData::Variant(items)
+        } else {
+            TypeData::Struct(items)
+        }
+    },
     <id: Ident> => TypeData::Var(id),
     // A generic type instantiation: `Name[i64, u8]` applies the type
     // arguments to the parameters of the generic definition `Name`.

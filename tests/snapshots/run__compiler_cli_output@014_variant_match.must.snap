@@ -1,0 +1,22 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/014_variant_match.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: non-exhaustive match: no arm covers `blue`
+    ╭─[ [PROJECT_ROOT]/tests/err/014_variant_match.must:7:5 ]
+    │
+  7 │ ╭─▶     match c {
+    ┆ ┆   
+ 10 │ ├─▶     }
+    │ │           
+    │ ╰─────────── non-exhaustive match: no arm covers `blue`
+    │     
+    │     Note: every alternative of the matched variant must be covered by an arm
+────╯
+error: aborting due to 1 error(s)

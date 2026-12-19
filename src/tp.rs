@@ -149,6 +149,15 @@ pub enum TypeData<'db> {
     /// types are nominal ([`TypeData::Var`]): an anonymous struct coerces
     /// into one, but a named struct never coerces back out.
     Struct(Vec<(Ident<'db>, TypeId<'db>)>),
+    /// A variant (sum) type `.{ alt: type | alt: type | ... }` — a tagged
+    /// union in which exactly one alternative is active at a time. Each
+    /// alternative is a (tag name, payload type) pair; a payload type of
+    /// `()` marks a data-free alternative (`.{ none }` ≡ `.{ none: () }`).
+    /// Introduced by issue #36. Like anonymous structs, anonymous variants
+    /// are structural; a named variant (`type Name = .{ ... }`) is nominal
+    /// ([`TypeData::Var`]) and an anonymous variant coerces into it, but a
+    /// named variant never coerces back out.
+    Variant(Vec<(Ident<'db>, TypeId<'db>)>),
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
@@ -210,6 +219,13 @@ impl<'db> TypeData<'db> {
                     .collect::<Vec<String>>()
                     .join(", ")
             ),
+            TypeData::Variant(alts) => format!(
+                ".{{ {} }}",
+                alts.iter()
+                    .map(|(n, t)| format!("{}: {}", n.text(db), t.to_string(db)))
+                    .collect::<Vec<String>>()
+                    .join(" | ")
+            ),
             TypeData::Slice(tp, true) => format!("[]mut {}", tp.to_string(db)),
             TypeData::Slice(tp, false) => format!("[]{}", tp.to_string(db)),
             TypeData::Tuple(tps) => format!(
@@ -260,6 +276,22 @@ impl<'db> TypeId<'db> {
                     .map(|(_, tp)| tp.layout(db, sf))
                     .collect::<Vec<_>>()[..],
             ),
+            TypeData::Variant(alts) => {
+                // A variant is a tagged union: a `u64` tag naming the active
+                // alternative, followed by a payload region sized to hold the
+                // largest alternative. The tag comes first so the discriminant
+                // is at a fixed offset; the payload is an opaque union.
+                let payload = bytecode::Layout::union(
+                    &alts
+                        .iter()
+                        .map(|(_, tp)| tp.layout(db, sf))
+                        .collect::<Vec<_>>()[..],
+                );
+                bytecode::Layout::strct(&[
+                    bytecode::Layout::primitive(bytecode::Type::UInt64),
+                    payload,
+                ])
+            }
             TypeData::Var(tv) => {
                 // Named types expand to their definition; the panic is a
                 // backstop — `check_type` rejects undefined and cyclic type
@@ -349,6 +381,12 @@ impl<'a> Subst<'a> {
                     .collect(),
             )
             .wrap(db),
+            TypeData::Variant(alts) => TypeData::Variant(
+                alts.into_iter()
+                    .map(|(n, tp)| (n, self.mk(db, tp)))
+                    .collect(),
+            )
+            .wrap(db),
             TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
@@ -418,7 +456,10 @@ pub fn layout_param<'a>(
         // A slice is `{ptr, len}` and an `fn` type is a code pointer, whatever
         // their contents are: parameters behind either are erased harmlessly.
         TypeData::Slice(..) | TypeData::Fn(..) => None,
-        TypeData::Struct(fields) => fields
+        // A struct's size is the sum of its fields'; a variant's payload is a
+        // union sized to its largest alternative. Either way, a parameter in
+        // any member position can drive the size, so check every member.
+        TypeData::Struct(fields) | TypeData::Variant(fields) => fields
             .iter()
             .find_map(|(_, tp)| layout_param(db, sf, *tp, params, seen_names)),
         TypeData::Tuple(tps) => tps
@@ -559,7 +600,7 @@ pub fn check_type<'a>(
                 }
             }
         }
-        TypeData::Struct(fields) => {
+        TypeData::Struct(fields) | TypeData::Variant(fields) => {
             for (_, tp) in &fields {
                 check_type(db, sf, span, *tp, seen, params);
             }
@@ -705,6 +746,87 @@ impl Diagnostic {
             span,
             format!("{} is not a struct type", name.text(db)),
         )
+    }
+
+    /// Reported when a variant value (issue #36) does not select exactly one
+    /// alternative.
+    pub fn variant_arity(db: &dyn Database, span: Span, count: usize, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "a variant value must select exactly one alternative, but {} were given",
+                count
+            ),
+        )
+    }
+
+    /// Reported when a variant value (issue #36) names a tag that is not one
+    /// of the variant's alternatives.
+    pub fn unknown_variant_alt(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("`{}` is not an alternative of this variant", name.text(db)),
+        )
+    }
+
+    /// Reported when the scrutinee of a `match` (issue #36) does not have a
+    /// variant type: `match` dispatches on a sum type's runtime tag, so it
+    /// can only be applied to a variant.
+    pub fn not_a_variant(db: &dyn Database, span: Span, tp: TypeId, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "match requires a variant type, but this expression has type {}",
+                tp.to_string(db)
+            ),
+        )
+    }
+
+    /// Reported when a variant pattern (issue #36) appears somewhere other
+    /// than the top level of a `match` arm: nested inside another pattern, or
+    /// in a `let` / parameter position. Only a `match` arm can dispatch on a
+    /// variant's runtime tag.
+    pub fn misplaced_variant_pattern(db: &dyn Database, span: Span, source: Source) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            "variant patterns are only allowed at the top level of a match arm".to_string(),
+        );
+        diag.notes
+            .push("only a match arm can dispatch on a variant's runtime tag".to_string());
+        diag
+    }
+
+    /// Reported when a `match` (issue #36) leaves some alternatives of the
+    /// matched variant uncovered. Matching must be exhaustive: every
+    /// alternative needs at least one arm. `missing` lists the alternatives
+    /// no arm handles.
+    pub fn non_exhaustive_match(
+        db: &dyn Database,
+        span: Span,
+        missing: &[Ident],
+        source: Source,
+    ) -> Self {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|name| format!("`{}`", name.text(db)))
+            .collect();
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("non-exhaustive match: no arm covers {}", names.join(", ")),
+        );
+        diag.notes
+            .push("every alternative of the matched variant must be covered by an arm".to_string());
+        diag
     }
 
     /// Reported when a chain of `type` definitions contains a cycle.
@@ -1153,7 +1275,9 @@ impl<'a> Env<'a> {
                         None => false,
                     }
             }
-            TypeData::Struct(fields) => fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path)),
+            TypeData::Struct(fields) | TypeData::Variant(fields) => {
+                fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path))
+            }
             TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.occurs_in(var, tp, path),
             TypeData::Tuple(tps) => tps.iter().any(|tp| self.occurs_in(var, *tp, path)),
             TypeData::Fn(sig) => sig
@@ -1202,14 +1326,23 @@ impl<'a> Env<'a> {
             (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
             (TypeData::Var(_), _) => false,
 
-            // A generic instantiation is nominal like a named type:
-            // `Name[A, B]` is only the same type as itself — never the same
-            // as another instantiation, even one with structurally equal
-            // arguments — and it never coerces *into* another type.
+            // A generic instantiation is nominal like a named type: a
+            // different constructor never matches, and it never coerces *into*
+            // another type. Its type arguments are compared *invariantly* —
+            // mutual coercion, which for concrete types amounts to equality.
+            // Deriving `V[T] <: V[U]` from `T <: U` would require `V`'s
+            // parameter to be covariant, and Must does not track variance, so
+            // one-way coercion here would be unsound. Inference variables are
+            // still bound in both directions, so a call can infer its type
+            // arguments from the argument types (`stack[i32]` against
+            // `stack[T]` binds `T := i32`).
             (TypeData::App(id1, args1), TypeData::App(id2, args2)) => {
                 id1 == id2
                     && args1.len() == args2.len()
-                    && args1.iter().zip(args2.iter()).all(|(t1, t2)| t1 == t2)
+                    && args1
+                        .into_iter()
+                        .zip(args2)
+                        .all(|(t1, t2)| self.coerce_into(t1, t2) && self.coerce_into(t2, t1))
             }
             (TypeData::App(..), _) => false,
 
@@ -1272,6 +1405,16 @@ impl<'a> Env<'a> {
                         .all(|((_, tp1), (_, tp2))| {
                             self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
                         })
+            }
+            // Two anonymous variants match when they have the same alternatives
+            // in the same order: the tag names are part of a variant's identity
+            // (they are what `match` dispatches on), so unlike struct fields
+            // they are compared, not ignored.
+            (TypeData::Variant(alts1), TypeData::Variant(alts2)) => {
+                alts1.len() == alts2.len()
+                    && alts1.into_iter().zip(alts2).all(|((n1, tp1), (n2, tp2))| {
+                        n1 == n2 && self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
+                    })
             }
             (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
                 tps1.len() == tps2.len()
@@ -1651,16 +1794,28 @@ impl<'a> Env<'a> {
                                 TypeData::Var(name).wrap(db)
                             }
                             None => {
-                                // Either the name is unbound, or it names a type
-                                // that is not a struct.
-                                if named_type_tp(db, self.source, name).is_some() {
+                                // Issue #36: the name may name a variant type,
+                                // in which case `name .{ .. }` is an explicit
+                                // up-cast building a variant value. Otherwise
+                                // the name is unbound, or names a type that is
+                                // not a struct.
+                                let variant_tp = TypeData::Var(name).wrap(db);
+                                if matches!(self.resolve(variant_tp).data(db), TypeData::Variant(_))
+                                {
+                                    if self.check_variant_selection(e, &items, variant_tp) {
+                                        variant_tp
+                                    } else {
+                                        TypeData::Error.wrap(db)
+                                    }
+                                } else if named_type_tp(db, self.source, name).is_some() {
                                     Diagnostic::not_a_struct(db, e.span(db), name, self.source)
                                         .accumulate(db);
+                                    TypeData::Error.wrap(db)
                                 } else {
                                     Diagnostic::unknown_type(db, e.span(db), name, self.source)
                                         .accumulate(db);
+                                    TypeData::Error.wrap(db)
                                 }
-                                TypeData::Error.wrap(db)
                             }
                         };
                         (tp, false)
@@ -1823,6 +1978,80 @@ impl<'a> Env<'a> {
                 };
                 (result, false)
             }
+            ExprData::Match(scrutinee, arms) => {
+                // The scrutinee must be a variant: `match` dispatches on its
+                // runtime tag. Resolve through aliases / instantiations to
+                // see the sum type's alternatives.
+                let (scrut_tp, _) = self.infer_expr(scrutinee);
+                let alts = match self.resolve(scrut_tp).data(db) {
+                    TypeData::Variant(alts) => alts.clone(),
+                    TypeData::Error => return (TypeData::Error.wrap(db), false),
+                    _ => {
+                        Diagnostic::not_a_variant(db, scrutinee.span(db), scrut_tp, self.source)
+                            .accumulate(db);
+                        return (TypeData::Error.wrap(db), false);
+                    }
+                };
+                // Every arm produces the same type; a single shared inference
+                // variable lets the first arm fix it and the rest coerce into
+                // it (reporting a mismatch where they disagree).
+                let ret_tp = self.new_unbound_var();
+                // Indices of the alternatives covered by some arm, for the
+                // exhaustiveness check below.
+                let mut covered: Vec<usize> = vec![];
+                for (pat, body) in arms {
+                    // A variant pattern dispatches on its tag and destructures
+                    // the payload through the sub-pattern. Every other pattern
+                    // form is a catch-all that matches all alternatives: a
+                    // wildcard binds nothing, a variable binds the whole
+                    // scrutinee, and a tuple pattern is a type error against a
+                    // variant (reported by `check_pat`).
+                    let bindings = match pat.data(db) {
+                        PatternData::Variant(tag, sub) => {
+                            let alt_idx = match alts.iter().position(|(n, _)| *n == tag) {
+                                Some(i) => i,
+                                None => {
+                                    Diagnostic::unknown_variant_alt(
+                                        db,
+                                        pat.span(db),
+                                        tag,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
+                                    continue;
+                                }
+                            };
+                            covered.push(alt_idx);
+                            let payload_tp = alts[alt_idx].1;
+                            match sub {
+                                Some(sub) => self.check_pat(sub, payload_tp),
+                                None => vec![],
+                            }
+                        }
+                        _ => {
+                            covered.extend(0..alts.len());
+                            self.check_pat(pat, scrut_tp)
+                        }
+                    };
+                    // Bind the arm's pattern variables for the arm body only.
+                    self.with_scope(|env| {
+                        env.extend(bindings);
+                        env.check_expr(body, ret_tp, false);
+                    });
+                }
+                // Exhaustiveness: every alternative must be covered.
+                let missing: Vec<Ident> = alts
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !covered.contains(i))
+                    .map(|(_, (name, _))| *name)
+                    .collect();
+                if !missing.is_empty() {
+                    Diagnostic::non_exhaustive_match(db, e.span(db), &missing, self.source)
+                        .accumulate(db);
+                }
+                (ret_tp, false)
+            }
         };
         // Erasure gate: inside a generic function, a value whose layout
         // depends on a type parameter cannot be materialized — the function
@@ -1858,13 +2087,68 @@ impl<'a> Env<'a> {
     /// can use the flag to avoid compounding an already-reported failure
     /// with follow-up diagnostics.
     pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
-        let (tp_inferred, mut_inferred) = self.infer_expr(e);
-        let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
-        if !ok {
-            Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
-                .accumulate(self.db);
+        // Issue #36: an anonymous struct literal `.{ .. }` checked against a
+        // variant type is a variant value selecting the named alternative.
+        // The expected type is what disambiguates the two readings of
+        // `.{ .. }` (struct literal vs. variant value). A *named* literal
+        // `T .{ .. }` carries its own type and is handled in `infer_expr`.
+        if matches!(e.data(self.db), ExprData::Struct(None, _))
+            && matches!(self.resolve(tp).data(self.db), TypeData::Variant(_))
+        {
+            let items = match e.data(self.db) {
+                ExprData::Struct(_, items) => items.clone(),
+                _ => unreachable!(),
+            };
+            if self.check_variant_selection(e, &items, tp) {
+                self.type_map.insert(e, tp);
+                true
+            } else {
+                self.type_map.insert(e, TypeData::Error.wrap(self.db));
+                false
+            }
+        } else {
+            let (tp_inferred, mut_inferred) = self.infer_expr(e);
+            let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
+            if !ok {
+                Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
+                    .accumulate(self.db);
+            }
+            ok
         }
-        ok
+    }
+
+    /// Checks that the struct-literal fields `items` select a valid alternative
+    /// of the variant type `variant_tp` (issue #36): there must be exactly one
+    /// field, its name must be one of the variant's alternatives, and its value
+    /// must coerce to that alternative's payload type. Reports a diagnostic and
+    /// returns `false` when the selection itself is invalid; a bad payload is
+    /// reported by the recursive [`Env::check_expr`] call. The caller records
+    /// the resulting type for the expression.
+    fn check_variant_selection(
+        &mut self,
+        e: ExprId<'a>,
+        items: &[(Ident<'a>, ExprId<'a>)],
+        variant_tp: TypeId<'a>,
+    ) -> bool {
+        let db = self.db;
+        let alts = match self.resolve(variant_tp).data(db) {
+            TypeData::Variant(alts) => alts.clone(),
+            _ => unreachable!("caller verified the expected type is a variant"),
+        };
+        if items.len() != 1 {
+            Diagnostic::variant_arity(db, e.span(db), items.len(), self.source).accumulate(db);
+            return false;
+        }
+        let (tag, expr) = items[0];
+        let payload_tp = match alts.iter().find(|(n, _)| *n == tag) {
+            Some((_, tp)) => *tp,
+            None => {
+                Diagnostic::unknown_variant_alt(db, e.span(db), tag, self.source).accumulate(db);
+                return false;
+            }
+        };
+        self.check_expr(expr, payload_tp, false);
+        true
     }
 
     /// Adds a single variable binding to the innermost scope.
@@ -1928,6 +2212,18 @@ impl<'a> Env<'a> {
                     vec![]
                 }
             }
+            PatternData::Variant(_, _) => {
+                // A variant pattern is only meaningful at the top level of a
+                // `match` arm, where the scrutinee's tag is known and the
+                // sub-pattern is checked against the selected alternative's
+                // payload; `match`'s type checker handles those itself.
+                // Reaching here means the pattern is nested inside another
+                // pattern or sits in a `let` / parameter position, none of
+                // which can dispatch on a runtime tag.
+                Diagnostic::misplaced_variant_pattern(self.db, pat.span(self.db), self.source)
+                    .accumulate(self.db);
+                vec![]
+            }
         }
     }
 
@@ -1982,6 +2278,10 @@ impl<'a> Env<'a> {
                     .collect(),
             )
             .wrap(db),
+            TypeData::Variant(alts) => {
+                TypeData::Variant(alts.into_iter().map(|(n, tp)| (n, self.zonk(tp))).collect())
+                    .wrap(db)
+            }
             TypeData::Slice(elem_tp, is_mut) => {
                 TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
             }
