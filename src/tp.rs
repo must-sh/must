@@ -1326,14 +1326,23 @@ impl<'a> Env<'a> {
             (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
             (TypeData::Var(_), _) => false,
 
-            // A generic instantiation is nominal like a named type:
-            // `Name[A, B]` is only the same type as itself — never the same
-            // as another instantiation, even one with structurally equal
-            // arguments — and it never coerces *into* another type.
+            // A generic instantiation is nominal like a named type: a
+            // different constructor never matches, and it never coerces *into*
+            // another type. Its type arguments are compared *invariantly* —
+            // mutual coercion, which for concrete types amounts to equality.
+            // Deriving `V[T] <: V[U]` from `T <: U` would require `V`'s
+            // parameter to be covariant, and Must does not track variance, so
+            // one-way coercion here would be unsound. Inference variables are
+            // still bound in both directions, so a call can infer its type
+            // arguments from the argument types (`stack[i32]` against
+            // `stack[T]` binds `T := i32`).
             (TypeData::App(id1, args1), TypeData::App(id2, args2)) => {
                 id1 == id2
                     && args1.len() == args2.len()
-                    && args1.iter().zip(args2.iter()).all(|(t1, t2)| t1 == t2)
+                    && args1
+                        .into_iter()
+                        .zip(args2)
+                        .all(|(t1, t2)| self.coerce_into(t1, t2) && self.coerce_into(t2, t1))
             }
             (TypeData::App(..), _) => false,
 
