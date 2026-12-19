@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/017_mixed_anon_type_separators.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: cannot mix `,` and `|` separators in an anonymous type: `,` declares struct fields, `|` declares variant alternatives
+   ╭─[ [PROJECT_ROOT]/tests/err/017_mixed_anon_type_separators.must:5:14 ]
+   │
+ 5 │ type point = .{ x: f32, y: f32 | z: f32 }
+   │              ──────────────┬─────────────  
+   │                            ╰─────────────── cannot mix `,` and `|` separators in an anonymous type: `,` declares struct fields, `|` declares variant alternatives
+───╯
+error: aborting due to 1 error(s)

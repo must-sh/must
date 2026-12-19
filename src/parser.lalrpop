@@ -353,22 +353,28 @@ Type = SpannedType<TypeData>;
 
 // The inside of `.{ ... }`: a (possibly empty) list of `Ident (: Type)?`
 // items separated by `,` (struct fields) or `|` (variant alternatives).
-// Returns the items and whether any `|` separator was used — a `|` makes
-// the type a variant, while commas (or a lone item) keep it a struct.
-// This mirrors `CommaSep`, but tracks the separator so one production can
-// serve both struct and variant types without an LALR(1) conflict.
-AnonTypeBody: (Vec<(Ident<'db>, TypeId<'db>)>, bool) = {
+// Returns the items plus whether any `,` and any `|` separator was used —
+// a `|` makes the type a variant, while commas (or a lone item) keep it a
+// struct. Mixing the two is rejected by the caller. This mirrors
+// `CommaSep`, but tracks the separator so one production can serve both
+// struct and variant types without an LALR(1) conflict.
+AnonTypeBody: (Vec<(Ident<'db>, TypeId<'db>)>, bool, bool) = {
     <pairs:(<AnonItem> <AnonSep>)*> <e:AnonItem?> => {
         let mut items = vec![];
+        let mut has_comma = false;
         let mut has_pipe = false;
         for ((item, tp), sep) in pairs {
             items.push((item, tp));
-            has_pipe = has_pipe || sep;
+            if sep {
+                has_pipe = true;
+            } else {
+                has_comma = true;
+            }
         }
         if let Some(item) = e {
             items.push(item);
         }
-        (items, has_pipe)
+        (items, has_comma, has_pipe)
     },
 };
 
@@ -407,9 +413,22 @@ TypeData: TypeData<'db> = {
     "bool" => TypeData::Primitive(bytecode::Type::Bool),
     "(" ")" => TypeData::Tuple(vec![]),
     "(" <tps: TwoOrMore<Type>> ")" => TypeData::Tuple(tps),
-    ".{" <body: AnonTypeBody> "}" => {
-        let (items, is_variant) = body;
-        if is_variant {
+    <l: @L> ".{" <body: AnonTypeBody> "}" <r: @R> => {
+        let (items, has_comma, has_pipe) = body;
+        if has_comma && has_pipe {
+            // A single `.{ ... }` is either a struct (`,`-separated fields)
+            // or a variant (`|`-separated alternatives); mixing the two has
+            // no meaning, so reject it instead of silently picking one.
+            Diagnostic::error(
+                db,
+                source,
+                Span::new(db, l, r),
+                "cannot mix `,` and `|` separators in an anonymous type: \
+                 `,` declares struct fields, `|` declares variant alternatives",
+            )
+            .accumulate(db);
+            TypeData::Error
+        } else if has_pipe {
             TypeData::Variant(items)
         } else {
             TypeData::Struct(items)

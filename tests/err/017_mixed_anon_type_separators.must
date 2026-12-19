@@ -1,0 +1,9 @@
+# Mixed separators in an anonymous type (issue #36 review): a single `.{ ... }`
+# is either a struct (`,`-separated fields) or a variant (`|`-separated
+# alternatives). Mixing the two has no meaning, so it is rejected rather than
+# silently treated as one or the other.
+type point = .{ x: f32, y: f32 | z: f32 }
+
+fn main() {
+    ()
+}
