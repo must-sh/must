@@ -1847,16 +1847,14 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(e) => {
                 let (tp, is_mut) = self.infer_expr(e);
-                // `&e` takes the address of `e`:
-                // - taking the address of a slice is a no-op (a slice is
-                //   already a capability), so the slice type is kept;
-                // - anything else yields a one-element pointer `&T` /
-                //   `&mut T`, including a whole array (`&[N]T`, which can be
-                //   implicitly cast to `[]T`).
-                // Mutability is inherited from the place.
+                // `&e` takes the address of `e`, yielding `&T` / `&mut T`.
+                // This applies uniformly to slices (`&[]T` is a reference
+                // to the slice header, distinct from `[]T`), whole arrays
+                // (`&[N]T`, which can be implicitly cast to `[]T`), and
+                // single elements or fields (`&T`). Mutability is inherited
+                // from the place.
                 let result = match self.resolve(tp).data(db) {
                     TypeData::Error => TypeData::Error.wrap(db),
-                    TypeData::Slice(..) => tp,
                     _ => TypeData::Ref(tp, is_mut).wrap(db),
                 };
                 (result, false)

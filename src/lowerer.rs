@@ -577,17 +577,12 @@ impl<'a> Builder<'a> {
                 self.lower(e2, dest);
             }
             ExprData::AddressOf(e) => {
-                // `&e` takes the address of `e`. Taking the address of a
-                // slice is a no-op (a slice is already a capability);
-                // otherwise the result is a plain pointer to the place
-                // (including `&[N]T` for a whole array, which the coercion
-                // machinery turns into `[]T` when needed).
-                if matches!(self.get_tp(e).data(self.db), TypeData::Slice(..)) {
-                    self.lower(e, dest);
-                } else {
-                    self.lower_place(e).leave_addr(self);
-                    dest.store(self);
-                }
+                // `&e` takes the address of `e`, yielding a plain pointer:
+                // `&T` / `&mut T` (including `&[]T` for a slice and `&[N]T`
+                // for a whole array, which the coercion machinery turns into
+                // `[]T` when needed).
+                self.lower_place(e).leave_addr(self);
+                dest.store(self);
             }
             ExprData::Deref(_) => {
                 let layout = self.get_layout_of_expr(e);

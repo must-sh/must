@@ -133,10 +133,11 @@ pub enum ExprData<'db> {
 
     /// `&e` — takes the address of `e`, creating a one-element pointer
     /// (`&T` / `&mut T`). Must has no borrow checker, so this is plain
-    /// address-of, not a Rust-style borrow. Taking the address of a slice is
-    /// a no-op (a slice is already a capability); taking the address of a
-    /// whole array `[N]T` yields `&[N]T` (which can be implicitly cast to
-    /// `[]T`), and taking the address of an element or field yields `&T`.
+    /// address-of, not a Rust-style borrow. Taking the address of a whole
+    /// array `[N]T` yields `&[N]T` (which can be implicitly cast to `[]T`),
+    /// taking the address of a slice yields `&[]T` (a reference to the
+    /// slice, distinct from the slice itself), and taking the address of an
+    /// element or field yields `&T`.
     AddressOf(ExprId<'db>),
 
     /// `*e` — dereferences a one-element pointer (`&T` / `&mut T`), yielding
