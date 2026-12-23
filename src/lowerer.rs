@@ -16,7 +16,7 @@ use crate::{
     driver::type_check_func,
     input::Source,
     resolve::{self, Item},
-    tp::{self, TypeData, TypeId, struct_fields},
+    tp::{self, CoercionKind, TypeData, TypeId, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -155,8 +155,9 @@ pub struct Builder<'a> {
     /// front (the type checker is salsa-memoized, so this is cheap).
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
     /// Expressions coerced to a different type at a use site (e.g. `&[N]T`
-    /// implicitly cast to `[]T`), mapped to the coercion target type.
-    coercions: HashMap<ExprId<'a>, TypeId<'a>>,
+    /// implicitly cast to `[]T`), mapped to the coercion target type and the
+    /// conversion to apply.
+    coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
 }
 
 impl<'a> Builder<'a> {
@@ -205,7 +206,7 @@ impl<'a> Builder<'a> {
     pub fn get_coerced_tp(&self, e: ExprId<'a>) -> TypeId<'a> {
         self.coercions
             .get(&e)
-            .copied()
+            .map(|(to, _)| *to)
             .unwrap_or_else(|| self.get_tp(e))
     }
 
@@ -226,13 +227,10 @@ impl<'a> Builder<'a> {
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
-        if let Some(&to) = self.coercions.get(&e) {
-            let from = self.get_tp(e);
-            if from != to {
-                let tmp = self.new_tmp_var(to);
-                self.lower(e, tmp);
-                return tmp;
-            }
+        if let Some((to, _)) = self.coercions.get(&e).cloned() {
+            let tmp = self.new_tmp_var(to);
+            self.lower(e, tmp);
+            return tmp;
         }
         self.lower_place_raw(e)
     }
@@ -306,103 +304,98 @@ impl<'a> Builder<'a> {
     /// Lowers `e`, storing its value into `dest`, applying any coercion
     /// recorded on `e` first.
     pub fn lower(&mut self, e: ExprId<'a>, dest: Place) {
-        if let Some(&to) = self.coercions.get(&e) {
+        if let Some((to, kind)) = self.coercions.get(&e).cloned() {
             let from = self.get_tp(e);
-            if from != to {
-                let tmp = self.new_tmp_var(from);
-                self.lower_raw(e, tmp);
-                self.coerce_value(tmp, from, to, dest);
-                return;
-            }
+            let tmp = self.new_tmp_var(from);
+            self.lower_raw(e, tmp);
+            self.apply_coercion(tmp, from, to, &kind, dest);
+            return;
         }
         self.lower_raw(e, dest);
     }
 
-    /// Converts a value of type `from` stored at `src` into type `to` and
-    /// stores it at `dest`. Most coercions preserve representation; the one
-    /// that does not is `&[N]T` -> `[]T`, which builds a `{ptr, len}` slice
-    /// from the pointer. Structs, tuples, and arrays are converted field by
-    /// field so nested coercions are handled too.
-    fn coerce_value(&mut self, src: Place, from: TypeId<'a>, to: TypeId<'a>, dest: Place) {
-        if from == to {
-            let layout = from.layout(self.db, self.source);
-            src.copy_to(self, dest, &layout);
-            return;
-        }
-        match (from.data(self.db), to.data(self.db)) {
-            (TypeData::Ref(inner, _), TypeData::Slice(..)) => {
-                let n = match inner.data(self.db) {
-                    TypeData::Array(n, _) => n,
-                    _ => panic!("unexpected Ref -> Slice coercion"),
-                };
-                src.load(self, bytecode::Type::UInt64);
-                dest.store(self);
-                self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
-                dest.add_offset(8).store(self);
-            }
-            (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
-                let layout1 = from.layout(self.db, self.source);
-                let layout2 = to.layout(self.db, self.source);
-                let offs1 = match layout1.fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                let offs2 = match layout2.fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                for (i, ((_, tp1), (_, tp2))) in fields1.iter().zip(fields2.iter()).enumerate() {
-                    self.coerce_value(
-                        src.add_offset(offs1[i].0),
-                        *tp1,
-                        *tp2,
-                        dest.add_offset(offs2[i].0),
-                    );
-                }
-            }
-            (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
-                let layout1 = from.layout(self.db, self.source);
-                let layout2 = to.layout(self.db, self.source);
-                let offs1 = match layout1.fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                let offs2 = match layout2.fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                for (i, (tp1, tp2)) in tps1.iter().zip(tps2.iter()).enumerate() {
-                    self.coerce_value(
-                        src.add_offset(offs1[i].0),
-                        *tp1,
-                        *tp2,
-                        dest.add_offset(offs2[i].0),
-                    );
-                }
-            }
-            (TypeData::Array(n, elem1), TypeData::Array(_, elem2)) => {
-                let stride1 = match from.layout(self.db, self.source).fields {
-                    bytecode::Fields::Array { stride } => stride.size() as u32,
-                    _ => panic!(),
-                };
-                let stride2 = match to.layout(self.db, self.source).fields {
-                    bytecode::Fields::Array { stride } => stride.size() as u32,
-                    _ => panic!(),
-                };
-                for i in 0..n {
-                    self.coerce_value(
-                        src.add_offset(stride1 * i as u32),
-                        elem1,
-                        elem2,
-                        dest.add_offset(stride2 * i as u32),
-                    );
-                }
-            }
-            _ => {
-                // Representation-preserving coercion: copy with the target
-                // layout.
+    /// Applies a coercion generated by the type checker, converting the value
+    /// of type `from` stored at `src` into type `to` and storing it at
+    /// `dest`. Most coercions preserve representation; the one that does not
+    /// is `&[N]T` -> `[]T`, which builds a `{ptr, len}` slice from the
+    /// pointer. Structs and tuples are converted field by field so nested
+    /// coercions are handled too.
+    fn apply_coercion(
+        &mut self,
+        src: Place,
+        from: TypeId<'a>,
+        to: TypeId<'a>,
+        coercion: &CoercionKind,
+        dest: Place,
+    ) {
+        match coercion {
+            CoercionKind::Identity => {
                 let layout = to.layout(self.db, self.source);
                 src.copy_to(self, dest, &layout);
+            }
+            CoercionKind::RefToSlice(n) => {
+                src.load(self, bytecode::Type::UInt64);
+                dest.store(self);
+                self.push_inst(Inst::PushInt(*n, bytecode::Type::UInt64));
+                dest.add_offset(8).store(self);
+            }
+            CoercionKind::Struct(coercions) => {
+                let layout1 = from.layout(self.db, self.source);
+                let layout2 = to.layout(self.db, self.source);
+                let offs1 = match layout1.fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                let offs2 = match layout2.fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                let fields1 = match from.data(self.db) {
+                    TypeData::Struct(fields) => fields,
+                    _ => panic!(),
+                };
+                let fields2 = match to.data(self.db) {
+                    TypeData::Struct(fields) => fields,
+                    _ => panic!(),
+                };
+                for (i, coercion) in coercions.iter().enumerate() {
+                    self.apply_coercion(
+                        src.add_offset(offs1[i].0),
+                        fields1[i].1,
+                        fields2[i].1,
+                        coercion,
+                        dest.add_offset(offs2[i].0),
+                    );
+                }
+            }
+            CoercionKind::Tuple(coercions) => {
+                let layout1 = from.layout(self.db, self.source);
+                let layout2 = to.layout(self.db, self.source);
+                let offs1 = match layout1.fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                let offs2 = match layout2.fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                let tps1 = match from.data(self.db) {
+                    TypeData::Tuple(tps) => tps,
+                    _ => panic!(),
+                };
+                let tps2 = match to.data(self.db) {
+                    TypeData::Tuple(tps) => tps,
+                    _ => panic!(),
+                };
+                for (i, coercion) in coercions.iter().enumerate() {
+                    self.apply_coercion(
+                        src.add_offset(offs1[i].0),
+                        tps1[i],
+                        tps2[i],
+                        coercion,
+                        dest.add_offset(offs2[i].0),
+                    );
+                }
             }
         }
     }
