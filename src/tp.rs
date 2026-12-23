@@ -665,45 +665,21 @@ pub struct FnSig<'db> {
 /// different from its inferred type. The lowerer applies it to convert the
 /// value's representation.
 ///
-/// Coercions are representation-preserving ([`CoercionKind::Identity`]) except
-/// for `&[N]T` -> `[]T`, which builds a slice header from a pointer. Nested
-/// coercions inside structs and tuples are carried field by field.
+/// The only representation-changing coercion is `&[N]T` -> `[]T`, which builds
+/// a slice header from a pointer. Everything else is
+/// [`CoercionKind::Identity`].
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum CoercionKind {
     /// No conversion needed: the value can be copied as-is.
     Identity,
     /// `&[N]T` -> `[]T`: keep the pointer and append the length `N`.
     RefToSlice(u64),
-    /// Field-wise conversion of a struct (in field order).
-    Struct(Vec<CoercionKind>),
-    /// Element-wise conversion of a tuple.
-    Tuple(Vec<CoercionKind>),
 }
 
 impl CoercionKind {
     /// Whether this coercion leaves the representation unchanged.
     pub fn is_identity(&self) -> bool {
         matches!(self, CoercionKind::Identity)
-    }
-}
-
-/// Collapses a field-wise struct coercion to [`CoercionKind::Identity`] when
-/// every field is identity.
-fn struct_coercion(fields: Vec<CoercionKind>) -> CoercionKind {
-    if fields.iter().all(CoercionKind::is_identity) {
-        CoercionKind::Identity
-    } else {
-        CoercionKind::Struct(fields)
-    }
-}
-
-/// Collapses an element-wise tuple coercion to [`CoercionKind::Identity`] when
-/// every element is identity.
-fn tuple_coercion(elems: Vec<CoercionKind>) -> CoercionKind {
-    if elems.iter().all(CoercionKind::is_identity) {
-        CoercionKind::Identity
-    } else {
-        CoercionKind::Tuple(elems)
     }
 }
 
@@ -1448,12 +1424,12 @@ impl<'a> Env<'a> {
                             if fields1.len() != fields2.len() {
                                 return None;
                             }
-                            let coercions = fields1
-                                .into_iter()
-                                .zip(fields2)
-                                .map(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
-                                .collect::<Option<Vec<_>>>()?;
-                            Some(struct_coercion(coercions))
+                            for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
+                                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                                    return None;
+                                }
+                            }
+                            Some(CoercionKind::Identity)
                         }
                         _ => self.coerce_into(from, def),
                     }
@@ -1474,12 +1450,12 @@ impl<'a> Env<'a> {
                             if fields1.len() != fields2.len() {
                                 return None;
                             }
-                            let coercions = fields1
-                                .into_iter()
-                                .zip(fields2)
-                                .map(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
-                                .collect::<Option<Vec<_>>>()?;
-                            Some(struct_coercion(coercions))
+                            for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
+                                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                                    return None;
+                                }
+                            }
+                            Some(CoercionKind::Identity)
                         }
                         _ => self.coerce_into(from, def),
                     }
@@ -1498,8 +1474,9 @@ impl<'a> Env<'a> {
                     return None;
                 }
                 for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
-                    self.coerce_into(tp1, tp2)?;
-                    self.coerce_into(tp2, tp1)?;
+                    if !self.coerce_into(tp1, tp2)?.is_identity() {
+                        return None;
+                    }
                 }
                 Some(CoercionKind::Identity)
             }
@@ -1524,12 +1501,12 @@ impl<'a> Env<'a> {
                 if tps1.len() != tps2.len() {
                     return None;
                 }
-                let coercions = tps1
-                    .into_iter()
-                    .zip(tps2)
-                    .map(|(tp1, tp2)| self.coerce_into(tp1, tp2))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(tuple_coercion(coercions))
+                for (tp1, tp2) in tps1.into_iter().zip(tps2) {
+                    if !self.coerce_into(tp1, tp2)?.is_identity() {
+                        return None;
+                    }
+                }
+                Some(CoercionKind::Identity)
             }
             // Slices and one-element pointers follow the same mutability
             // rules: `&mut T` coerces to `&T` (and `[]mut T` to `[]T`), and a

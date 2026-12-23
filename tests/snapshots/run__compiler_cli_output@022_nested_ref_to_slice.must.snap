@@ -1,0 +1,25 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/022_nested_ref_to_slice.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: type mismatch: expected S, found .{ x: &[4]?0 }
+    ╭─[ [PROJECT_ROOT]/tests/err/022_nested_ref_to_slice.must:16:17 ]
+    │
+ 16 │     take_struct(.{ x = &arr });
+    │                 ──────┬──────  
+    │                       ╰──────── type mismatch: expected S, found .{ x: &[4]?0 }
+────╯
+Error: type mismatch: expected ([]i64, i64), found (&[4]?0, ?4)
+    ╭─[ [PROJECT_ROOT]/tests/err/022_nested_ref_to_slice.must:17:16 ]
+    │
+ 17 │     take_tuple((&arr, 1))
+    │                ────┬────  
+    │                    ╰────── type mismatch: expected ([]i64, i64), found (&[4]?0, ?4)
+────╯
+error: aborting due to 2 error(s)

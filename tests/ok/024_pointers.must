@@ -138,9 +138,9 @@ fn main() -> i64 {
     let sl = &arr3 as []i64 in
     printf(fmt, sl.len as i64);
 
-    # nested coercions: `&[N]T` -> `[]T` inside structs and tuples
-    printf(fmt, first_of(.{ a = &arr3, b = 1 }));
-    printf(fmt, first_tuple((&arr3, 2)));
+    # explicit casts work inside structs and tuples
+    printf(fmt, first_of(.{ a = &arr3 as []i64, b = 1 }));
+    printf(fmt, first_tuple((&arr3 as []i64, 2)));
 
     # `&mut [N]T` implicitly casts to `[]mut T`
     let mut arr4 = [1, 2] in
