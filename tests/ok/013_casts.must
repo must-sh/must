@@ -1,7 +1,7 @@
 # Casting logic (issue #17): numeric casts convert values C/Rust-style.
-# Raw pointers are gone (issue #26): capabilities (`[]T`) replace them,
-# `.ptr` projects a capability's raw address for C calls, and `&b` makes
-# a one-element capability whose `p[0]` reads the pointed-to value.
+# One-element pointers (`&T` / `&mut T`) are plain pointers (issue #40),
+# `.ptr` projects a slice's raw address for C calls, and `*p` dereferences
+# a one-element pointer.
 type ptr[T] = u64
 
 extern fn printf(s: ptr[u8], n: i64)
@@ -35,9 +35,9 @@ fn main() -> i64 {
     printf(fmt, (2.5 != 0.0) as u8 as i64);
     printf(fmt, (2.5 == 0.0) as u8 as i64);
 
-    # a one-element capability reads and writes its element
+    # a one-element pointer dereferences to its element
     let p = &b in
-    printf(fmt, p[0] as i64);
+    printf(fmt, *p as i64);
 
     # string literals (arrays) smart-cast into slices; the array type
     # includes the NUL terminator, so "xyz" has length 4

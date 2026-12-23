@@ -1,0 +1,11 @@
+# A representation-changing coercion (`&[N]T` -> `[]T`) cannot happen behind
+# a pointer: the lowerer cannot rewrite the pointee in place.
+fn take(p: &[]i64) -> i64 {
+    (*p)[0]
+}
+
+fn main() -> i64 {
+    let arr = [1, 2, 3] in
+    let r = &arr in
+    take(&r)
+}

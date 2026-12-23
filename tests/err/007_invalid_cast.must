@@ -1,6 +1,6 @@
 # Casting between unrelated types is rejected (issue #17): only
-# primitive-to-primitive and array-to-slice conversions are allowed.
-# (Raw pointers are gone as of issue #26.)
+# primitive-to-primitive, pointer-to-pointer, and array/slice conversions
+# are allowed.
 type Point = .{ x: i64, y: i64 }
 
 fn main() {

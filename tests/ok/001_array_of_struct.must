@@ -4,8 +4,8 @@ type S = .{
     z: i32,
 }
 
-fn modify(s: []mut S) {
-    s[0].y = s[0].z + 42
+fn modify(s: &mut S) {
+    (*s).y = (*s).z + 42
 }
 
 fn main() -> i32 {

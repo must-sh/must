@@ -1,0 +1,43 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/024_pointers.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 0
+
+--- BINARY STDOUT ---
+42
+42
+43
+10
+4
+2
+3
+2
+6
+2
+2
+4
+8
+8
+4
+99
+3
+13
+3
+18
+18
+7
+3
+6
+8
+2
+4
+43

@@ -161,6 +161,10 @@ pub enum TypeData<'db> {
     /// `[]T` or `[]mut T` — a CHERI capability, emulated as `{ptr, len}`.
     /// The `bool` records mutability (write permission).
     Slice(TypeId<'db>, bool),
+    /// `&T` or `&mut T` — a one-element pointer (a capability to a single
+    /// object), represented for now as a plain pointer. The `bool` records
+    /// mutability (write permission).
+    Ref(TypeId<'db>, bool),
     /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
     /// A named type (`type Name = ...`) referenced by name. Named types are
@@ -228,6 +232,8 @@ impl<'db> TypeData<'db> {
             ),
             TypeData::Slice(tp, true) => format!("[]mut {}", tp.to_string(db)),
             TypeData::Slice(tp, false) => format!("[]{}", tp.to_string(db)),
+            TypeData::Ref(tp, true) => format!("&mut {}", tp.to_string(db)),
+            TypeData::Ref(tp, false) => format!("&{}", tp.to_string(db)),
             TypeData::Tuple(tps) => format!(
                 "({})",
                 tps.iter()
@@ -267,6 +273,7 @@ impl<'db> TypeId<'db> {
                 bytecode::Layout::ptr(),
                 bytecode::Layout::primitive(bytecode::Type::UInt64),
             ]),
+            TypeData::Ref(_, _) => bytecode::Layout::ptr(),
             TypeData::Tuple(items) => bytecode::Layout::strct(
                 &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
             ),
@@ -388,6 +395,7 @@ impl<'a> Subst<'a> {
             )
             .wrap(db),
             TypeData::Slice(tp, is_mut) => TypeData::Slice(self.mk(db, tp), is_mut).wrap(db),
+            TypeData::Ref(tp, is_mut) => TypeData::Ref(self.mk(db, tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.mk(db, tp)).collect()).wrap(db)
             }
@@ -453,9 +461,10 @@ pub fn layout_param<'a>(
 ) -> Option<Ident<'a>> {
     match tp.data(db) {
         TypeData::Var(id) => params.contains(&id).then_some(id),
-        // A slice is `{ptr, len}` and an `fn` type is a code pointer, whatever
-        // their contents are: parameters behind either are erased harmlessly.
-        TypeData::Slice(..) | TypeData::Fn(..) => None,
+        // A slice is `{ptr, len}`, a reference is a plain pointer, and an
+        // `fn` type is a code pointer, whatever their contents are:
+        // parameters behind any of them are erased harmlessly.
+        TypeData::Slice(..) | TypeData::Ref(..) | TypeData::Fn(..) => None,
         // A struct's size is the sum of its fields'; a variant's payload is a
         // union sized to its largest alternative. Either way, a parameter in
         // any member position can drive the size, so check every member.
@@ -605,7 +614,7 @@ pub fn check_type<'a>(
                 check_type(db, sf, span, *tp, seen, params);
             }
         }
-        TypeData::Slice(tp, _) | TypeData::Array(_, tp) => {
+        TypeData::Slice(tp, _) | TypeData::Array(_, tp) | TypeData::Ref(tp, _) => {
             check_type(db, sf, span, tp, seen, params);
         }
         TypeData::Tuple(tps) => {
@@ -652,11 +661,37 @@ pub struct FnSig<'db> {
     pub ret: TypeId<'db>,
 }
 
+/// A conversion the type checker generated for an expression used at a type
+/// different from its inferred type. The lowerer applies it to convert the
+/// value's representation.
+///
+/// The only representation-changing coercion is `&[N]T` -> `[]T`, which builds
+/// a slice header from a pointer. Everything else is
+/// [`CoercionKind::Identity`].
+#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
+pub enum CoercionKind {
+    /// No conversion needed: the value can be copied as-is.
+    Identity,
+    /// `&[N]T` -> `[]T`: keep the pointer and append the length `N`.
+    RefToSlice(u64),
+}
+
+impl CoercionKind {
+    /// Whether this coercion leaves the representation unchanged.
+    pub fn is_identity(&self) -> bool {
+        matches!(self, CoercionKind::Identity)
+    }
+}
+
 /// The outcome of type-checking one function (or top-level expression):
 /// every expression mapped to its (zonked) inferred type.
 #[derive(Debug, PartialEq, Clone, salsa::SalsaValue)]
 pub struct InferenceResult<'db> {
     pub type_map: HashMap<ExprId<'db>, TypeId<'db>>,
+    /// Expressions whose inferred type was coerced to a different type at a
+    /// use site (e.g. `&[N]T` implicitly cast to `[]T`), mapped to the
+    /// coercion target type and the conversion the lowerer must apply.
+    pub coercions: HashMap<ExprId<'db>, (TypeId<'db>, CoercionKind)>,
 }
 
 /// The mutable state of a single type-checking pass over one scope tree.
@@ -669,6 +704,9 @@ pub struct Env<'a> {
     unif_table: InPlaceUnificationTable<InferVar<'a>>,
     source: Source,
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
+    /// The target type and conversion of each expression that was coerced to
+    /// a different type at a use site (see [`InferenceResult::coercions`]).
+    coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
     db: &'a dyn Database,
     /// The type parameters of the generic function being checked, if any.
     /// Empty for ordinary functions: the erasure gate in [`Env::infer_expr`]
@@ -1029,6 +1067,17 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when dereferencing an expression that is not a one-element
+    /// pointer (`&T` / `&mut T`).
+    pub fn cannot_dereference(db: &dyn Database, span: Span, source: Source) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "this expression cannot be dereferenced".to_string(),
+        )
+    }
+
     /// Reported when an index expression's index is neither an integer nor a
     /// range.
     pub fn cannot_index_with(db: &dyn Database, span: Span, source: Source) -> Self {
@@ -1141,6 +1190,7 @@ impl<'a> Env<'a> {
             source,
             unif_table: InPlaceUnificationTable::new(),
             type_map: HashMap::new(),
+            coercions: HashMap::new(),
             db,
             type_params: vec![],
         }
@@ -1278,7 +1328,9 @@ impl<'a> Env<'a> {
             TypeData::Struct(fields) | TypeData::Variant(fields) => {
                 fields.iter().any(|(_, tp)| self.occurs_in(var, *tp, path))
             }
-            TypeData::Slice(tp, _) | TypeData::Array(_, tp) => self.occurs_in(var, tp, path),
+            TypeData::Slice(tp, _) | TypeData::Array(_, tp) | TypeData::Ref(tp, _) => {
+                self.occurs_in(var, tp, path)
+            }
             TypeData::Tuple(tps) => tps.iter().any(|tp| self.occurs_in(var, *tp, path)),
             TypeData::Fn(sig) => sig
                 .args
@@ -1291,9 +1343,9 @@ impl<'a> Env<'a> {
     }
 
     /// Checks that a value of type `from` can be used where `into` is
-    /// expected, unifying inference variables along the way.
+    /// expected, unifying inference variables along the way, and returns the
+    /// conversion the lowerer must apply (or `None` on a genuine mismatch).
     ///
-    /// Returns `false` on a genuine mismatch (the caller reports a diagnostic).
     /// `Error` types coerce into anything so that one error does not cascade
     /// into spurious follow-up errors. Function arguments are checked
     /// contravariantly and return types covariantly.
@@ -1302,7 +1354,12 @@ impl<'a> Env<'a> {
     /// [`TypeData::Var`]): a named type is only ever the same type as
     /// itself, never coerces *into* another type, but anything matching its
     /// definition coerces *into* it.
-    pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
+    ///
+    /// The returned coercion is [`CoercionKind::Identity`] unless the value's
+    /// representation must change (`&[N]T` -> `[]T`). Coercions behind a
+    /// pointer or slice must be identity: the lowerer cannot rewrite the
+    /// pointee or elements in place.
+    pub fn coerce_into(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> Option<CoercionKind> {
         let db = self.db;
         // Only inference variables are resolved here. Named types are
         // nominal, so `Var`s must stay visible to the match below;
@@ -1311,20 +1368,23 @@ impl<'a> Env<'a> {
         let from = self.resolve_infer(from);
         let into = self.resolve_infer(into);
         match (from.data(db), into.data(db)) {
-            (_, TypeData::Error) | (TypeData::Error, _) => true,
+            (_, TypeData::Error) | (TypeData::Error, _) => Some(CoercionKind::Identity),
             (TypeData::Infer(v1), TypeData::Infer(v2)) => {
-                self.unif_table.unify_var_var(v1, v2).is_ok()
+                self.unif_table.unify_var_var(v1, v2).ok()?;
+                Some(CoercionKind::Identity)
             }
 
-            (TypeData::Infer(var), _) => self.bind_var(var, into),
-            (_, TypeData::Infer(var)) => self.bind_var(var, from),
+            (TypeData::Infer(var), _) => self.bind_var(var, into).then_some(CoercionKind::Identity),
+            (_, TypeData::Infer(var)) => self.bind_var(var, from).then_some(CoercionKind::Identity),
 
             // A named type is nominal: it is only ever the same type as
             // itself, and it never coerces *into* another type — that would
             // be a downcast (a pointer used as an integer, one pointer as
             // another, a named struct as an anonymous one).
-            (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
-            (TypeData::Var(_), _) => false,
+            (TypeData::Var(id1), TypeData::Var(id2)) => {
+                (id1 == id2).then_some(CoercionKind::Identity)
+            }
+            (TypeData::Var(_), _) => None,
 
             // A generic instantiation is nominal like a named type: a
             // different constructor never matches, and it never coerces *into*
@@ -1337,14 +1397,16 @@ impl<'a> Env<'a> {
             // arguments from the argument types (`stack[i32]` against
             // `stack[T]` binds `T := i32`).
             (TypeData::App(id1, args1), TypeData::App(id2, args2)) => {
-                id1 == id2
-                    && args1.len() == args2.len()
-                    && args1
-                        .into_iter()
-                        .zip(args2)
-                        .all(|(t1, t2)| self.coerce_into(t1, t2) && self.coerce_into(t2, t1))
+                if id1 != id2 || args1.len() != args2.len() {
+                    return None;
+                }
+                for (t1, t2) in args1.into_iter().zip(args2) {
+                    self.coerce_into(t1, t2)?;
+                    self.coerce_into(t2, t1)?;
+                }
+                Some(CoercionKind::Identity)
             }
-            (TypeData::App(..), _) => false,
+            (TypeData::App(..), _) => None,
 
             // Coercion *into* a named type is one-way: anything matching its
             // definition coerces in — an integer into `type ptr = u64`, an
@@ -1359,17 +1421,21 @@ impl<'a> Env<'a> {
                     let def_data = def.data(db);
                     match (from_data, def_data) {
                         (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
-                            fields1.len() == fields2.len()
-                                && fields1
-                                    .into_iter()
-                                    .zip(fields2)
-                                    .all(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
+                            if fields1.len() != fields2.len() {
+                                return None;
+                            }
+                            for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
+                                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                                    return None;
+                                }
+                            }
+                            Some(CoercionKind::Identity)
                         }
                         _ => self.coerce_into(from, def),
                     }
                 }
                 // Unresolvable or cyclic; `check_type` already reported it.
-                None => false,
+                None => None,
             },
 
             // Coercion *into* a generic instantiation is one-way too: an
@@ -1381,55 +1447,124 @@ impl<'a> Env<'a> {
                     let def_data = def.data(db);
                     match (from_data, def_data) {
                         (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
-                            fields1.len() == fields2.len()
-                                && fields1
-                                    .into_iter()
-                                    .zip(fields2)
-                                    .all(|((_, tp1), (_, tp2))| self.coerce_into(tp1, tp2))
+                            if fields1.len() != fields2.len() {
+                                return None;
+                            }
+                            for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
+                                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                                    return None;
+                                }
+                            }
+                            Some(CoercionKind::Identity)
                         }
                         _ => self.coerce_into(from, def),
                     }
                 }
                 // Unresolvable, cyclic, or wrong arity; `check_type` already
                 // reported it.
-                None => false,
+                None => None,
             },
 
-            (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => tp1 == tp2,
-            (TypeData::Range, TypeData::Range) => true,
+            (TypeData::Primitive(tp1), TypeData::Primitive(tp2)) => {
+                (tp1 == tp2).then_some(CoercionKind::Identity)
+            }
+            (TypeData::Range, TypeData::Range) => Some(CoercionKind::Identity),
             (TypeData::Struct(fields1), TypeData::Struct(fields2)) => {
-                fields1.len() == fields2.len()
-                    && fields1
-                        .into_iter()
-                        .zip(fields2)
-                        .all(|((_, tp1), (_, tp2))| {
-                            self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
-                        })
+                if fields1.len() != fields2.len() {
+                    return None;
+                }
+                for ((_, tp1), (_, tp2)) in fields1.into_iter().zip(fields2) {
+                    if !self.coerce_into(tp1, tp2)?.is_identity() {
+                        return None;
+                    }
+                }
+                Some(CoercionKind::Identity)
             }
             // Two anonymous variants match when they have the same alternatives
             // in the same order: the tag names are part of a variant's identity
             // (they are what `match` dispatches on), so unlike struct fields
             // they are compared, not ignored.
             (TypeData::Variant(alts1), TypeData::Variant(alts2)) => {
-                alts1.len() == alts2.len()
-                    && alts1.into_iter().zip(alts2).all(|((n1, tp1), (n2, tp2))| {
-                        n1 == n2 && self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
-                    })
+                if alts1.len() != alts2.len() {
+                    return None;
+                }
+                for ((n1, tp1), (n2, tp2)) in alts1.into_iter().zip(alts2) {
+                    if n1 != n2 {
+                        return None;
+                    }
+                    self.coerce_into(tp1, tp2)?;
+                    self.coerce_into(tp2, tp1)?;
+                }
+                Some(CoercionKind::Identity)
             }
             (TypeData::Tuple(tps1), TypeData::Tuple(tps2)) => {
-                tps1.len() == tps2.len()
-                    && tps1
-                        .into_iter()
-                        .zip(tps2)
-                        .all(|(tp1, tp2)| self.coerce_into(tp1, tp2))
+                if tps1.len() != tps2.len() {
+                    return None;
+                }
+                for (tp1, tp2) in tps1.into_iter().zip(tps2) {
+                    if !self.coerce_into(tp1, tp2)?.is_identity() {
+                        return None;
+                    }
+                }
+                Some(CoercionKind::Identity)
             }
+            // Slices and one-element pointers follow the same mutability
+            // rules: `&mut T` coerces to `&T` (and `[]mut T` to `[]T`), and a
+            // mutable target requires the element/pointee to match in both
+            // directions. The element/pointee lives behind the capability, so
+            // its coercion must be representation-preserving.
             (TypeData::Slice(tp1, is_mut1), TypeData::Slice(tp2, is_mut2)) => {
-                (!is_mut2 || is_mut1)
-                    && self.coerce_into(tp1, tp2)
-                    && (!is_mut2 || self.coerce_into(tp2, tp1))
+                if is_mut2 && !is_mut1 {
+                    return None;
+                }
+                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                    return None;
+                }
+                if is_mut2 && !self.coerce_into(tp2, tp1)?.is_identity() {
+                    return None;
+                }
+                Some(CoercionKind::Identity)
+            }
+            (TypeData::Ref(tp1, is_mut1), TypeData::Ref(tp2, is_mut2)) => {
+                if is_mut2 && !is_mut1 {
+                    return None;
+                }
+                if !self.coerce_into(tp1, tp2)?.is_identity() {
+                    return None;
+                }
+                if is_mut2 && !self.coerce_into(tp2, tp1)?.is_identity() {
+                    return None;
+                }
+                Some(CoercionKind::Identity)
+            }
+            // A reference to a whole array implicitly casts to a slice of
+            // its elements: the pointer is kept and the length is the array
+            // length. Mutability follows the same rules as slices.
+            (TypeData::Ref(inner, is_mut1), TypeData::Slice(elem2, is_mut2)) => {
+                let n = match self.resolve(inner).data(db) {
+                    TypeData::Array(n, elem1) => {
+                        if is_mut2 && !is_mut1 {
+                            return None;
+                        }
+                        if !self.coerce_into(elem1, elem2)?.is_identity() {
+                            return None;
+                        }
+                        if is_mut2 && !self.coerce_into(elem2, elem1)?.is_identity() {
+                            return None;
+                        }
+                        n
+                    }
+                    _ => return None,
+                };
+                Some(CoercionKind::RefToSlice(n as u64))
             }
             (TypeData::Array(n1, tp1), TypeData::Array(n2, tp2)) => {
-                n1 == n2 && self.coerce_into(tp1, tp2) && self.coerce_into(tp2, tp1)
+                if n1 != n2 {
+                    return None;
+                }
+                self.coerce_into(tp1, tp2)?;
+                self.coerce_into(tp2, tp1)?;
+                Some(CoercionKind::Identity)
             }
             (
                 TypeData::Fn(FnSig {
@@ -1444,7 +1579,7 @@ impl<'a> Env<'a> {
                 }),
             ) => {
                 if params1.len() != params2.len() {
-                    return false;
+                    return None;
                 }
                 let subst = Subst::new(
                     params1,
@@ -1453,14 +1588,16 @@ impl<'a> Env<'a> {
                         .map(|p| TypeId::new(db, TypeData::Var(*p)))
                         .collect::<Vec<_>>(),
                 );
-                args1.len() == args2.len()
-                    && args1
-                        .into_iter()
-                        .zip(args2)
-                        .all(|(arg1, arg2)| self.coerce_into(arg2, subst.mk(db, arg1)))
-                    && self.coerce_into(subst.mk(db, ret1), ret2)
+                if args1.len() != args2.len() {
+                    return None;
+                }
+                for (arg1, arg2) in args1.into_iter().zip(args2) {
+                    self.coerce_into(arg2, subst.mk(db, arg1))?;
+                }
+                self.coerce_into(subst.mk(db, ret1), ret2)?;
+                Some(CoercionKind::Identity)
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -1696,7 +1833,10 @@ impl<'a> Env<'a> {
                 if let Some(el) = el {
                     self.check_expr(el, tp, false);
                 } else {
-                    if !self.coerce_into(tp, TypeData::Tuple(vec![]).wrap(db)) {
+                    if self
+                        .coerce_into(tp, TypeData::Tuple(vec![]).wrap(db))
+                        .is_none()
+                    {
                         Diagnostic::missing_else_branch(db, e.span(db), tp, self.source)
                             .accumulate(db)
                     }
@@ -1722,17 +1862,28 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(e) => {
                 let (tp, is_mut) = self.infer_expr(e);
-                // `&e` creates a capability (a slice-like reference) to `e`:
-                // over the whole array for `[N; T]`, or over a single element
-                // otherwise. Mutability is inherited from the place. The
-                // capability's length is materialized by the lowerer, which
-                // sees the zonked (alias-expanded) type.
-                let cap = match self.resolve(tp).data(db) {
+                // `&e` takes the address of `e`, yielding `&T` / `&mut T`.
+                // This applies uniformly to slices (`&[]T` is a reference
+                // to the slice header, distinct from `[]T`), whole arrays
+                // (`&[N]T`, which can be implicitly cast to `[]T`), and
+                // single elements or fields (`&T`). Mutability is inherited
+                // from the place.
+                let result = match self.resolve(tp).data(db) {
                     TypeData::Error => TypeData::Error.wrap(db),
-                    TypeData::Array(_, elem) => TypeData::Slice(elem, is_mut).wrap(db),
-                    _ => TypeData::Slice(tp, is_mut).wrap(db),
+                    _ => TypeData::Ref(tp, is_mut).wrap(db),
                 };
-                (cap, false)
+                (result, false)
+            }
+            ExprData::Deref(e) => {
+                let (tp, _) = self.infer_expr(e);
+                match self.resolve(tp).data(db) {
+                    TypeData::Ref(inner, is_mut) => (inner, is_mut),
+                    TypeData::Error => (TypeData::Error.wrap(db), true),
+                    _ => {
+                        Diagnostic::cannot_dereference(db, e.span(db), self.source).accumulate(db);
+                        (TypeData::Error.wrap(db), true)
+                    }
+                }
             }
             ExprData::Tuple(exprs) => {
                 let tps = exprs.into_iter().map(|e| self.infer_expr(e).0).collect();
@@ -1956,10 +2107,30 @@ impl<'a> Env<'a> {
                     // the same element type.
                     (TypeData::Array(_, elem_from), TypeData::Slice(elem_to, _))
                     | (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
-                        if self.coerce_into(elem_from, elem_to)
-                            && self.coerce_into(elem_to, elem_from) =>
+                        if self.coerce_into(elem_from, elem_to).is_some()
+                            && self.coerce_into(elem_to, elem_from).is_some() =>
                     {
                         tp
+                    }
+                    // One-element pointers convert to any other pointer type.
+                    (TypeData::Ref(..), TypeData::Ref(..)) => tp,
+                    // A reference to a whole array casts to a slice of its
+                    // elements: keep the pointer and take the length from the
+                    // array type.
+                    (TypeData::Ref(inner, _), TypeData::Slice(elem_to, _)) => {
+                        match self.resolve(inner).data(db) {
+                            TypeData::Array(_, elem_from)
+                                if self.coerce_into(elem_from, elem_to).is_some()
+                                    && self.coerce_into(elem_to, elem_from).is_some() =>
+                            {
+                                tp
+                            }
+                            _ => {
+                                Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
+                                    .accumulate(db);
+                                TypeData::Error.wrap(db)
+                            }
+                        }
                     }
                     // An unresolved literal (numeric or float inference
                     // variable) can be cast to any primitive; it picks its
@@ -2108,10 +2279,17 @@ impl<'a> Env<'a> {
             }
         } else {
             let (tp_inferred, mut_inferred) = self.infer_expr(e);
-            let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
+            let coercion = self.coerce_into(tp_inferred, tp);
+            let ok = coercion.is_some() && (!exp_mut || mut_inferred);
             if !ok {
                 Diagnostic::type_mismatch(self.db, e.span(self.db), tp, tp_inferred, self.source)
                     .accumulate(self.db);
+            } else if let Some(kind) = coercion
+                && !kind.is_identity()
+            {
+                // Remember the conversion so the lowerer can emit it (e.g.
+                // `&[N]T` -> `[]T`).
+                self.coercions.insert(e, (tp, kind));
             }
             ok
         }
@@ -2235,7 +2413,19 @@ impl<'a> Env<'a> {
         for tp in type_map.values_mut() {
             *tp = self.zonk(*tp);
         }
-        InferenceResult { type_map }
+        let mut coercions = HashMap::new();
+        for (e, (tp, kind)) in self.coercions.clone() {
+            let to = self.zonk(tp);
+            if let Some(from) = type_map.get(&e).copied()
+                && from != to
+            {
+                coercions.insert(e, (to, kind));
+            }
+        }
+        InferenceResult {
+            type_map,
+            coercions,
+        }
     }
 
     /// Recursively replaces inference variables inside `tp` with concrete
@@ -2285,6 +2475,7 @@ impl<'a> Env<'a> {
             TypeData::Slice(elem_tp, is_mut) => {
                 TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
             }
+            TypeData::Ref(elem_tp, is_mut) => TypeData::Ref(self.zonk(elem_tp), is_mut).wrap(db),
             TypeData::Tuple(tps) => {
                 TypeData::Tuple(tps.into_iter().map(|tp| self.zonk(tp)).collect()).wrap(db)
             }

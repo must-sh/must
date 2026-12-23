@@ -131,11 +131,18 @@ pub enum ExprData<'db> {
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
 
-    /// `&e` — creates a capability (a bounds-checked reference) to `e`.
-    /// Must has no borrow checker, so this is plain address-of, not a
-    /// Rust-style borrow. The result is a slice-like capability: over the
-    /// whole array for `[N; T]`, or over a single element otherwise.
+    /// `&e` — takes the address of `e`, creating a one-element pointer
+    /// (`&T` / `&mut T`). Must has no borrow checker, so this is plain
+    /// address-of, not a Rust-style borrow. Taking the address of a whole
+    /// array `[N]T` yields `&[N]T` (which can be implicitly cast to `[]T`),
+    /// taking the address of a slice yields `&[]T` (a reference to the
+    /// slice, distinct from the slice itself), and taking the address of an
+    /// element or field yields `&T`.
     AddressOf(ExprId<'db>),
+
+    /// `*e` — dereferences a one-element pointer (`&T` / `&mut T`), yielding
+    /// the pointed-to place.
+    Deref(ExprId<'db>),
 
     Tuple(Vec<ExprId<'db>>),
     /// `e1; e2` — evaluate `e1` for effect, then `e2`.

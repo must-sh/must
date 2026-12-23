@@ -1,10 +1,11 @@
-# `&expr` creates a capability (issue #26): over a single element for
-# non-arrays, so `x[0]` reads and writes the pointed-to value. This
-# replaces the old `*mut T` parameter and `*expr` dereference.
-fn swap(x: []mut i32, y: []mut i32) {
-    let tmp = x[0] in
-    x[0] = y[0];
-    y[0] = tmp
+# `&expr` creates a one-element pointer (issue #40): `&T` / `&mut T`,
+# and `*expr` dereferences it. Taking the address of a slice is a no-op;
+# taking the address of a whole array yields `&[N]T`, which implicitly
+# casts to `[]T` when a slice is expected.
+fn swap(x: &mut i32, y: &mut i32) {
+    let tmp = *x in
+    *x = *y;
+    *y = tmp
 }
 
 fn main() -> i32 {

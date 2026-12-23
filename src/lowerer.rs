@@ -16,7 +16,7 @@ use crate::{
     driver::type_check_func,
     input::Source,
     resolve::{self, Item},
-    tp::{self, TypeData, TypeId, struct_fields},
+    tp::{self, CoercionKind, TypeData, TypeId, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -154,11 +154,17 @@ pub struct Builder<'a> {
     /// Inferred type of every expression in this function, computed once up
     /// front (the type checker is salsa-memoized, so this is cheap).
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
+    /// Expressions coerced to a different type at a use site (e.g. `&[N]T`
+    /// implicitly cast to `[]T`), mapped to the coercion target type and the
+    /// conversion to apply.
+    coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(db: &'a dyn Database, func: ast::FnDef<'a>) -> Self {
-        let type_map = type_check_func(db, func).type_map.clone();
+        let result = type_check_func(db, func);
+        let type_map = result.type_map.clone();
+        let coercions = result.coercions.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -168,6 +174,7 @@ impl<'a> Builder<'a> {
             func,
             source: func.sf(db),
             type_map,
+            coercions,
         }
     }
 
@@ -194,9 +201,23 @@ impl<'a> Builder<'a> {
         self.get_tp(e).layout(self.db, self.source)
     }
 
+    /// The type an expression is lowered as: its coercion target if it was
+    /// coerced at a use site, otherwise its inferred type.
+    pub fn get_coerced_tp(&self, e: ExprId<'a>) -> TypeId<'a> {
+        self.coercions
+            .get(&e)
+            .map(|(to, _)| *to)
+            .unwrap_or_else(|| self.get_tp(e))
+    }
+
+    /// The memory layout of the type an expression is lowered as.
+    pub fn get_coerced_layout_of_expr(&self, e: ExprId<'a>) -> bytecode::Layout {
+        self.get_coerced_tp(e).layout(self.db, self.source)
+    }
+
     /// Lowers `e` into a fresh stack slot and returns that slot.
     pub fn lower_into_tmp(&mut self, e: ExprId<'a>) -> Place {
-        let tp = self.get_tp(e);
+        let tp = self.get_coerced_tp(e);
         let x = self.new_tmp_var(tp);
         self.lower(e, x);
         x
@@ -206,6 +227,17 @@ impl<'a> Builder<'a> {
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
+        if let Some((to, _)) = self.coercions.get(&e).cloned() {
+            let tmp = self.new_tmp_var(to);
+            self.lower(e, tmp);
+            return tmp;
+        }
+        self.lower_place_raw(e)
+    }
+
+    /// The raw place lowering behind [`Builder::lower_place`], ignoring any
+    /// coercion recorded on `e` itself.
+    fn lower_place_raw(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
             ExprData::Var(x) => self.get_var(x),
@@ -224,6 +256,13 @@ impl<'a> Builder<'a> {
             ExprData::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
                 self.lower_place(e2)
+            }
+            ExprData::Deref(expr) => {
+                let id = self.lower_into_tmp(expr).as_local_id().unwrap();
+                Place::Ref {
+                    local_id: id,
+                    offset: 0,
+                }
             }
             ExprData::Index(e1, e2) => match self.get_tp(e2).data(self.db) {
                 TypeData::Primitive(_) => {
@@ -262,8 +301,26 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Lowers `e`, storing its value into `dest`.
+    /// Lowers `e`, storing its value into `dest`, applying any coercion
+    /// recorded on `e` first.
     pub fn lower(&mut self, e: ExprId<'a>, dest: Place) {
+        if let Some((_, CoercionKind::RefToSlice(n))) = self.coercions.get(&e).cloned() {
+            // `&[N]T` -> `[]T`: keep the pointer and append the length.
+            let from = self.get_tp(e);
+            let tmp = self.new_tmp_var(from);
+            self.lower_raw(e, tmp);
+            tmp.load(self, bytecode::Type::UInt64);
+            dest.store(self);
+            self.push_inst(Inst::PushInt(n, bytecode::Type::UInt64));
+            dest.add_offset(8).store(self);
+            return;
+        }
+        self.lower_raw(e, dest);
+    }
+
+    /// Lowers `e`, storing its value into `dest`, without applying any
+    /// coercion recorded on `e` itself.
+    fn lower_raw(&mut self, e: ExprId<'a>, dest: Place) {
         match e.data(self.db) {
             ExprData::Int(n) => {
                 let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
@@ -293,7 +350,7 @@ impl<'a> Builder<'a> {
                 let x = self.lower_into_tmp(e1);
                 let y = self.lower_into_tmp(e2);
 
-                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
+                let tp = self.get_coerced_layout_of_expr(e1).as_primitive().unwrap();
 
                 x.load(self, tp);
                 y.load(self, tp);
@@ -304,7 +361,7 @@ impl<'a> Builder<'a> {
             ExprData::Unop(op, e1) => {
                 let x = self.lower_into_tmp(e1);
 
-                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
+                let tp = self.get_coerced_layout_of_expr(e1).as_primitive().unwrap();
 
                 x.load(self, tp);
                 self.push_inst(Inst::Unop(op, tp));
@@ -343,7 +400,7 @@ impl<'a> Builder<'a> {
                 };
 
                 for arg in args.into_iter() {
-                    let layout = &self.get_layout_of_expr(arg);
+                    let layout = self.get_coerced_layout_of_expr(arg);
                     let place = self.lower_into_tmp(arg);
                     match layout.abi() {
                         bytecode::Abi::Unit => (),
@@ -431,17 +488,17 @@ impl<'a> Builder<'a> {
                 self.lower(e2, dest);
             }
             ExprData::AddressOf(e) => {
-                // `&e` creates a capability: the place's address plus its
-                // length. Arrays yield a capability over all `n` elements;
-                // anything else yields one over a single element.
-                let len = match self.get_tp(e).data(self.db) {
-                    TypeData::Array(n, _) => n as u64,
-                    _ => 1,
-                };
+                // `&e` takes the address of `e`, yielding a plain pointer:
+                // `&T` / `&mut T` (including `&[]T` for a slice and `&[N]T`
+                // for a whole array, which the coercion machinery turns into
+                // `[]T` when needed).
                 self.lower_place(e).leave_addr(self);
                 dest.store(self);
-                self.push_inst(Inst::PushInt(len, bytecode::Type::UInt64));
-                dest.add_offset(8).store(self);
+            }
+            ExprData::Deref(_) => {
+                let layout = self.get_layout_of_expr(e);
+                let src = self.lower_place_raw(e);
+                src.copy_to(self, dest, &layout);
             }
             ExprData::Tuple(exprs) => {
                 let fields = match self.get_layout_of_expr(e).fields {
@@ -509,7 +566,7 @@ impl<'a> Builder<'a> {
             }
             ExprData::Field(_, _) => {
                 let layout = &self.get_layout_of_expr(e);
-                let src = self.lower_place(e);
+                let src = self.lower_place_raw(e);
                 src.copy_to(self, dest, layout);
             }
             ExprData::Array(exprs) => {
@@ -588,6 +645,24 @@ impl<'a> Builder<'a> {
                     // slices share their layout.
                     (TypeData::Slice(..), TypeData::Slice(..)) => {
                         self.lower(expr, dest);
+                    }
+                    // Pointer-to-pointer casts copy the value unchanged:
+                    // all one-element pointers are plain 64-bit pointers.
+                    (TypeData::Ref(..), TypeData::Ref(..)) => {
+                        self.lower(expr, dest);
+                    }
+                    // A reference to a whole array casts to a slice: keep the
+                    // pointer and take the length from the array type.
+                    (TypeData::Ref(inner, _), TypeData::Slice(..)) => {
+                        let n = match inner.data(self.db) {
+                            TypeData::Array(n, _) => n,
+                            _ => unreachable!("type checker rejected this cast"),
+                        };
+                        let src = self.lower_into_tmp(expr);
+                        src.load(self, bytecode::Type::UInt64);
+                        dest.store(self);
+                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                        dest.add_offset(8).store(self);
                     }
                     // An array smart-casts to a slice: a pointer to its
                     // first element plus its length.

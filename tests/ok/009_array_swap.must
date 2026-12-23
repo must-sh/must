@@ -2,10 +2,10 @@ type ptr[T] = u64
 
 extern fn printf(s: ptr[u8], n: i64)
 
-fn swap(x: []mut i64, y: []mut i64) {
-    let tmp = x[0] in
-    x[0] = y[0];
-    y[0] = tmp
+fn swap(x: &mut i64, y: &mut i64) {
+    let tmp = *x in
+    *x = *y;
+    *y = tmp
 }
 
 fn main() -> i64 {
