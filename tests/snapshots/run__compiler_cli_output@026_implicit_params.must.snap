@@ -1,0 +1,33 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/026_implicit_params.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 0
+
+--- BINARY STDOUT ---
+15
+7
+95
+1314
+42
+1
+7
+6
+1
+8
+9
+6
+6
+10
+5
+7
+2
+33

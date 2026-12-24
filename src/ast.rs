@@ -69,6 +69,26 @@ pub struct TypeDef<'db> {
     pub sf: Source,
 }
 
+/// One parameter of a function definition: its binding pattern, its type, and
+/// whether it is *implicit* (`~name: T`). Implicit parameters are passed
+/// automatically at call sites, resolved by type from the enclosing scopes
+/// (issue #45); they are ordinary runtime parameters otherwise.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct FnParam<'db> {
+    pub pat: PatternId<'db>,
+    pub tp: TypeId<'db>,
+    pub implicit: bool,
+}
+
+/// One argument at a call site: either a positional argument or an explicit
+/// implicit argument (`~name = expr`).
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct CallArg<'db> {
+    /// `Some(name)` for `~name = expr`; `None` for a positional argument.
+    pub implicit_name: Option<Ident<'db>>,
+    pub expr: ExprId<'db>,
+}
+
 /// A function definition. `is_ext` marks `extern` functions, which may lack
 /// a body (in which case they are only declared/imported from the C side).
 ///
@@ -88,7 +108,7 @@ pub struct FnDef<'db> {
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
-    pub args: Vec<(PatternId<'db>, TypeId<'db>)>,
+    pub args: Vec<FnParam<'db>>,
     #[returns(clone)]
     pub ret: Option<TypeId<'db>>,
     #[returns(clone)]
@@ -125,8 +145,9 @@ pub enum ExprData<'db> {
     /// type arguments: `callee::[i64](args)`. The parser produces this from
     /// the `::` type-application syntax; an empty `type_args` is an ordinary
     /// call. Type arguments only make sense on generic function calls,
-    /// which the type checker enforces.
-    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<ExprId<'db>>),
+    /// which the type checker enforces. Arguments may be positional or
+    /// explicit implicit arguments (`~name = expr`, issue #45).
+    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<CallArg<'db>>),
     If(ExprId<'db>, ExprId<'db>, Option<ExprId<'db>>),
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),

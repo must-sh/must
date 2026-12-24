@@ -16,7 +16,7 @@ use crate::{
     driver::type_check_func,
     input::Source,
     resolve::{self, Item},
-    tp::{self, CoercionKind, TypeData, TypeId, struct_fields},
+    tp::{self, CoercionKind, ImplicitKind, ResolvedCallArg, TypeData, TypeId, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -158,6 +158,8 @@ pub struct Builder<'a> {
     /// implicitly cast to `[]T`), mapped to the coercion target type and the
     /// conversion to apply.
     coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
+    /// Resolved call arguments, in parameter order (issue #45).
+    call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
 }
 
 impl<'a> Builder<'a> {
@@ -165,6 +167,7 @@ impl<'a> Builder<'a> {
         let result = type_check_func(db, func);
         let type_map = result.type_map.clone();
         let coercions = result.coercions.clone();
+        let call_args = result.call_args.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -175,6 +178,7 @@ impl<'a> Builder<'a> {
             source: func.sf(db),
             type_map,
             coercions,
+            call_args,
         }
     }
 
@@ -399,9 +403,17 @@ impl<'a> Builder<'a> {
                     }
                 };
 
-                for arg in args.into_iter() {
-                    let layout = self.get_coerced_layout_of_expr(arg);
-                    let place = self.lower_into_tmp(arg);
+                // The type checker resolved implicit arguments (issue #45)
+                // and recorded the full argument list in parameter order.
+                let resolved_args: Vec<ResolvedCallArg> = match self.call_args.get(&e) {
+                    Some(resolved) => resolved.clone(),
+                    None => args
+                        .into_iter()
+                        .map(|arg| ResolvedCallArg::Expr(arg.expr))
+                        .collect(),
+                };
+                for arg in resolved_args {
+                    let (place, layout) = self.lower_resolved_arg(&arg);
                     match layout.abi() {
                         bytecode::Abi::Unit => (),
                         bytecode::Abi::Scalar(tp) => {
@@ -764,6 +776,64 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Lowers one resolved call argument into a temporary slot, returning
+    /// the slot and its layout. Explicit arguments go through the ordinary
+    /// expression lowering (including any recorded coercion); implicit
+    /// arguments are loaded from the variable or field the type checker
+    /// resolved them to, applying the coercion to the parameter type.
+    fn lower_resolved_arg(&mut self, arg: &ResolvedCallArg<'a>) -> (Place, bytecode::Layout) {
+        match arg {
+            ResolvedCallArg::Expr(e) => {
+                let layout = self.get_coerced_layout_of_expr(*e);
+                let place = self.lower_into_tmp(*e);
+                (place, layout)
+            }
+            ResolvedCallArg::Implicit { kind, tp, coercion } => {
+                let layout = tp.layout(self.db, self.source);
+                let place = self.new_tmp_var(*tp);
+                if matches!(layout.abi(), bytecode::Abi::Unit) {
+                    return (place, layout);
+                }
+                let src = match kind {
+                    ImplicitKind::Var(x) => {
+                        // A top-level function is a value, not a place: its
+                        // pointer is materialized directly (mirroring
+                        // `ExprData::Var` lowering).
+                        if let Some(name) = self.top_level_fn(*x) {
+                            self.push_inst(Inst::FnAddr(name));
+                            place.store(self);
+                            return (place, layout);
+                        }
+                        self.get_var(*x)
+                    }
+                    ImplicitKind::Field {
+                        base,
+                        base_tp,
+                        field,
+                    } => {
+                        let base_place = self.get_var(*base);
+                        let offset = self.get_offset(*base_tp, *field);
+                        base_place.add_offset(offset)
+                    }
+                };
+                match coercion {
+                    CoercionKind::Identity => {
+                        src.copy_to(self, place, &layout);
+                    }
+                    CoercionKind::RefToSlice(n) => {
+                        // `&[N]T` -> `[]T`: keep the pointer and append the
+                        // length.
+                        src.load(self, bytecode::Type::UInt64);
+                        place.store(self);
+                        self.push_inst(Inst::PushInt(*n, bytecode::Type::UInt64));
+                        place.add_offset(8).store(self);
+                    }
+                }
+                (place, layout)
+            }
+        }
+    }
+
     /// The byte offset of a field within values of type `tp`. Only struct
     /// types and the synthetic `len` field of slices are supported.
     ///
@@ -879,7 +949,8 @@ impl<'a> Builder<'a> {
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
-        for (arg, tp) in self.func.args(self.db).into_iter().rev() {
+        for param in self.func.args(self.db).into_iter().rev() {
+            let tp = param.tp;
             let layout = {
                 let this = &self;
                 tp.layout(this.db, self.source)
@@ -890,11 +961,11 @@ impl<'a> Builder<'a> {
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
                     tmp.store(&mut self);
-                    self.lower_pat(arg, tp, tmp)
+                    self.lower_pat(param.pat, tp, tmp)
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower_pat(arg, tp, place)
+                    self.lower_pat(param.pat, tp, place)
                 }
             }
             args.push(layout);

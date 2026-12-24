@@ -97,7 +97,8 @@ pub fn type_check_func<'db>(
     // position, reported once each (a parameter used as both an argument
     // and the return type would otherwise be reported twice).
     let mut erased_params: Vec<ast::Ident> = vec![];
-    for (arg, tp) in func.args(db) {
+    for param in func.args(db) {
+        let tp = param.tp;
         // Validate source-level type names in the signature; undefined or
         // cyclic ones are reported here rather than crashing layout later.
         tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &params);
@@ -106,7 +107,17 @@ pub fn type_check_func<'db>(
         {
             erased_params.push(param);
         }
-        let bindings = env.check_pat(arg, tp);
+        // An implicit parameter is passed by name at call sites, so it must
+        // be a simple variable binding (or `_` for an unnamed one).
+        if param.implicit
+            && !matches!(
+                param.pat.data(db),
+                ast::PatternData::Var(_, _) | ast::PatternData::Wildcard
+            )
+        {
+            Diagnostic::implicit_param_pattern(db, param.pat.span(db), func.sf(db)).accumulate(db);
+        }
+        let bindings = env.check_pat(param.pat, tp);
         env.extend(bindings);
     }
     let ret_tp = resolve::parse_fn_signature(db, func).ret;
