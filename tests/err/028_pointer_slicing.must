@@ -1,0 +1,12 @@
+# Pointers do not carry a length, so they cannot be sliced with a range.
+fn bad_ptr[T](p: &mut T, i: u64) -> []mut T {
+    p[0..i]
+}
+
+fn bad_ref_to_array(p: &mut [4]i64) -> []mut i64 {
+    p[0..2]
+}
+
+fn main() -> i64 {
+    0
+}

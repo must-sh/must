@@ -1,0 +1,36 @@
+# Casting a `{ ptr, len }` struct to a slice reinterprets the struct as the
+# slice header. The pointer's mutability selects `[]T` or `[]mut T`.
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+type RawI64 = .{ ptr: &mut i64, len: u64 }
+
+fn make_slice[T](p: &mut T, n: u64) -> []mut T {
+    .{ ptr = p, len = n } as []mut T
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = [10, 20, 30, 40] in
+    let p = &arr[1] in
+    let s = .{ ptr = p, len = 3 } as []mut i64 in
+    printf(fmt, s[0]);
+    printf(fmt, s[2]);
+    printf(fmt, s.len as i64);
+    let mut total = 0 in
+    let mut i = 0 in
+    while i < s.len {
+        total = total + s[i];
+        i = i + 1
+    };
+    printf(fmt, total);
+    let imm = [1, 2, 3] in
+    let ip = &imm[0] in
+    let is = .{ ptr = ip, len = 2 } as []i64 in
+    printf(fmt, is[0] + is[1]);
+    let gs = make_slice(&arr[0], 4) in
+    printf(fmt, gs[3]);
+    let rs = RawI64 .{ ptr = p, len = 2 } as []mut i64 in
+    printf(fmt, rs[1]);
+    0
+}

@@ -1,0 +1,22 @@
+# Indexing one-element pointers: `p[i]` reads the i-th element at
+# `p + i * size`. A pointer to an array indexes that array's elements.
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = [10, 20, 30, 40] in
+    let p = &arr[0] in
+    printf(fmt, p[0]);
+    printf(fmt, p[2]);
+    let r = &arr in
+    printf(fmt, r[1]);
+    let mut total = 0 in
+    let mut i = 0 in
+    while i < 4 {
+        total = total + p[i];
+        i = i + 1
+    };
+    printf(fmt, total);
+    0
+}

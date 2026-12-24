@@ -1,0 +1,238 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/027_array_repeat.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: [4]i64 (size 32, align 8)
+  var $6: i64
+  var $7: [4]i64 (size 32, align 8)
+  var $8: ()
+  var $9: u64
+  var $10: i64
+  var $11: u64
+  var $12: u64
+  var $13: ()
+  var $14: u64
+  var $15: i64
+  var $16: u64
+  var $17: u64
+  var $18: ()
+  var $19: u64
+  var $20: u64
+  var $21: u64
+  var $22: ()
+  var $23: u64
+  var $24: i64
+  var $25: u8
+  var $26: u64
+  var $27: u64
+  var $28: u64
+  var $29: {+0: i64, +8: u8} (size 16, align 8)
+  var $30: u64
+  var $31: i64
+  var $32: u8
+  var $33: ()
+  var $34: u64
+  var $35: i64
+  var $36: i64
+  var $37: i64
+  var $38: i64
+  var $39: u64
+  var $40: i64
+  var $41: u8
+  var $42: u64
+  var $43: i64
+  var $44: i64
+  var $45: u8
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 5 i64
+    set $6 +0
+    addr $5 +0
+    addr $6 +0
+    memcpy 8, 8
+    addr $5 +8
+    addr $6 +0
+    memcpy 8, 8
+    addr $5 +16
+    addr $6 +0
+    memcpy 8, 8
+    addr $5 +24
+    addr $6 +0
+    memcpy 8, 8
+    addr $7 +0
+    addr $5 +0
+    memcpy 32, 8
+    addr $9 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $9 +0 u64
+    addr $7 +0
+    push 0 u64
+    set $11 +0
+    get $11 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $12 +0
+    addr $10 +0
+    get $12 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $10 +0 i64
+    call "printf"
+    addr $14 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $14 +0 u64
+    addr $7 +0
+    push 3 u64
+    set $16 +0
+    get $16 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $17 +0
+    addr $15 +0
+    get $17 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $15 +0 i64
+    call "printf"
+    global "BUF"
+    set $19 +0
+    get $19 +0 u64
+    push 0 i64
+    capoffset
+    push 2 u64
+    set $20 +0
+    get $20 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $21 +0
+    push 11 u8
+    get $21 +0 u64
+    store +0
+    addr $23 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $23 +0 u64
+    global "BUF"
+    set $26 +0
+    get $26 +0 u64
+    push 0 i64
+    capoffset
+    push 2 u64
+    set $27 +0
+    get $27 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $28 +0
+    addr $25 +0
+    get $28 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $25 +0 u8
+    cast u8 -> i64
+    set $24 +0
+    get $24 +0 i64
+    call "printf"
+    global "TUP"
+    set $30 +0
+    addr $29 +0
+    get $30 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 16, 8
+    addr $31 +0
+    addr $29 +0
+    memcpy 8, 8
+    addr $32 +0
+    addr $29 +8
+    memcpy 1, 1
+    addr $34 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $34 +0 u64
+    global "PAIR"
+    set $39 +0
+    addr $38 +0
+    get $39 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    global "PAIR"
+    set $42 +0
+    addr $41 +0
+    get $42 +0 u64
+    push 8 i64
+    capoffset
+    memcpy 1, 1
+    get $41 +0 u8
+    cast u8 -> i64
+    set $40 +0
+    get $38 +0 i64
+    get $40 +0 i64
+    add i64
+    set $37 +0
+    addr $43 +0
+    addr $31 +0
+    memcpy 8, 8
+    get $37 +0 i64
+    get $43 +0 i64
+    add i64
+    set $36 +0
+    addr $45 +0
+    addr $32 +0
+    memcpy 1, 1
+    get $45 +0 u8
+    cast u8 -> i64
+    set $44 +0
+    get $36 +0 i64
+    get $44 +0 i64
+    add i64
+    set $35 +0
+    get $35 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+extern "printf": fn(u64, i64) -> ()
+static mut "BUF" = <8 bytes>
+static "PAIR" = <16 bytes>
+static "TUP" = <16 bytes>
+
+--- COMPILER STDERR ---

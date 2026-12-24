@@ -605,14 +605,8 @@ fn "main":
     set $25 +0
     push 4 u64
     set $25 +8
-    get $25 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $24 +0
     get $25 +8 u64
-    get $25 +0 u64
-    sub u64
     set $24 +8
     addr $26 +0
     addr $24 +0
@@ -671,14 +665,8 @@ fn "main":
     set $44 +0
     push 2 u64
     set $44 +8
-    get $44 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $43 +0
     get $44 +8 u64
-    get $44 +0 u64
-    sub u64
     set $43 +8
     addr $45 +0
     addr $43 +0
@@ -756,14 +744,8 @@ fn "main":
     set $65 +0
     push 2 u64
     set $65 +8
-    get $65 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $64 +0
     get $65 +8 u64
-    get $65 +0 u64
-    sub u64
     set $64 +8
     addr $66 +0
     addr $64 +0
@@ -820,14 +802,8 @@ fn "main":
     set $80 +0
     push 2 u64
     set $80 +8
-    get $80 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $79 +0
     get $80 +8 u64
-    get $80 +0 u64
-    sub u64
     set $79 +8
     addr $81 +0
     addr $79 +0
@@ -933,14 +909,8 @@ fn "main":
     set $111 +0
     push 2 u64
     set $111 +8
-    get $111 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $110 +0
     get $111 +8 u64
-    get $111 +0 u64
-    sub u64
     set $110 +8
     addr $112 +0
     addr $110 +0

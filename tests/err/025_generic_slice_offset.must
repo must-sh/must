@@ -1,0 +1,9 @@
+# A slice of a generic element type cannot be offset by a non-zero range
+# start: the element size is erased.
+fn bad_slice[T](s: []mut T, i: u64) -> []mut T {
+    s[1..i]
+}
+
+fn main() -> i64 {
+    0
+}

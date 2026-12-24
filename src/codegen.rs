@@ -20,7 +20,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
 
-use crate::{bytecode, eval};
+use crate::bytecode;
 
 impl bytecode::Type {
     /// Maps a bytecode primitive type to its Cranelift IR type.
@@ -206,8 +206,8 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
         lowerer.declare_fn(name.clone(), sig, Linkage::Import);
     }
 
-    for (name, (val, is_mut)) in &statics {
-        lowerer.define_global(name.clone(), *is_mut, val, Linkage::Export);
+    for (name, st) in &statics {
+        lowerer.define_global(name.clone(), st, Linkage::Export);
     }
 
     for (name, f) in funcs {
@@ -252,11 +252,15 @@ impl Lowerer {
     }
 
     /// Defines a global variable with statically evaluated contents.
-    fn define_global(&mut self, name: String, is_mut: bool, val: &eval::Value, linkage: Linkage) {
-        let id = self.m.declare_data(&name, linkage, is_mut, false).unwrap();
+    fn define_global(&mut self, name: String, st: &bytecode::Static, linkage: Linkage) {
+        let id = self
+            .m
+            .declare_data(&name, linkage, st.is_mut, false)
+            .unwrap();
         self.global_map.insert(name, id);
         let mut data_desc = cranelift_module::DataDescription::new();
-        data_desc.define(val.as_bytes());
+        data_desc.define(st.value.as_bytes());
+        data_desc.set_align(st.align.max(1) as u64);
         self.m.define_data(id, &data_desc).unwrap();
     }
 

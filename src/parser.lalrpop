@@ -304,7 +304,12 @@ Expr40Data: ExprData<'db> = {
     <e1: Expr40> "[" <e2: Expr0> "]" => ExprData::Index(e1, e2),
     <id: Ident> ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(Some(id), fields),
     ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(None, fields),
-    "[" <exprs: CommaSep<Expr0>> "]" => ExprData::Array(exprs),
+    // Array elements use `Expr3` (which excludes `let` and `;` sequences) so
+    // that `[e; N]` is unambiguous: a `;` after an element can only start an
+    // array repeat. Parenthesize a `let` or sequence inside an element.
+    "[" <exprs: CommaSep<Expr3>> "]" => ExprData::Array(exprs),
+    // Array repeat: `[e; N]` builds an array of `N` copies of `e`.
+    "[" <e: Expr3> ";" <n: IntNum> "]" => ExprData::ArrayRepeat(e, n as usize),
 
     ! => {
         Diagnostic::parser_error(<>.error, source).accumulate(db);
