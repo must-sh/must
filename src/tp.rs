@@ -142,7 +142,10 @@ pub enum TypeData<'db> {
     Primitive(bytecode::Type),
     /// The type of a `a..b` range expression, laid out as `{start, end}`.
     Range,
-    /// A function type with the given signature.
+    /// A function type with the given signature. A generic function type
+    /// (`fn[T, ...](...) -> ...`) carries its type parameters in the
+    /// signature; they are bound inside it, like a generic function
+    /// definition's parameters.
     Fn(FnSig<'db>),
     /// A struct type `.{ field: type, ... }` — the type of anonymous struct
     /// literals, and the definition behind named struct types. Named struct
@@ -204,8 +207,22 @@ impl<'db> TypeData<'db> {
             TypeData::Primitive(tp) => tp.name().to_string(),
             TypeData::Range => "Range".to_string(),
             TypeData::Fn(fn_sig) => {
+                let params = if fn_sig.params.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "[{}]",
+                        fn_sig
+                            .params
+                            .iter()
+                            .map(|p| p.text(db).clone())
+                            .collect::<Vec<String>>()
+                            .join(", ")
+                    )
+                };
                 format!(
-                    "fn({}) -> {}",
+                    "fn{}({}) -> {}",
+                    params,
                     fn_sig
                         .args
                         .iter()
@@ -461,10 +478,26 @@ pub fn layout_param<'a>(
 ) -> Option<Ident<'a>> {
     match tp.data(db) {
         TypeData::Var(id) => params.contains(&id).then_some(id),
-        // A slice is `{ptr, len}`, a reference is a plain pointer, and an
-        // `fn` type is a code pointer, whatever their contents are:
-        // parameters behind any of them are erased harmlessly.
-        TypeData::Slice(..) | TypeData::Ref(..) | TypeData::Fn(..) => None,
+        // A slice is `{ptr, len}` and a reference is a plain pointer, whatever
+        // their contents are: parameters behind either are erased harmlessly.
+        TypeData::Slice(..) | TypeData::Ref(..) => None,
+        // An `fn` type is a code pointer, so the enclosing signature does not
+        // depend on its contents. Calling through it, however, needs the
+        // callee's signature layout, so a parameter of the enclosing function
+        // may still not appear in a sized position of the fn signature. The
+        // fn type's own parameters are bound inside it and shadow any
+        // enclosing parameter of the same name.
+        TypeData::Fn(sig) => {
+            let inner_params: Vec<Ident<'a>> = params
+                .iter()
+                .copied()
+                .filter(|p| !sig.params.contains(p))
+                .collect();
+            sig.args
+                .iter()
+                .chain(std::iter::once(&sig.ret))
+                .find_map(|tp| layout_param(db, sf, *tp, &inner_params, seen_names))
+        }
         // A struct's size is the sum of its fields'; a variant's payload is a
         // union sized to its largest alternative. Either way, a parameter in
         // any member position can drive the size, so check every member.
@@ -623,10 +656,36 @@ pub fn check_type<'a>(
             }
         }
         TypeData::Fn(sig) => {
-            for tp in &sig.args {
-                check_type(db, sf, span, *tp, seen, params);
+            // The fn type's own type parameters are bound inside its
+            // signature, shadowing any enclosing ones of the same name.
+            let mut bound = params.to_vec();
+            let mut seen_params: Vec<Ident<'a>> = vec![];
+            for p in &sig.params {
+                if seen_params.contains(p) {
+                    Diagnostic::duplicate_type_param(db, span, *p, sf).accumulate(db);
+                }
+                seen_params.push(*p);
+                bound.push(*p);
             }
-            check_type(db, sf, span, sig.ret, seen, params);
+            for tp in &sig.args {
+                check_type(db, sf, span, *tp, seen, &bound);
+            }
+            check_type(db, sf, span, sig.ret, seen, &bound);
+            // Generic functions are type-erased, so a `fn[T](...)` type's
+            // parameters obey the same rule as a generic function
+            // definition's: they may only appear in size-independent
+            // positions. Report each offending parameter once.
+            let mut erased: Vec<Ident<'a>> = vec![];
+            for tp in sig.args.iter().chain(std::iter::once(&sig.ret)) {
+                if let Some(param) = layout_param(db, sf, *tp, &sig.params, &mut vec![])
+                    && !erased.contains(&param)
+                {
+                    erased.push(param);
+                }
+            }
+            for param in erased {
+                Diagnostic::erased_type_param(db, span, param, sf).accumulate(db);
+            }
         }
         _ => (),
     }
@@ -654,6 +713,10 @@ pub fn struct_fields<'a>(
 }
 
 /// The parameter and return types of a function.
+///
+/// `params` holds the type parameters of a generic function (or generic
+/// function type); they are bound inside the signature and erased at
+/// runtime.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub struct FnSig<'db> {
     pub args: Vec<TypeId<'db>>,
@@ -1573,21 +1636,20 @@ impl<'a> Env<'a> {
                     ret: ret1,
                 }),
                 TypeData::Fn(FnSig {
-                    params: params2,
                     args: args2,
                     ret: ret2,
+                    ..
                 }),
             ) => {
-                if params1.len() != params2.len() {
-                    return None;
-                }
-                let subst = Subst::new(
-                    params1,
-                    params2
-                        .iter()
-                        .map(|p| TypeId::new(db, TypeData::Var(*p)))
-                        .collect::<Vec<_>>(),
-                );
+                // A generic function type can be instantiated to a more
+                // concrete one: `fn[T]([]mut T) -> u64` is usable where
+                // `fn([]mut i64) -> u64` is expected (T := i64), and where
+                // another generic type is expected (the fresh variables
+                // unify with its bound parameters). Instantiate the source's
+                // parameters with fresh inference variables and check the
+                // signatures contravariantly/covariantly; the target's own
+                // parameters stay bound.
+                let subst = Subst::with_fresh(self, params1);
                 if args1.len() != args2.len() {
                     return None;
                 }
@@ -1631,13 +1693,21 @@ impl<'a> Env<'a> {
     /// names that do not resolve or are cyclic (already diagnosed), are
     /// returned unchanged.
     pub fn resolve(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
+        let bound = self.type_params.clone();
+        self.resolve_bound(tp, &bound)
+    }
+
+    /// The implementation of [`Env::resolve`], with `bound` naming type
+    /// parameters that are in scope and must not be expanded through a type
+    /// definition of the same name.
+    fn resolve_bound(&mut self, tp: TypeId<'a>, bound: &[Ident<'a>]) -> TypeId<'a> {
         let mut seen: Vec<Ident<'a>> = vec![];
         let mut tp: TypeId<'a> = tp;
         loop {
             let resolved = self.resolve_infer(tp);
             match resolved.data(self.db) {
                 TypeData::Var(id) => {
-                    if seen.contains(&id) {
+                    if bound.contains(&id) || seen.contains(&id) {
                         return resolved;
                     }
                     seen.push(id);
@@ -2434,17 +2504,29 @@ impl<'a> Env<'a> {
     /// arguments no call site determined, whose layout never matters (the
     /// erasure gate keeps them out of sized positions). Named types are
     /// expanded to their definitions, so final inferred types never mention
-    /// [`TypeData::Var`].
+    /// [`TypeData::Var`] — except for type parameters bound by the enclosing
+    /// generic function or by an enclosing `fn[...]` type, which are not
+    /// names to expand.
     pub fn zonk(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
+        let bound = self.type_params.clone();
+        self.zonk_bound(tp, &bound)
+    }
+
+    /// The implementation of [`Env::zonk`], with `bound` naming the type
+    /// parameters in scope that must be preserved rather than expanded or
+    /// turned into [`TypeData::Error`].
+    fn zonk_bound(&mut self, tp: TypeId<'a>, bound: &[Ident<'a>]) -> TypeId<'a> {
         let db = self.db;
-        let tp = self.resolve(tp);
+        let tp = self.resolve_bound(tp, bound);
         match tp.data(db) {
             TypeData::Infer(id) => match self.unif_table.probe_value(id) {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
                 InferValue::Float => TypeData::Primitive(bytecode::Type::Float32).wrap(db),
-                InferValue::Bound(tp) => self.zonk(tp),
+                InferValue::Bound(tp) => self.zonk_bound(tp, bound),
                 InferValue::Unbound => TypeData::Primitive(bytecode::Type::Irrelevant).wrap(db),
             },
+            // A bound type parameter is not a named type to expand; keep it.
+            TypeData::Var(id) if bound.contains(&id) => tp,
             // `resolve` has already expanded every resolvable alias and
             // instantiation; the remaining `Var`s and `App`s are unresolvable
             // or cyclic. `check_type` has reported them, and the driver
@@ -2452,8 +2534,15 @@ impl<'a> Env<'a> {
             TypeData::Var(_) | TypeData::App(..) => TypeData::Error.wrap(db),
             TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
-                let args = fn_sig.args.into_iter().map(|tp| self.zonk(tp)).collect();
-                let ret = self.zonk(fn_sig.ret);
+                // The fn type's own parameters are bound inside its signature.
+                let mut inner = bound.to_vec();
+                inner.extend(fn_sig.params.iter().copied());
+                let args = fn_sig
+                    .args
+                    .into_iter()
+                    .map(|tp| self.zonk_bound(tp, &inner))
+                    .collect();
+                let ret = self.zonk_bound(fn_sig.ret, &inner);
                 let sig = FnSig {
                     args,
                     params: fn_sig.params,
@@ -2464,22 +2553,31 @@ impl<'a> Env<'a> {
             TypeData::Struct(fields) => TypeData::Struct(
                 fields
                     .into_iter()
-                    .map(|(n, tp)| (n, self.zonk(tp)))
+                    .map(|(n, tp)| (n, self.zonk_bound(tp, bound)))
                     .collect(),
             )
             .wrap(db),
-            TypeData::Variant(alts) => {
-                TypeData::Variant(alts.into_iter().map(|(n, tp)| (n, self.zonk(tp))).collect())
-                    .wrap(db)
-            }
+            TypeData::Variant(alts) => TypeData::Variant(
+                alts.into_iter()
+                    .map(|(n, tp)| (n, self.zonk_bound(tp, bound)))
+                    .collect(),
+            )
+            .wrap(db),
             TypeData::Slice(elem_tp, is_mut) => {
-                TypeData::Slice(self.zonk(elem_tp), is_mut).wrap(db)
+                TypeData::Slice(self.zonk_bound(elem_tp, bound), is_mut).wrap(db)
             }
-            TypeData::Ref(elem_tp, is_mut) => TypeData::Ref(self.zonk(elem_tp), is_mut).wrap(db),
-            TypeData::Tuple(tps) => {
-                TypeData::Tuple(tps.into_iter().map(|tp| self.zonk(tp)).collect()).wrap(db)
+            TypeData::Ref(elem_tp, is_mut) => {
+                TypeData::Ref(self.zonk_bound(elem_tp, bound), is_mut).wrap(db)
             }
-            TypeData::Array(n, elem_tp) => TypeData::Array(n, self.zonk(elem_tp)).wrap(db),
+            TypeData::Tuple(tps) => TypeData::Tuple(
+                tps.into_iter()
+                    .map(|tp| self.zonk_bound(tp, bound))
+                    .collect(),
+            )
+            .wrap(db),
+            TypeData::Array(n, elem_tp) => {
+                TypeData::Array(n, self.zonk_bound(elem_tp, bound)).wrap(db)
+            }
         }
     }
 }

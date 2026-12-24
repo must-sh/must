@@ -444,10 +444,15 @@ TypeData: TypeData<'db> = {
     "[" <n: IntNum> "]" <tp: Type> => TypeData::Array(n as usize, tp),
     "[" "]" <tp: Type> => TypeData::Slice(tp, false),
     "[" "]" "mut" <tp: Type> => TypeData::Slice(tp, true),
-    "fn" "(" <args: CommaSep<Type>> ")" "->" <ret: Type> =>
+    // A function type, optionally generic: `fn[T, U](args) -> ret`. The
+    // type parameters name a generic function's parameters, so the type of
+    // a generic function value (e.g. one passed as an argument) can be
+    // written down; they are bound inside the signature, like a generic
+    // function definition's parameters.
+    "fn" <params: TypeParams?> "(" <args: CommaSep<Type>> ")" "->" <ret: Type> =>
         TypeData::Fn(FnSig {
             args,
-            params: vec![],
+            params: params.unwrap_or_default(),
             ret,
         })
 }

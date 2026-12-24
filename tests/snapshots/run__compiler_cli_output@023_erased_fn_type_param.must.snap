@@ -1,0 +1,43 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/023_erased_fn_type_param.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: type parameter `T` must have a known size here
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:15:4 ]
+    │
+ 15 │ fn bad_param(f: fn[T](T) -> u64) -> u64 {
+    │    ────┬────  
+    │        ╰────── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+────╯
+Error: type parameter `T` must have a known size here
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:20:4 ]
+    │
+ 20 │ fn bad_ret(f: fn[T]([]mut T) -> T) -> u64 {
+    │    ───┬───  
+    │       ╰───── type parameter `T` must have a known size here
+    │ 
+    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
+────╯
+Error: duplicate type parameter: T
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:25:4 ]
+    │
+ 25 │ fn bad_dup(f: fn[T, T]([]mut T) -> u64) -> u64 {
+    │    ───┬───  
+    │       ╰───── duplicate type parameter: T
+────╯
+Error: type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:37:27 ]
+    │
+ 37 │     printf(fmt, wrong_ret(slice_len, &arr) as i64);
+    │                           ────┬────  
+    │                               ╰────── type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
+────╯
+error: aborting due to 4 error(s)
