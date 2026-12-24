@@ -29,6 +29,13 @@ cc main.o -o main # for linking with system libraries and startup code
 ./main
 ```
 
+Dump an intermediate representation instead of emitting an object file:
+
+```bash
+mustc main.must --emit-ir bytecode
+mustc main.must --emit-ir cranelift
+```
+
 ---
 
 ## License

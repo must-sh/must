@@ -1,0 +1,135 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/010_match_tuple.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: {+0: {+0: i64, +8: i64} (size 16, align 8), +16: i64} (size 24, align 8)
+  var $6: i64
+  var $7: i64
+  var $8: i64
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: i64
+  var $13: i64
+  var $14: i64
+  var $15: i64
+  var $16: i64
+  var $17: i64
+  var $18: i64
+  var $19: i64
+  var $20: {+0: i64, +8: i64} (size 16, align 8)
+  var $21: i64
+  var $22: ()
+  var $23: u64
+  var $24: i64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 1 i64
+    set $5 +0
+    push 2 i64
+    set $5 +8
+    push 3 i64
+    set $5 +16
+    addr $6 +0
+    addr $5 +0
+    memcpy 8, 8
+    addr $7 +0
+    addr $5 +8
+    memcpy 8, 8
+    addr $8 +0
+    addr $5 +16
+    memcpy 8, 8
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    addr $14 +0
+    addr $6 +0
+    memcpy 8, 8
+    push 100 i64
+    set $15 +0
+    get $14 +0 i64
+    get $15 +0 i64
+    mul i64
+    set $13 +0
+    addr $17 +0
+    addr $7 +0
+    memcpy 8, 8
+    push 10 i64
+    set $18 +0
+    get $17 +0 i64
+    get $18 +0 i64
+    mul i64
+    set $16 +0
+    get $13 +0 i64
+    get $16 +0 i64
+    add i64
+    set $12 +0
+    addr $19 +0
+    addr $8 +0
+    memcpy 8, 8
+    get $12 +0 i64
+    get $19 +0 i64
+    add i64
+    set $11 +0
+    get $11 +0 i64
+    call "printf"
+    call "pair"
+    set $20 +0
+    addr $21 +0
+    addr $20 +0
+    memcpy 8, 8
+    addr $23 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $23 +0 u64
+    addr $24 +0
+    addr $21 +0
+    memcpy 8, 8
+    get $24 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "pair":
+  sig: fn() -> {+0: i64, +8: i64} (size 16, align 8)
+  var $0: {+0: i64, +8: i64} (size 16, align 8)
+  block 0:
+    push 2 i64
+    set $0 +0
+    push 3 i64
+    set $0 +8
+    get $0 +0 i128
+    ret
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

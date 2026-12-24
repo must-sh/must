@@ -1,0 +1,192 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/009_array_swap.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: [4]i64 (size 32, align 8)
+  var $6: [4]i64 (size 32, align 8)
+  var $7: ()
+  var $8: u64
+  var $9: u64
+  var $10: u64
+  var $11: u64
+  var $12: u64
+  var $13: u64
+  var $14: ()
+  var $15: u64
+  var $16: i64
+  var $17: u64
+  var $18: u64
+  var $19: ()
+  var $20: u64
+  var $21: i64
+  var $22: u64
+  var $23: u64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 0 i64
+    set $5 +0
+    push 1 i64
+    set $5 +8
+    push 2 i64
+    set $5 +16
+    push 3 i64
+    set $5 +24
+    addr $6 +0
+    addr $5 +0
+    memcpy 32, 8
+    addr $6 +0
+    push 0 u64
+    set $9 +0
+    get $9 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $10 +0
+    get $10 +0 u64
+    push 0 i64
+    capoffset
+    set $8 +0
+    get $8 +0 u64
+    addr $6 +0
+    push 2 u64
+    set $12 +0
+    get $12 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $13 +0
+    get $13 +0 u64
+    push 0 i64
+    capoffset
+    set $11 +0
+    get $11 +0 u64
+    call "swap"
+    addr $15 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $15 +0 u64
+    addr $6 +0
+    push 0 u64
+    set $17 +0
+    get $17 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $18 +0
+    addr $16 +0
+    get $18 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $16 +0 i64
+    call "printf"
+    addr $20 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $20 +0 u64
+    addr $6 +0
+    push 2 u64
+    set $22 +0
+    get $22 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $23 +0
+    addr $21 +0
+    get $23 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $21 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "swap":
+  sig: fn(u64, u64) -> ()
+  var $0: u64
+  var $1: u64
+  var $2: u64
+  var $3: u64
+  var $4: ()
+  var $5: i64
+  var $6: u64
+  var $7: i64
+  var $8: ()
+  var $9: u64
+  var $10: u64
+  var $11: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $5 +0
+    get $6 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    addr $7 +0
+    addr $5 +0
+    memcpy 8, 8
+    addr $9 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $10 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $9 +0 u64
+    push 0 i64
+    capoffset
+    get $10 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    addr $11 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $11 +0 u64
+    push 0 i64
+    capoffset
+    addr $7 +0
+    memcpy 8, 8
+    ret
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

@@ -1,0 +1,560 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/017_fn_pointers.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "add":
+  sig: fn(i64, i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  var $5: i64
+  var $6: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $5 +0 i64
+    get $6 +0 i64
+    add i64
+    set $4 +0
+    get $4 +0 i64
+    ret
+fn "apply":
+  sig: fn(u64, i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: u64
+  var $3: u64
+  var $4: i64
+  var $5: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $5 +0 i64
+    get $3 +0 u64
+    calldyn fn(i64) -> i64
+    set $4 +0
+    get $4 +0 i64
+    ret
+fn "apply2":
+  sig: fn(u64, i64, i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: i64
+  var $4: u64
+  var $5: u64
+  var $6: i64
+  var $7: i64
+  var $8: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    set $4 +0
+    addr $5 +0
+    addr $4 +0
+    memcpy 8, 8
+    addr $7 +0
+    addr $3 +0
+    memcpy 8, 8
+    get $7 +0 i64
+    addr $8 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $8 +0 i64
+    get $5 +0 u64
+    calldyn fn(i64, i64) -> i64
+    set $6 +0
+    get $6 +0 i64
+    ret
+fn "bound":
+  sig: fn(i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: u64
+  var $4: u64
+  var $5: i64
+  var $6: i64
+  var $7: i64
+  var $8: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    fnaddr "double"
+    set $3 +0
+    addr $4 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $6 +0 i64
+    get $4 +0 u64
+    calldyn fn(i64) -> i64
+    set $5 +0
+    addr $8 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $8 +0 i64
+    call "triple"
+    set $7 +0
+    get $5 +0 i64
+    get $7 +0 i64
+    add i64
+    set $2 +0
+    get $2 +0 i64
+    ret
+fn "double":
+  sig: fn(i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 2 i64
+    set $4 +0
+    get $3 +0 i64
+    get $4 +0 i64
+    mul i64
+    set $2 +0
+    get $2 +0 i64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: ()
+  var $6: u64
+  var $7: i64
+  var $8: i64
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: u64
+  var $13: i64
+  var $14: ()
+  var $15: u64
+  var $16: i64
+  var $17: u64
+  var $18: i64
+  var $19: ()
+  var $20: u64
+  var $21: i64
+  var $22: u64
+  var $23: i64
+  var $24: i64
+  var $25: ()
+  var $26: u64
+  var $27: i64
+  var $28: i64
+  var $29: ()
+  var $30: u64
+  var $31: i64
+  var $32: {+0: u64, +8: i64} (size 16, align 8)
+  var $33: i64
+  var $34: ()
+  var $35: u64
+  var $36: i64
+  var $37: {+0: i64, +8: i64, +16: i64, +24: u64} (size 32, align 8)
+  var $38: i64
+  var $39: [2]u64 (size 16, align 8)
+  var $40: [2]u64 (size 16, align 8)
+  var $41: ()
+  var $42: u64
+  var $43: i64
+  var $44: i64
+  var $45: u64
+  var $46: u64
+  var $47: ()
+  var $48: u64
+  var $49: i64
+  var $50: i64
+  var $51: u64
+  var $52: u64
+  var $53: ()
+  var $54: u64
+  var $55: i64
+  var $56: i64
+  var $57: u64
+  var $58: bool
+  var $59: ()
+  var $60: u64
+  var $61: i64
+  var $62: i64
+  var $63: u64
+  var $64: bool
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $6 +0 u64
+    push 21 i64
+    set $8 +0
+    get $8 +0 i64
+    call "double"
+    set $7 +0
+    get $7 +0 i64
+    call "printf"
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    fnaddr "double"
+    set $12 +0
+    get $12 +0 u64
+    push 20 i64
+    set $13 +0
+    get $13 +0 i64
+    call "apply"
+    set $11 +0
+    get $11 +0 i64
+    call "printf"
+    addr $15 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $15 +0 u64
+    fnaddr "triple"
+    set $17 +0
+    get $17 +0 u64
+    push 5 i64
+    set $18 +0
+    get $18 +0 i64
+    call "apply"
+    set $16 +0
+    get $16 +0 i64
+    call "printf"
+    addr $20 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $20 +0 u64
+    fnaddr "add"
+    set $22 +0
+    get $22 +0 u64
+    push 20 i64
+    set $23 +0
+    get $23 +0 i64
+    push 22 i64
+    set $24 +0
+    get $24 +0 i64
+    call "apply2"
+    set $21 +0
+    get $21 +0 i64
+    call "printf"
+    addr $26 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $26 +0 u64
+    push 5 i64
+    set $28 +0
+    get $28 +0 i64
+    call "bound"
+    set $27 +0
+    get $27 +0 i64
+    call "printf"
+    addr $30 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $30 +0 u64
+    fnaddr "double"
+    set $32 +0
+    push 1 i64
+    set $32 +8
+    get $32 +0 i128
+    push 6 i64
+    set $33 +0
+    get $33 +0 i64
+    call "via_small"
+    set $31 +0
+    get $31 +0 i64
+    call "printf"
+    addr $35 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $35 +0 u64
+    push 1 i64
+    set $37 +0
+    push 2 i64
+    set $37 +8
+    push 3 i64
+    set $37 +16
+    fnaddr "triple"
+    set $37 +24
+    addr $37 +0
+    push 4 i64
+    set $38 +0
+    get $38 +0 i64
+    call "via_big"
+    set $36 +0
+    get $36 +0 i64
+    call "printf"
+    fnaddr "double"
+    set $39 +0
+    fnaddr "triple"
+    set $39 +8
+    addr $40 +0
+    addr $39 +0
+    memcpy 16, 8
+    addr $42 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $42 +0 u64
+    push 3 i64
+    set $44 +0
+    get $44 +0 i64
+    addr $40 +0
+    push 0 u64
+    set $45 +0
+    get $45 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $46 +0
+    get $46 +0 u64
+    push 0 i64
+    capoffset
+    load +0 u64
+    calldyn fn(i64) -> i64
+    set $43 +0
+    get $43 +0 i64
+    call "printf"
+    addr $48 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $48 +0 u64
+    push 3 i64
+    set $50 +0
+    get $50 +0 i64
+    addr $40 +0
+    push 1 u64
+    set $51 +0
+    get $51 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $52 +0
+    get $52 +0 u64
+    push 0 i64
+    capoffset
+    load +0 u64
+    calldyn fn(i64) -> i64
+    set $49 +0
+    get $49 +0 i64
+    call "printf"
+    addr $54 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $54 +0 u64
+    push 4 i64
+    set $56 +0
+    get $56 +0 i64
+    push true
+    set $58 +0
+    get $58 +0 bool
+    call "pick"
+    set $57 +0
+    get $57 +0 u64
+    calldyn fn(i64) -> i64
+    set $55 +0
+    get $55 +0 i64
+    call "printf"
+    addr $60 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $60 +0 u64
+    push 4 i64
+    set $62 +0
+    get $62 +0 i64
+    push false
+    set $64 +0
+    get $64 +0 bool
+    call "pick"
+    set $63 +0
+    get $63 +0 u64
+    calldyn fn(i64) -> i64
+    set $61 +0
+    get $61 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "pick":
+  sig: fn(bool) -> u64
+  var $0: bool
+  var $1: bool
+  var $2: u64
+  var $3: bool
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 1, 1
+    addr $3 +0
+    addr $1 +0
+    memcpy 1, 1
+    get $3 +0 bool
+    br blk1 blk2
+  block 1:
+    fnaddr "double"
+    set $2 +0
+    jmp blk3
+  block 2:
+    fnaddr "triple"
+    set $2 +0
+    jmp blk3
+  block 3:
+    get $2 +0 u64
+    ret
+fn "triple":
+  sig: fn(i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 3 i64
+    set $4 +0
+    get $3 +0 i64
+    get $4 +0 i64
+    mul i64
+    set $2 +0
+    get $2 +0 i64
+    ret
+fn "via_big":
+  sig: fn({+0: i64, +8: i64, +16: i64, +24: u64} (size 32, align 8), i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: u64
+  var $3: {+0: i64, +8: i64, +16: i64, +24: u64} (size 32, align 8)
+  var $4: i64
+  var $5: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    get $2 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 32, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $5 +0 i64
+    get $3 +24 u64
+    calldyn fn(i64) -> i64
+    set $4 +0
+    get $4 +0 i64
+    ret
+fn "via_small":
+  sig: fn({+0: u64, +8: i64} (size 16, align 8), i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: {+0: u64, +8: i64} (size 16, align 8)
+  var $3: {+0: u64, +8: i64} (size 16, align 8)
+  var $4: i64
+  var $5: i64
+  var $6: i64
+  var $7: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 16, 8
+    addr $6 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $6 +0 i64
+    get $3 +0 u64
+    calldyn fn(i64) -> i64
+    set $5 +0
+    addr $7 +0
+    addr $3 +8
+    memcpy 8, 8
+    get $5 +0 i64
+    get $7 +0 i64
+    add i64
+    set $4 +0
+    get $4 +0 i64
+    ret
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

@@ -39,6 +39,10 @@ struct Cli {
     path: String,
     #[arg(long, default_value_t = false)]
     no_color: bool,
+    /// Print the selected intermediate representation to stdout and exit
+    /// without emitting an object file
+    #[arg(long, value_enum)]
+    emit_ir: Option<Ir>,
 }
 
 #[derive(Copy, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
@@ -52,6 +56,17 @@ fn main() {
     let db = &DatabaseImpl::new();
     let path = cli.path;
     let prog = check_and_compile(db, &path, !cli.no_color);
+    match cli.emit_ir {
+        Some(Ir::Bytecode) => {
+            print!("{prog}");
+            return;
+        }
+        Some(Ir::Cranelift) => {
+            let _ = codegen::compile(prog, true);
+            return;
+        }
+        None => {}
+    }
     let obj = codegen::compile(prog, false);
     let bytes = obj.emit().unwrap();
     let mut obj_path = PathBuf::from(path);

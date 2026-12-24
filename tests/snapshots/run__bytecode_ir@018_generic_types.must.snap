@@ -1,0 +1,252 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/018_generic_types.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "as_u64":
+  sig: fn(u64) -> u64
+  var $0: u64
+  var $1: u64
+  var $2: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $2 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $2 +0 u64
+    ret
+fn "get_tag":
+  sig: fn({+0: u8, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u8, +8: u64} (size 16, align 8)
+  var $1: {+0: u8, +8: u64} (size 16, align 8)
+  var $2: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $2 +0
+    addr $1 +8
+    memcpy 8, 8
+    get $2 +0 u64
+    ret
+fn "get_value":
+  sig: fn({+0: i64, +8: u64} (size 16, align 8)) -> i64
+  var $0: {+0: i64, +8: u64} (size 16, align 8)
+  var $1: {+0: i64, +8: u64} (size 16, align 8)
+  var $2: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $2 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $2 +0 i64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: {+0: i64, +8: u64} (size 16, align 8)
+  var $6: {+0: i64, +8: u64} (size 16, align 8)
+  var $7: ()
+  var $8: u64
+  var $9: i64
+  var $10: {+0: i64, +8: u64} (size 16, align 8)
+  var $11: {+0: u8, +8: u64} (size 16, align 8)
+  var $12: {+0: u8, +8: u64} (size 16, align 8)
+  var $13: ()
+  var $14: u64
+  var $15: i64
+  var $16: u64
+  var $17: {+0: u8, +8: u64} (size 16, align 8)
+  var $18: {+0: i64, +8: u8} (size 16, align 8)
+  var $19: {+0: i64, +8: u8} (size 16, align 8)
+  var $20: ()
+  var $21: u64
+  var $22: i64
+  var $23: {+0: i64, +8: u8} (size 16, align 8)
+  var $24: {+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)
+  var $25: {+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)
+  var $26: ()
+  var $27: u64
+  var $28: i64
+  var $29: {+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)
+  var $30: ()
+  var $31: u64
+  var $32: i64
+  var $33: u64
+  var $34: u64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 41 i64
+    set $5 +0
+    push 2 u64
+    set $5 +8
+    addr $6 +0
+    addr $5 +0
+    memcpy 16, 8
+    addr $8 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $8 +0 u64
+    addr $10 +0
+    addr $6 +0
+    memcpy 16, 8
+    get $10 +0 i128
+    call "get_value"
+    set $9 +0
+    get $9 +0 i64
+    call "printf"
+    push 7 u8
+    set $11 +0
+    push 3 u64
+    set $11 +8
+    addr $12 +0
+    addr $11 +0
+    memcpy 16, 8
+    addr $14 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $14 +0 u64
+    addr $17 +0
+    addr $12 +0
+    memcpy 16, 8
+    get $17 +0 i128
+    call "get_tag"
+    set $16 +0
+    get $16 +0 u64
+    cast u64 -> i64
+    set $15 +0
+    get $15 +0 i64
+    call "printf"
+    push 20 i64
+    set $18 +0
+    push 22 u8
+    set $18 +8
+    addr $19 +0
+    addr $18 +0
+    memcpy 16, 8
+    addr $21 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $21 +0 u64
+    addr $23 +0
+    addr $19 +0
+    memcpy 16, 8
+    get $23 +0 i128
+    call "pair_sum"
+    set $22 +0
+    get $22 +0 i64
+    call "printf"
+    push 5 i64
+    set $24 +0
+    push 0 u64
+    set $24 +8
+    addr $25 +0
+    addr $24 +0
+    memcpy 16, 8
+    addr $27 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $27 +0 u64
+    addr $29 +0
+    addr $25 +0
+    memcpy 16, 8
+    get $29 +0 i128
+    call "unwrap"
+    set $28 +0
+    get $28 +0 i64
+    call "printf"
+    addr $31 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $31 +0 u64
+    push 9 u64
+    set $34 +0
+    get $34 +0 u64
+    call "as_u64"
+    set $33 +0
+    get $33 +0 u64
+    cast u64 -> i64
+    set $32 +0
+    get $32 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "pair_sum":
+  sig: fn({+0: i64, +8: u8} (size 16, align 8)) -> i64
+  var $0: {+0: i64, +8: u8} (size 16, align 8)
+  var $1: {+0: i64, +8: u8} (size 16, align 8)
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  var $5: u8
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +8
+    memcpy 1, 1
+    get $5 +0 u8
+    cast u8 -> i64
+    set $4 +0
+    get $3 +0 i64
+    get $4 +0 i64
+    add i64
+    set $2 +0
+    get $2 +0 i64
+    ret
+fn "unwrap":
+  sig: fn({+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)) -> i64
+  var $0: {+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)
+  var $1: {+0: {+0: i64, +8: u64} (size 16, align 8)} (size 16, align 8)
+  var $2: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $2 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $2 +0 i64
+    ret
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

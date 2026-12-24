@@ -1,0 +1,114 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/012_struct_ret.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: {+0: i64, +8: i64, +16: i64} (size 24, align 8)
+  var $2: {+0: i64, +8: i64, +16: i64} (size 24, align 8)
+  var $3: {+0: i64, +8: i64} (size 16, align 8)
+  var $4: i64
+  var $5: {+0: i64, +8: i64} (size 16, align 8)
+  var $6: i64
+  var $7: i64
+  var $8: i64
+  var $9: i64
+  var $10: i64
+  var $11: i64
+  var $12: i64
+  var $13: i64
+  block 0:
+    addr $1 +0
+    call "make_big"
+    addr $2 +0
+    addr $1 +0
+    memcpy 24, 8
+    push 41 i64
+    set $4 +0
+    get $4 +0 i64
+    call "make_small"
+    set $3 +0
+    addr $5 +0
+    addr $3 +0
+    memcpy 16, 8
+    addr $9 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $10 +0
+    addr $2 +8
+    memcpy 8, 8
+    get $9 +0 i64
+    get $10 +0 i64
+    add i64
+    set $8 +0
+    addr $11 +0
+    addr $2 +16
+    memcpy 8, 8
+    get $8 +0 i64
+    get $11 +0 i64
+    add i64
+    set $7 +0
+    addr $12 +0
+    addr $5 +0
+    memcpy 8, 8
+    get $7 +0 i64
+    get $12 +0 i64
+    add i64
+    set $6 +0
+    addr $13 +0
+    addr $5 +8
+    memcpy 8, 8
+    get $6 +0 i64
+    get $13 +0 i64
+    add i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "make_big":
+  sig: fn() -> {+0: i64, +8: i64, +16: i64} (size 24, align 8)
+  var $0: u64
+  block 0:
+    set $0 +0
+    push 1 i64
+    get $0 +0 u64
+    store +0
+    push 2 i64
+    get $0 +0 u64
+    store +8
+    push 3 i64
+    get $0 +0 u64
+    store +16
+    ret
+fn "make_small":
+  sig: fn(i64) -> {+0: i64, +8: i64} (size 16, align 8)
+  var $0: i64
+  var $1: i64
+  var $2: {+0: i64, +8: i64} (size 16, align 8)
+  var $3: i64
+  var $4: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $2 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 1 i64
+    set $4 +0
+    get $3 +0 i64
+    get $4 +0 i64
+    add i64
+    set $2 +8
+    get $2 +0 i128
+    ret
+
+--- COMPILER STDERR ---

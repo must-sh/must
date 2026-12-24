@@ -1,0 +1,38 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/011_bool_cmp.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: bool
+  var $2: bool
+  var $3: bool
+  block 0:
+    push true
+    set $2 +0
+    push true
+    set $3 +0
+    get $2 +0 bool
+    get $3 +0 bool
+    eq bool
+    set $1 +0
+    get $1 +0 bool
+    br blk1 blk2
+  block 1:
+    push 7 i64
+    set $0 +0
+    jmp blk3
+  block 2:
+    push 0 i64
+    set $0 +0
+    jmp blk3
+  block 3:
+    get $0 +0 i64
+    ret
+
+--- COMPILER STDERR ---
