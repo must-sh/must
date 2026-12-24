@@ -1,0 +1,20 @@
+# Partial type application: `f::[T]` supplies the leading type parameters
+# and leaves the rest to be inferred from the value arguments.
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+type Box[T, A] = .{ ptr: &T, ctx: &A }
+
+fn make[T, A](p: &T, ~ctx: &A) -> Box[T, A] {
+    .{ ptr = p, ctx = ctx }
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let x = 42 in
+    let cx = &x in
+    let y = 7 in
+    let b = make::[i64](&y) in
+    printf(fmt, *b.ptr + *b.ctx);
+    0
+}

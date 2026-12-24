@@ -1,0 +1,33 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: examples/showcase.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 0
+
+--- BINARY STDOUT ---
+sorted vec:
+3
+7
+19
+25
+42
+set insert results:
+1
+1
+0
+1
+set contains 5 / 4:
+1
+0
+set contents:
+3
+5
+9

@@ -1,0 +1,29 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/025_generic_slice_offset.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: cannot offset a slice of a generic type: the element size is erased
+   ╭─[ [PROJECT_ROOT]/tests/err/025_generic_slice_offset.must:4:7 ]
+   │
+ 4 │     s[1..i]
+   │       ──┬─  
+   │         ╰─── cannot offset a slice of a generic type: the element size is erased
+   │ 
+   │ Note: use a range starting at 0, e.g. `s[0..n]`
+───╯
+Error: cannot offset a slice of a generic type: the element size is erased
+   ╭─[ [PROJECT_ROOT]/tests/err/025_generic_slice_offset.must:8:7 ]
+   │
+ 8 │     p[1..i]
+   │       ──┬─  
+   │         ╰─── cannot offset a slice of a generic type: the element size is erased
+   │ 
+   │ Note: use a range starting at 0, e.g. `s[0..n]`
+───╯
+error: aborting due to 2 error(s)

@@ -514,13 +514,21 @@ impl Display for Func {
     }
 }
 
+/// A statically initialized global: its value, mutability, and alignment.
+#[derive(Debug, Clone)]
+pub struct Static {
+    pub value: eval::Value,
+    pub is_mut: bool,
+    pub align: u32,
+}
+
 /// A whole lowered program: defined functions, imported (extern) signatures,
-/// and statically evaluated globals with their mutability.
+/// and statically evaluated globals.
 #[derive(Debug, Clone)]
 pub struct Prog {
     pub funcs: HashMap<String, Func>,
     pub externs: HashMap<String, FuncSig>,
-    pub statics: HashMap<String, (eval::Value, bool)>,
+    pub statics: HashMap<String, Static>,
 }
 
 impl Display for Prog {
@@ -542,11 +550,11 @@ impl Display for Prog {
 
         let mut statics: Vec<_> = self.statics.iter().collect();
         statics.sort_by_key(|(name, _)| *name);
-        for (name, (val, is_mut)) in statics {
-            if *is_mut {
-                writeln!(f, "static mut {name:?} = {val}")?;
+        for (name, st) in statics {
+            if st.is_mut {
+                writeln!(f, "static mut {name:?} = {}", st.value)?;
             } else {
-                writeln!(f, "static {name:?} = {val}")?;
+                writeln!(f, "static {name:?} = {}", st.value)?;
             }
         }
 
