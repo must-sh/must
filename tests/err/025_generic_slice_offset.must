@@ -1,0 +1,13 @@
+# A slice or pointer to a generic element type cannot be offset by a
+# non-zero range start: the element size is erased.
+fn bad_slice[T](s: []mut T, i: u64) -> []mut T {
+    s[1..i]
+}
+
+fn bad_ptr[T](p: &mut T, i: u64) -> []mut T {
+    p[1..i]
+}
+
+fn main() -> i64 {
+    0
+}

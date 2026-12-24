@@ -191,12 +191,20 @@ pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
                 ast::Def::Static {
                     name,
                     is_mut,
-                    tp: _,
+                    tp,
                     value,
                 } => {
-                    let v = eval::eval_expr(db, value);
+                    let v = eval::eval_expr(db, sf, tp, value);
+                    let align = tp.layout(db, sf).align();
                     let name = name.text(db).clone();
-                    statics.insert(name, (v, is_mut));
+                    statics.insert(
+                        name,
+                        bytecode::Static {
+                            value: v,
+                            is_mut,
+                            align,
+                        },
+                    );
                 }
             }
         }

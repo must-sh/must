@@ -86,14 +86,8 @@ fn "main":
     set $11 +0
     push 9 u64
     set $11 +8
-    get $11 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $10 +0
     get $11 +8 u64
-    get $11 +0 u64
-    sub u64
     set $10 +8
     get $10 +0 i128
     addr $8 +0
@@ -101,14 +95,8 @@ fn "main":
     set $13 +0
     push 9 u64
     set $13 +8
-    get $13 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $12 +0
     get $13 +8 u64
-    get $13 +0 u64
-    sub u64
     set $12 +8
     get $12 +0 i128
     call "sort"
@@ -332,14 +320,8 @@ fn "sort":
     addr $17 +8
     addr $13 +0
     memcpy 8, 8
-    get $17 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $15 +0
     get $17 +8 u64
-    get $17 +0 u64
-    sub u64
     set $15 +8
     get $15 +0 i128
     addr $19 +0
@@ -351,14 +333,8 @@ fn "sort":
     addr $20 +8
     addr $13 +0
     memcpy 8, 8
-    get $20 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
     set $18 +0
     get $20 +8 u64
-    get $20 +0 u64
-    sub u64
     set $18 +8
     get $18 +0 i128
     call "sort"

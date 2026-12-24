@@ -176,6 +176,8 @@ pub enum ExprData<'db> {
     Field(ExprId<'db>, Ident<'db>),
 
     Array(Vec<ExprId<'db>>),
+    /// `[e; N]` — an array of `N` copies of `e`.
+    ArrayRepeat(ExprId<'db>, usize),
     Index(ExprId<'db>, ExprId<'db>),
 
     /// `start..end`.

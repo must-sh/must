@@ -1332,6 +1332,21 @@ impl Diagnostic {
         )
     }
 
+    /// Reported when a slice or pointer is indexed with a range whose start
+    /// is not 0 and whose element type is generic: the element size is erased,
+    /// so the offset cannot be computed.
+    pub fn generic_slice_offset(db: &dyn Database, span: Span, source: Source) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot offset a slice of a generic type: the element size is erased".to_string(),
+        );
+        diag.notes
+            .push("use a range starting at 0, e.g. `s[0..n]`".to_string());
+        diag
+    }
+
     /// Reported when a tuple pattern does not match the arity of the value
     /// being bound.
     pub fn unexpected_tuple(
@@ -2046,9 +2061,10 @@ impl<'a> Env<'a> {
                 let subst = if type_args.is_empty() {
                     Subst::with_fresh(self, sig_params)
                 } else {
-                    // Arity first: validating a wrong-arity call's type
-                    // arguments would only compound the diagnostics.
-                    if sig_params.len() != type_args.len() {
+                    // Too many type arguments is an error; too few is allowed
+                    // and the remaining parameters are inferred from the
+                    // value arguments (partial type application).
+                    if type_args.len() > sig_params.len() {
                         Diagnostic::fn_type_args(
                             db,
                             fn_expr.span(db),
@@ -2073,7 +2089,11 @@ impl<'a> Env<'a> {
                             &self.type_params,
                         );
                     }
-                    Subst::new(sig_params, type_args)
+                    let mut args = type_args;
+                    for _ in args.len()..sig_params.len() {
+                        args.push(self.new_unbound_var());
+                    }
+                    Subst::new(sig_params, args)
                 };
                 let ret_tp = subst.mk(db, sig_ret);
                 let param_tps: Vec<TypeId> = sig_args.iter().map(|tp| subst.mk(db, *tp)).collect();
@@ -2423,25 +2443,66 @@ impl<'a> Env<'a> {
                     (TypeData::Array(n, tp).wrap(db), false)
                 }
             }
+            ExprData::ArrayRepeat(elem, n) => {
+                let (tp, _) = self.infer_expr(elem);
+                (TypeData::Array(n, tp).wrap(db), false)
+            }
             ExprData::Index(e1, e2) => {
                 let (tp, is_mut) = self.infer_expr(e1);
-                let (tp, is_mut) = match self.resolve(tp).data(db) {
-                    TypeData::Error => (TypeData::Error.wrap(db), true),
-                    TypeData::Slice(tp, is_mut) => (tp, is_mut),
-                    TypeData::Array(_, tp) => (tp, is_mut),
+                let (elem_tp, is_mut, base_is_ref, base_is_slice) = match self.resolve(tp).data(db)
+                {
+                    TypeData::Error => (TypeData::Error.wrap(db), true, false, false),
+                    TypeData::Slice(tp, is_mut) => (tp, is_mut, false, true),
+                    TypeData::Array(_, tp) => (tp, is_mut, false, false),
+                    // Indexing a one-element pointer: `p[i]` reads the
+                    // element at `p + i * size`, and `p[0..n]` builds a
+                    // slice of `n` elements starting at `p`. A pointer to
+                    // an array indexes that array's elements.
+                    TypeData::Ref(inner, ref_mut) => {
+                        let elem = match self.resolve(inner).data(db) {
+                            TypeData::Array(_, elem) => elem,
+                            _ => inner,
+                        };
+                        (elem, ref_mut, true, false)
+                    }
                     _ => {
                         Diagnostic::cannot_index(db, e1.span(db), self.source).accumulate(db);
-                        (TypeData::Error.wrap(db), true)
+                        (TypeData::Error.wrap(db), true, false, false)
                     }
                 };
                 let idx_tp = self.infer_expr(e2).0;
                 match self.resolve(idx_tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
-                    TypeData::Range => (TypeData::Slice(tp, is_mut).wrap(db), false),
-                    TypeData::Primitive(bytecode::Type::UInt64) => (tp, is_mut),
+                    TypeData::Range => {
+                        // Offsetting a slice/pointer by a non-zero start
+                        // needs the element size, which is erased for a
+                        // generic element type; a zero start needs no offset.
+                        let start_is_zero = match e2.data(db) {
+                            ExprData::Range(start, _) => {
+                                matches!(start.data(db), ExprData::Int(0))
+                            }
+                            _ => false,
+                        };
+                        if (base_is_ref || base_is_slice)
+                            && !start_is_zero
+                            && layout_param(
+                                db,
+                                self.source,
+                                elem_tp,
+                                &self.type_params,
+                                &mut vec![],
+                            )
+                            .is_some()
+                        {
+                            Diagnostic::generic_slice_offset(db, e2.span(db), self.source)
+                                .accumulate(db);
+                        }
+                        (TypeData::Slice(elem_tp, is_mut).wrap(db), false)
+                    }
+                    TypeData::Primitive(bytecode::Type::UInt64) => (elem_tp, is_mut),
                     TypeData::Infer(var) => {
                         self.bind_var(var, TypeData::Primitive(bytecode::Type::UInt64).wrap(db));
-                        (tp, is_mut)
+                        (elem_tp, is_mut)
                     }
                     _ => {
                         Diagnostic::cannot_index_with(db, e2.span(db), self.source).accumulate(db);

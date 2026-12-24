@@ -270,20 +270,16 @@ impl<'a> Builder<'a> {
             }
             ExprData::Index(e1, e2) => match self.get_tp(e2).data(self.db) {
                 TypeData::Primitive(_) => {
-                    let elem_layout = match self.get_tp(e1).data(self.db) {
-                        TypeData::Slice(tp, _) => {
+                    let elem_layout = self.get_tp(e).layout(self.db, self.source);
+                    match self.get_tp(e1).data(self.db) {
+                        TypeData::Slice(..) | TypeData::Ref(..) => {
                             self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                            {
-                                let this = &self;
-                                tp.layout(this.db, self.source)
-                            }
                         }
-                        TypeData::Array(_, tp) => {
+                        TypeData::Array(..) => {
                             self.lower_place(e1).leave_addr(self);
-                            tp.layout(self.db, self.source)
                         }
                         _ => panic!(),
-                    };
+                    }
 
                     let idx_place = self.lower_into_tmp(e2);
 
@@ -592,44 +588,79 @@ impl<'a> Builder<'a> {
                     x += elem_size as u32;
                 }
             }
-            ExprData::Index(e1, e2) => {
-                let elem_layout = match self.get_tp(e1).data(self.db) {
-                    TypeData::Slice(tp, _) => {
-                        self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                        tp.layout(self.db, self.source)
-                    }
-                    TypeData::Array(_, tp) => {
-                        self.lower_place(e1).leave_addr(self);
-                        tp.layout(self.db, self.source)
-                    }
+            ExprData::ArrayRepeat(elem, n) => {
+                let elem_layout = match self.get_layout_of_expr(e).fields {
+                    bytecode::Fields::Array { stride } => *stride,
                     _ => panic!(),
                 };
+                let elem_size = elem_layout.size();
+                let src = self.lower_into_tmp(elem);
+                let mut x = 0;
+                for _ in 0..n {
+                    src.copy_to(self, dest.add_offset(x), &elem_layout);
+                    x += elem_size as u32;
+                }
+            }
+            ExprData::Index(e1, e2) => {
+                let is_range = matches!(self.get_tp(e2).data(self.db), TypeData::Range);
+                let zero_start = is_range
+                    && match e2.data(self.db) {
+                        ExprData::Range(start, _) => {
+                            matches!(start.data(self.db), ExprData::Int(0))
+                        }
+                        _ => false,
+                    };
+                // Push the base pointer: a slice header's `ptr`, a pointer
+                // value, or the address of an array.
+                match self.get_tp(e1).data(self.db) {
+                    TypeData::Slice(..) | TypeData::Ref(..) => {
+                        self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
+                    }
+                    TypeData::Array(..) => {
+                        self.lower_place(e1).leave_addr(self);
+                    }
+                    _ => panic!(),
+                }
 
                 let idx_place = self.lower_into_tmp(e2);
 
-                idx_place.load(self, bytecode::Type::UInt64); // start
-                self.push_inst(Inst::PushInt(
-                    elem_layout.size() as u64,
-                    bytecode::Type::UInt64,
-                ));
-                self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                if zero_start {
+                    // `base[0..end]`: the base pointer is already the start,
+                    // so no element size is needed (works for generic types).
+                    dest.store(self);
+                    idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
+                    dest.add_offset(8).store(self);
+                } else {
+                    let elem_tp = if is_range {
+                        match self.get_tp(e).data(self.db) {
+                            TypeData::Slice(elem, _) => elem,
+                            _ => panic!(),
+                        }
+                    } else {
+                        self.get_tp(e)
+                    };
+                    let elem_layout = elem_tp.layout(self.db, self.source);
 
-                self.push_inst(Inst::CapOffset);
+                    idx_place.load(self, bytecode::Type::UInt64); // start
+                    self.push_inst(Inst::PushInt(
+                        elem_layout.size() as u64,
+                        bytecode::Type::UInt64,
+                    ));
+                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
 
-                match self.get_tp(e2).data(self.db) {
-                    TypeData::Primitive(_) => {
-                        let place = self.store_ptr();
-                        place.copy_to(self, dest, &elem_layout)
-                    }
-                    TypeData::Range => {
+                    self.push_inst(Inst::CapOffset);
+
+                    if is_range {
                         dest.store(self);
                         idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
                         idx_place.load(self, bytecode::Type::UInt64); // start
                         self.push_inst(Inst::Binop(Binop::Sub, bytecode::Type::UInt64));
                         dest.add_offset(8).store(self);
+                    } else {
+                        let place = self.store_ptr();
+                        place.copy_to(self, dest, &elem_layout);
                     }
-                    _ => panic!(),
-                };
+                }
             }
             ExprData::Range(e1, e2) => {
                 self.lower(e1, dest);

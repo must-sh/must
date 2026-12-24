@@ -402,14 +402,8 @@ fn "main":
     set $93 +0
     push 3 u64
     set $93 +8
-    get $93 +0 u64
-    push 1 u64
-    mul u64
-    capoffset
     set $91 +0
     get $93 +8 u64
-    get $93 +0 u64
-    sub u64
     set $91 +8
     addr $94 +0
     addr $91 +0

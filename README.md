@@ -38,6 +38,14 @@ mustc main.must --emit-ir cranelift
 
 ---
 
+## Examples
+
+See [`examples/showcase.must`](examples/showcase.must) for a showcase of
+implicit parameters and typeclasses, a bare-metal bump allocator, generic
+sorting, and a simple sorted set.
+
+---
+
 ## License
 
 Dual-licensed under either of:

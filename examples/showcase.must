@@ -1,0 +1,270 @@
+# Must showcase: implicit parameters, typeclasses, a bare-metal bump
+# allocator, generic sorting, and a simple sorted set.
+#
+# Everything here is compiled by `mustc` and linked with a plain C runtime
+# only for `printf`; the allocator itself uses a static byte arena and never
+# calls `malloc`/`free`.
+
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+# --- allocator typeclass ----------------------------------------------------
+#
+# `allocator[A]` is a dictionary of allocation operations plus a context of
+# type `A`. Each operation takes the context as an implicit `~&A` parameter,
+# so a call like `a.alloc(8)` resolves it to `a.ctx` automatically.
+type allocator[A] =
+   .{ alloc  : fn[T](~&A, u64) -> &mut T
+    , allocn : fn[T](~&A, u64, u64) -> []mut T
+    , free   : fn[T](~&A, &mut T) -> ()
+    , freen  : fn[T](~&A, []mut T) -> ()
+    , ctx    : &A
+    }
+
+# --- bare-metal bump allocator ---------------------------------------------
+#
+# A static arena plus a bump offset. `alloc` aligns the offset to 16 bytes,
+# bumps it, and casts a pointer into the arena to `&mut T`. `allocn` builds a
+# slice of `count` elements with `p[0..count]` (pointer slicing). `free` and
+# `freen` are no-ops.
+static mut HEAP: [4096]u8 = [0; 4096]
+static mut HEAP_POS: u64 = 0
+
+fn bump_alloc[T](~_: &(), size: u64) -> &mut T {
+    let pos = HEAP_POS in
+    let aligned = ((pos + 15) / 16) * 16 in
+    let next = aligned + size in
+    if next > 4096 {
+        &HEAP[0] as &mut T
+    } else {
+        HEAP_POS = next;
+        &HEAP[aligned] as &mut T
+    }
+}
+
+fn bump_allocn[T](~_: &(), count: u64, size: u64) -> []mut T {
+    let total = count * size in
+    let pos = HEAP_POS in
+    let aligned = ((pos + 15) / 16) * 16 in
+    let next = aligned + total in
+    if next > 4096 {
+        let p = &HEAP[0] as &mut T in
+        p[0..0]
+    } else {
+        HEAP_POS = next;
+        let p = &HEAP[aligned] as &mut T in
+        p[0..count]
+    }
+}
+
+fn bump_free[T](~_: &(), ptr: &mut T) {
+    ()
+}
+
+fn bump_freen[T](~_: &(), slice: []mut T) {
+    ()
+}
+
+fn bump_allocator() -> allocator[()] {
+    .{ alloc = bump_alloc
+     , allocn = bump_allocn
+     , free = bump_free
+     , freen = bump_freen
+     , ctx = &HEAP_POS as &()
+     }
+}
+
+# --- generic vector of pointers --------------------------------------------
+#
+# Generic functions are type-erased, so a `vec[T]` stores pointers to `T`
+# rather than `T` values. The buffer is `[]mut &T`; the allocator provides it
+# through the implicit `~a: allocator[A]` parameter.
+type vec[T] = .{ buf: []mut &T, len: u64 }
+
+fn vec_new[T, A](cap: u64, ~a: allocator[A]) -> vec[T] {
+    let buf = a.allocn::[&T](cap, 8) in
+    .{ buf = buf, len = 0 }
+}
+
+fn vec_push[T, A](v: &mut vec[T], x: &T, ~a: allocator[A]) {
+    let len = (*v).len in
+    let cap = (*v).buf.len in
+    if len == cap {
+        let new_cap = if cap == 0 { 4 } else { cap * 2 } in
+        let new_buf = a.allocn::[&T](new_cap, 8) in
+        let mut i = 0 in
+        while i < len {
+            new_buf[i] = (*v).buf[i];
+            i = i + 1
+        };
+        (*v).buf = new_buf
+    };
+    (*v).buf[(*v).len] = x;
+    (*v).len = (*v).len + 1
+}
+
+fn vec_get[T](v: &vec[T], i: u64) -> &T {
+    (*v).buf[i]
+}
+
+fn vec_len[T](v: &vec[T]) -> u64 {
+    (*v).len
+}
+
+# --- ord typeclass and generic sorting -------------------------------------
+type ord[T] = .{ le: fn(&T, &T) -> bool }
+
+fn le_i64(a: &i64, b: &i64) -> bool {
+    *a <= *b
+}
+
+# Insertion sort over a slice of pointers, using the implicit `ord[T]`
+# dictionary. Swapping pointers is layout-independent, so this works for any
+# `T` even though generic functions are type-erased.
+fn sort_slice[T](xs: []mut &T, ~o: ord[T]) {
+    let n = xs.len in
+    let mut i = 1 in
+    while i < n {
+        let mut j = i in
+        let mut going = true in
+        while going {
+            if j == 0 {
+                going = false
+            } else {
+                if o.le(xs[j], xs[j - 1]) {
+                    let tmp = xs[j] in
+                    xs[j] = xs[j - 1];
+                    xs[j - 1] = tmp;
+                    j = j - 1
+                } else {
+                    going = false
+                }
+            }
+        };
+        i = i + 1
+    }
+}
+
+fn vec_sort[T](v: &mut vec[T], ~o: ord[T]) {
+    sort_slice((*v).buf[0..(*v).len])
+}
+
+# --- simple sorted set ------------------------------------------------------
+type set[T] = .{ items: vec[T] }
+
+fn set_new[T, A](cap: u64, ~a: allocator[A]) -> set[T] {
+    let items = vec_new::[T](cap) in
+    .{ items = items }
+}
+
+fn set_insert[T, A](s: &mut set[T], x: &T, ~o: ord[T], ~a: allocator[A]) -> bool {
+    let n = (*s).items.len in
+    let mut lo = 0 in
+    let mut hi = n in
+    while lo < hi {
+        let mid = (lo + hi) / 2 in
+        let elem = (*s).items.buf[mid] in
+        if o.le(x, elem) {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    };
+    let mut duplicate = false in
+    if lo < n {
+        let elem = (*s).items.buf[lo] in
+        if o.le(elem, x) && o.le(x, elem) {
+            duplicate = true
+        }
+    };
+    if duplicate {
+        false
+    } else {
+        vec_push(&(*s).items, x);
+        let mut i = (*s).items.len - 1 in
+        while i > lo {
+            (*s).items.buf[i] = (*s).items.buf[i - 1];
+            i = i - 1
+        };
+        (*s).items.buf[lo] = x;
+        true
+    }
+}
+
+fn set_contains[T](s: &set[T], x: &T, ~o: ord[T]) -> bool {
+    let n = (*s).items.len in
+    let mut lo = 0 in
+    let mut hi = n in
+    let mut found = false in
+    while lo < hi {
+        let mid = (lo + hi) / 2 in
+        let elem = (*s).items.buf[mid] in
+        if o.le(elem, x) && o.le(x, elem) {
+            found = true;
+            lo = hi
+        } else {
+            if o.le(elem, x) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    };
+    found
+}
+
+fn set_len[T](s: &set[T]) -> u64 {
+    (*s).items.len
+}
+
+fn set_get[T](s: &set[T], i: u64) -> &T {
+    (*s).items.buf[i]
+}
+
+# --- helpers ----------------------------------------------------------------
+fn make_i64[A](value: i64, ~a: allocator[A]) -> &i64 {
+    let p = a.alloc::[i64](8) in
+    *p = value;
+    p
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let a = bump_allocator() in
+    let ord_i64 = .{ le = le_i64 } in
+
+    # Generic vector + sorting. `vec_new::[i64]` supplies `T` and lets `A`
+    # be inferred from the implicit allocator in scope.
+    let mut v = vec_new::[i64](4) in
+    vec_push(&v, make_i64(42));
+    vec_push(&v, make_i64(7));
+    vec_push(&v, make_i64(19));
+    vec_push(&v, make_i64(3));
+    vec_push(&v, make_i64(25));
+    vec_sort(&v);
+    printf(("sorted vec:\n" as []u8).ptr, 0);
+    let mut i = 0 in
+    while i < vec_len(&v) {
+        printf(fmt, *vec_get(&v, i));
+        i = i + 1
+    };
+
+    # Sorted set: insert returns whether the element was new, contains does
+    # a binary search, and iteration yields the elements in order.
+    let mut s = set_new::[i64](4) in
+    printf(("set insert results:\n" as []u8).ptr, 0);
+    printf(fmt, if set_insert(&s, make_i64(5)) { 1 } else { 0 });
+    printf(fmt, if set_insert(&s, make_i64(3)) { 1 } else { 0 });
+    printf(fmt, if set_insert(&s, make_i64(5)) { 1 } else { 0 });
+    printf(fmt, if set_insert(&s, make_i64(9)) { 1 } else { 0 });
+    printf(("set contains 5 / 4:\n" as []u8).ptr, 0);
+    printf(fmt, if set_contains(&s, make_i64(5)) { 1 } else { 0 });
+    printf(fmt, if set_contains(&s, make_i64(4)) { 1 } else { 0 });
+    printf(("set contents:\n" as []u8).ptr, 0);
+    let mut j = 0 in
+    while j < set_len(&s) {
+        printf(fmt, *set_get(&s, j));
+        j = j + 1
+    };
+    0
+}
