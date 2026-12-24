@@ -1,0 +1,99 @@
+# Generic functions as arguments (issue #35): a `fn[T, ...](...) -> ...`
+# type names a generic function's signature, so a generic function can be
+# passed as an argument, stored in a binding, or returned. Type arguments
+# are erased, so a generic function value is a single code pointer; each
+# call through it instantiates its type parameters, inferred from the
+# arguments or applied explicitly.
+type ptr[T] = u64
+
+extern fn printf(s: ptr[u8], n: i64)
+
+fn slice_len[T](x: []mut T) -> u64 {
+    x.len
+}
+
+fn pair_len[A, B](x: []mut A, y: []mut B) -> u64 {
+    x.len + y.len
+}
+
+# A generic function passed as an argument: the parameter's type names the
+# generic signature, and the call infers the type argument from `x`.
+fn apply(f: fn[T]([]mut T) -> u64, x: []mut i64) -> u64 {
+    f(x)
+}
+
+# ...or applies it explicitly through the function pointer.
+fn apply_explicit(f: fn[T]([]mut T) -> u64, x: []mut i64) -> u64 {
+    f::[i64](x)
+}
+
+# A generic function forwarding its own type parameter to a generic
+# function pointer.
+fn apply_generic[T](f: fn[T]([]mut T) -> u64, x: []mut T) -> u64 {
+    f(x)
+}
+
+# A generic function can be instantiated to a concrete function type...
+fn concrete(f: fn([]mut i64) -> u64, x: []mut i64) -> u64 {
+    f(x)
+}
+
+# ...or to a generic function type with a concrete argument.
+fn concrete_generic(f: fn[U]([]mut i64) -> u64, x: []mut i64) -> u64 {
+    f(x)
+}
+
+# Multiple type parameters, inferred independently.
+fn apply2(f: fn[A, B]([]mut A, []mut B) -> u64, x: []mut i64, y: []mut u8) -> u64 {
+    f(x, y)
+}
+
+# A named alias for a generic function type.
+type LenFn = fn[T]([]mut T) -> u64
+
+fn apply_alias(f: LenFn, x: []mut i64) -> u64 {
+    f(x)
+}
+
+# Returning a generic function value.
+fn pick() -> fn[T]([]mut T) -> u64 {
+    slice_len
+}
+
+# Storing a generic function in a local binding.
+fn via_let(x: []mut i64) -> u64 {
+    let f = slice_len in
+    f(x)
+}
+
+# ...in an array element...
+fn via_array(x: []mut i64) -> u64 {
+    let fns = [slice_len] in
+    fns[0](x)
+}
+
+# ...or in a struct field.
+type Holder = .{ f: fn[T]([]mut T) -> u64 }
+
+fn via_struct(h: Holder, x: []mut i64) -> u64 {
+    h.f(x)
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = [1, 2, 3] in
+    let mut bytes = [4, 5] in
+    printf(fmt, apply(slice_len, &arr) as i64);
+    printf(fmt, apply_explicit(slice_len, &arr) as i64);
+    printf(fmt, apply_generic(slice_len, &arr) as i64);
+    printf(fmt, apply_generic::[i64](slice_len, &arr) as i64);
+    printf(fmt, concrete(slice_len, &arr) as i64);
+    printf(fmt, concrete_generic(slice_len, &arr) as i64);
+    printf(fmt, apply2(pair_len, &arr, &bytes) as i64);
+    printf(fmt, apply_alias(slice_len, &arr) as i64);
+    printf(fmt, pick()(&arr) as i64);
+    printf(fmt, via_let(&arr) as i64);
+    printf(fmt, via_array(&arr) as i64);
+    printf(fmt, via_struct(Holder .{ f = slice_len }, &arr) as i64);
+    0
+}

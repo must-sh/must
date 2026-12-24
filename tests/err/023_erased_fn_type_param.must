@@ -1,0 +1,40 @@
+# Generic function types (issue #35) are type-erased like generic function
+# definitions: a `fn[T](...)` type's parameters may only appear in
+# size-independent positions (e.g. inside a slice). A generic function can
+# be instantiated to a concrete function type, but the instantiated
+# signature must still match.
+type ptr[T] = u64
+
+extern fn printf(s: ptr[u8], n: i64)
+
+fn slice_len[T](x: []mut T) -> u64 {
+    x.len
+}
+
+# T by value in a generic function type: its layout would matter.
+fn bad_param(f: fn[T](T) -> u64) -> u64 {
+    0
+}
+
+# T as the return type of a generic function type: same problem.
+fn bad_ret(f: fn[T]([]mut T) -> T) -> u64 {
+    0
+}
+
+# A generic function type may not declare the same parameter twice.
+fn bad_dup(f: fn[T, T]([]mut T) -> u64) -> u64 {
+    0
+}
+
+# Instantiating `slice_len` gives `fn([]mut i64) -> u64`, not `-> i64`.
+fn wrong_ret(f: fn([]mut i64) -> i64, x: []mut i64) -> i64 {
+    f(x)
+}
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    let mut arr = [1, 2] in
+    printf(fmt, wrong_ret(slice_len, &arr) as i64);
+    printf(fmt, 0);
+    0
+}
