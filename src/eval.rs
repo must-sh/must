@@ -23,6 +23,14 @@ impl Value {
     }
 }
 
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::UInt(n) => write!(f, "{n}"),
+        }
+    }
+}
+
 /// Evaluates a `static` initializer to a constant value.
 ///
 /// # Panics

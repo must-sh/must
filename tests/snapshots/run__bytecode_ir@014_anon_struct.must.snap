@@ -1,0 +1,104 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/014_anon_struct.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "dist_sq":
+  sig: fn({+0: i64, +8: i64} (size 16, align 8)) -> i64
+  var $0: {+0: i64, +8: i64} (size 16, align 8)
+  var $1: {+0: i64, +8: i64} (size 16, align 8)
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  var $5: i64
+  var $6: i64
+  var $7: i64
+  var $8: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $4 +0 i64
+    get $5 +0 i64
+    mul i64
+    set $3 +0
+    addr $7 +0
+    addr $1 +8
+    memcpy 8, 8
+    addr $8 +0
+    addr $1 +8
+    memcpy 8, 8
+    get $7 +0 i64
+    get $8 +0 i64
+    mul i64
+    set $6 +0
+    get $3 +0 i64
+    get $6 +0 i64
+    add i64
+    set $2 +0
+    get $2 +0 i64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: {+0: i64, +8: i64} (size 16, align 8)
+  var $2: {+0: i64, +8: i64} (size 16, align 8)
+  var $3: i64
+  var $4: {+0: i64, +8: i64} (size 16, align 8)
+  var $5: i64
+  var $6: {+0: i64, +8: i64} (size 16, align 8)
+  var $7: {+0: i64, +8: i64} (size 16, align 8)
+  var $8: i64
+  var $9: i64
+  var $10: {+0: i64, +8: i64} (size 16, align 8)
+  block 0:
+    push 3 i64
+    set $1 +0
+    push 4 i64
+    set $1 +8
+    addr $2 +0
+    addr $1 +0
+    memcpy 16, 8
+    addr $4 +0
+    addr $2 +0
+    memcpy 16, 8
+    get $4 +0 i128
+    call "dist_sq"
+    set $3 +0
+    addr $5 +0
+    addr $3 +0
+    memcpy 8, 8
+    push 1 i64
+    set $6 +0
+    push 2 i64
+    set $6 +8
+    addr $7 +0
+    addr $6 +0
+    memcpy 16, 8
+    addr $8 +0
+    addr $5 +0
+    memcpy 8, 8
+    addr $10 +0
+    addr $7 +0
+    memcpy 16, 8
+    get $10 +0 i128
+    call "dist_sq"
+    set $9 +0
+    get $8 +0 i64
+    get $9 +0 i64
+    add i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+
+--- COMPILER STDERR ---

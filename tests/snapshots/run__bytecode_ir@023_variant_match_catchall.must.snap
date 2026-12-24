@@ -1,0 +1,223 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/023_variant_match_catchall.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "first_two_or_other":
+  sig: fn({+0: u64, +8: ()} (size 8, align 8)) -> i64
+  var $0: {+0: u64, +8: ()} (size 8, align 8)
+  var $1: {+0: u64, +8: ()} (size 8, align 8)
+  var $2: i64
+  var $3: {+0: u64, +8: ()} (size 8, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $3 +0 u64
+    push 0 u64
+    eq u64
+    br blk2 blk3
+  block 1:
+    get $2 +0 i64
+    ret
+  block 2:
+    push 1 i64
+    set $2 +0
+    jmp blk1
+  block 3:
+    get $3 +0 u64
+    push 1 u64
+    eq u64
+    br blk4 blk5
+  block 4:
+    push 2 i64
+    set $2 +0
+    jmp blk1
+  block 5:
+    jmp blk6
+  block 6:
+    push 3 i64
+    set $2 +0
+    jmp blk1
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: ()
+  var $6: u64
+  var $7: i64
+  var $8: {+0: u64, +8: ()} (size 8, align 8)
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: {+0: u64, +8: ()} (size 8, align 8)
+  var $13: ()
+  var $14: u64
+  var $15: i64
+  var $16: {+0: u64, +8: ()} (size 8, align 8)
+  var $17: ()
+  var $18: u64
+  var $19: i64
+  var $20: {+0: u64, +8: ()} (size 8, align 8)
+  var $21: ()
+  var $22: u64
+  var $23: i64
+  var $24: {+0: u64, +8: ()} (size 8, align 8)
+  var $25: ()
+  var $26: u64
+  var $27: i64
+  var $28: {+0: u64, +8: ()} (size 8, align 8)
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $6 +0 u64
+    push 0 u64
+    set $8 +0
+    get $8 +0 i64
+    call "first_two_or_other"
+    set $7 +0
+    get $7 +0 i64
+    call "printf"
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    push 1 u64
+    set $12 +0
+    get $12 +0 i64
+    call "first_two_or_other"
+    set $11 +0
+    get $11 +0 i64
+    call "printf"
+    addr $14 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $14 +0 u64
+    push 2 u64
+    set $16 +0
+    get $16 +0 i64
+    call "first_two_or_other"
+    set $15 +0
+    get $15 +0 i64
+    call "printf"
+    addr $18 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $18 +0 u64
+    push 0 u64
+    set $20 +0
+    get $20 +0 i64
+    call "nested"
+    set $19 +0
+    get $19 +0 i64
+    call "printf"
+    addr $22 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $22 +0 u64
+    push 1 u64
+    set $24 +0
+    get $24 +0 i64
+    call "nested"
+    set $23 +0
+    get $23 +0 i64
+    call "printf"
+    addr $26 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $26 +0 u64
+    push 2 u64
+    set $28 +0
+    get $28 +0 i64
+    call "nested"
+    set $27 +0
+    get $27 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "nested":
+  sig: fn({+0: u64, +8: ()} (size 8, align 8)) -> i64
+  var $0: {+0: u64, +8: ()} (size 8, align 8)
+  var $1: {+0: u64, +8: ()} (size 8, align 8)
+  var $2: i64
+  var $3: {+0: u64, +8: ()} (size 8, align 8)
+  var $4: {+0: u64, +8: ()} (size 8, align 8)
+  var $5: {+0: u64, +8: ()} (size 8, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $3 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $3 +0 u64
+    push 0 u64
+    eq u64
+    br blk2 blk3
+  block 1:
+    get $2 +0 i64
+    ret
+  block 2:
+    push 10 i64
+    set $2 +0
+    jmp blk1
+  block 3:
+    jmp blk4
+  block 4:
+    addr $4 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $5 +0 u64
+    push 1 u64
+    eq u64
+    br blk6 blk7
+  block 5:
+    jmp blk1
+  block 6:
+    push 20 i64
+    set $2 +0
+    jmp blk5
+  block 7:
+    jmp blk8
+  block 8:
+    push 30 i64
+    set $2 +0
+    jmp blk5
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

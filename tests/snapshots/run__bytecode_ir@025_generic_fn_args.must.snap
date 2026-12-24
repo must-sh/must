@@ -1,0 +1,737 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/025_generic_fn_args.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "apply":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "apply2":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: u64
+  var $5: u64
+  var $6: u64
+  var $7: {+0: u64, +8: u64} (size 16, align 8)
+  var $8: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 16, 8
+    set $4 +0
+    addr $5 +0
+    addr $4 +0
+    memcpy 8, 8
+    addr $7 +0
+    addr $3 +0
+    memcpy 16, 8
+    get $7 +0 i128
+    addr $8 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $8 +0 i128
+    get $5 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $6 +0
+    get $6 +0 u64
+    ret
+fn "apply_alias":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "apply_explicit":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "apply_generic":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "concrete":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "concrete_generic":
+  sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: [3]i64 (size 24, align 8)
+  var $6: [3]i64 (size 24, align 8)
+  var $7: [2]u8 (size 2, align 1)
+  var $8: [2]u8 (size 2, align 1)
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: u64
+  var $13: u64
+  var $14: {+0: u64, +8: u64} (size 16, align 8)
+  var $15: u64
+  var $16: ()
+  var $17: u64
+  var $18: i64
+  var $19: u64
+  var $20: u64
+  var $21: {+0: u64, +8: u64} (size 16, align 8)
+  var $22: u64
+  var $23: ()
+  var $24: u64
+  var $25: i64
+  var $26: u64
+  var $27: u64
+  var $28: {+0: u64, +8: u64} (size 16, align 8)
+  var $29: u64
+  var $30: ()
+  var $31: u64
+  var $32: i64
+  var $33: u64
+  var $34: u64
+  var $35: {+0: u64, +8: u64} (size 16, align 8)
+  var $36: u64
+  var $37: ()
+  var $38: u64
+  var $39: i64
+  var $40: u64
+  var $41: u64
+  var $42: {+0: u64, +8: u64} (size 16, align 8)
+  var $43: u64
+  var $44: ()
+  var $45: u64
+  var $46: i64
+  var $47: u64
+  var $48: u64
+  var $49: {+0: u64, +8: u64} (size 16, align 8)
+  var $50: u64
+  var $51: ()
+  var $52: u64
+  var $53: i64
+  var $54: u64
+  var $55: u64
+  var $56: {+0: u64, +8: u64} (size 16, align 8)
+  var $57: u64
+  var $58: {+0: u64, +8: u64} (size 16, align 8)
+  var $59: u64
+  var $60: ()
+  var $61: u64
+  var $62: i64
+  var $63: u64
+  var $64: u64
+  var $65: {+0: u64, +8: u64} (size 16, align 8)
+  var $66: u64
+  var $67: ()
+  var $68: u64
+  var $69: i64
+  var $70: u64
+  var $71: {+0: u64, +8: u64} (size 16, align 8)
+  var $72: u64
+  var $73: u64
+  var $74: ()
+  var $75: u64
+  var $76: i64
+  var $77: u64
+  var $78: {+0: u64, +8: u64} (size 16, align 8)
+  var $79: u64
+  var $80: ()
+  var $81: u64
+  var $82: i64
+  var $83: u64
+  var $84: {+0: u64, +8: u64} (size 16, align 8)
+  var $85: u64
+  var $86: ()
+  var $87: u64
+  var $88: i64
+  var $89: u64
+  var $90: {+0: u64} (size 8, align 8)
+  var $91: {+0: u64, +8: u64} (size 16, align 8)
+  var $92: u64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    push 1 i64
+    set $5 +0
+    push 2 i64
+    set $5 +8
+    push 3 i64
+    set $5 +16
+    addr $6 +0
+    addr $5 +0
+    memcpy 24, 8
+    push 4 u8
+    set $7 +0
+    push 5 u8
+    set $7 +1
+    addr $8 +0
+    addr $7 +0
+    memcpy 2, 1
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    fnaddr "slice_len"
+    set $13 +0
+    get $13 +0 u64
+    addr $6 +0
+    set $15 +0
+    get $15 +0 u64
+    set $14 +0
+    push 3 u64
+    set $14 +8
+    get $14 +0 i128
+    call "apply"
+    set $12 +0
+    get $12 +0 u64
+    cast u64 -> i64
+    set $11 +0
+    get $11 +0 i64
+    call "printf"
+    addr $17 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $17 +0 u64
+    fnaddr "slice_len"
+    set $20 +0
+    get $20 +0 u64
+    addr $6 +0
+    set $22 +0
+    get $22 +0 u64
+    set $21 +0
+    push 3 u64
+    set $21 +8
+    get $21 +0 i128
+    call "apply_explicit"
+    set $19 +0
+    get $19 +0 u64
+    cast u64 -> i64
+    set $18 +0
+    get $18 +0 i64
+    call "printf"
+    addr $24 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $24 +0 u64
+    fnaddr "slice_len"
+    set $27 +0
+    get $27 +0 u64
+    addr $6 +0
+    set $29 +0
+    get $29 +0 u64
+    set $28 +0
+    push 3 u64
+    set $28 +8
+    get $28 +0 i128
+    call "apply_generic"
+    set $26 +0
+    get $26 +0 u64
+    cast u64 -> i64
+    set $25 +0
+    get $25 +0 i64
+    call "printf"
+    addr $31 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $31 +0 u64
+    fnaddr "slice_len"
+    set $34 +0
+    get $34 +0 u64
+    addr $6 +0
+    set $36 +0
+    get $36 +0 u64
+    set $35 +0
+    push 3 u64
+    set $35 +8
+    get $35 +0 i128
+    call "apply_generic"
+    set $33 +0
+    get $33 +0 u64
+    cast u64 -> i64
+    set $32 +0
+    get $32 +0 i64
+    call "printf"
+    addr $38 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $38 +0 u64
+    fnaddr "slice_len"
+    set $41 +0
+    get $41 +0 u64
+    addr $6 +0
+    set $43 +0
+    get $43 +0 u64
+    set $42 +0
+    push 3 u64
+    set $42 +8
+    get $42 +0 i128
+    call "concrete"
+    set $40 +0
+    get $40 +0 u64
+    cast u64 -> i64
+    set $39 +0
+    get $39 +0 i64
+    call "printf"
+    addr $45 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $45 +0 u64
+    fnaddr "slice_len"
+    set $48 +0
+    get $48 +0 u64
+    addr $6 +0
+    set $50 +0
+    get $50 +0 u64
+    set $49 +0
+    push 3 u64
+    set $49 +8
+    get $49 +0 i128
+    call "concrete_generic"
+    set $47 +0
+    get $47 +0 u64
+    cast u64 -> i64
+    set $46 +0
+    get $46 +0 i64
+    call "printf"
+    addr $52 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $52 +0 u64
+    fnaddr "pair_len"
+    set $55 +0
+    get $55 +0 u64
+    addr $6 +0
+    set $57 +0
+    get $57 +0 u64
+    set $56 +0
+    push 3 u64
+    set $56 +8
+    get $56 +0 i128
+    addr $8 +0
+    set $59 +0
+    get $59 +0 u64
+    set $58 +0
+    push 2 u64
+    set $58 +8
+    get $58 +0 i128
+    call "apply2"
+    set $54 +0
+    get $54 +0 u64
+    cast u64 -> i64
+    set $53 +0
+    get $53 +0 i64
+    call "printf"
+    addr $61 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $61 +0 u64
+    fnaddr "slice_len"
+    set $64 +0
+    get $64 +0 u64
+    addr $6 +0
+    set $66 +0
+    get $66 +0 u64
+    set $65 +0
+    push 3 u64
+    set $65 +8
+    get $65 +0 i128
+    call "apply_alias"
+    set $63 +0
+    get $63 +0 u64
+    cast u64 -> i64
+    set $62 +0
+    get $62 +0 i64
+    call "printf"
+    addr $68 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $68 +0 u64
+    addr $6 +0
+    set $72 +0
+    get $72 +0 u64
+    set $71 +0
+    push 3 u64
+    set $71 +8
+    get $71 +0 i128
+    call "pick"
+    set $73 +0
+    get $73 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $70 +0
+    get $70 +0 u64
+    cast u64 -> i64
+    set $69 +0
+    get $69 +0 i64
+    call "printf"
+    addr $75 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $75 +0 u64
+    addr $6 +0
+    set $79 +0
+    get $79 +0 u64
+    set $78 +0
+    push 3 u64
+    set $78 +8
+    get $78 +0 i128
+    call "via_let"
+    set $77 +0
+    get $77 +0 u64
+    cast u64 -> i64
+    set $76 +0
+    get $76 +0 i64
+    call "printf"
+    addr $81 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $81 +0 u64
+    addr $6 +0
+    set $85 +0
+    get $85 +0 u64
+    set $84 +0
+    push 3 u64
+    set $84 +8
+    get $84 +0 i128
+    call "via_array"
+    set $83 +0
+    get $83 +0 u64
+    cast u64 -> i64
+    set $82 +0
+    get $82 +0 i64
+    call "printf"
+    addr $87 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $87 +0 u64
+    fnaddr "slice_len"
+    set $90 +0
+    get $90 +0 i64
+    addr $6 +0
+    set $92 +0
+    get $92 +0 u64
+    set $91 +0
+    push 3 u64
+    set $91 +8
+    get $91 +0 i128
+    call "via_struct"
+    set $89 +0
+    get $89 +0 u64
+    cast u64 -> i64
+    set $88 +0
+    get $88 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "pair_len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: u64
+  var $5: u64
+  var $6: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 16, 8
+    addr $5 +0
+    addr $3 +8
+    memcpy 8, 8
+    addr $6 +0
+    addr $1 +8
+    memcpy 8, 8
+    get $5 +0 u64
+    get $6 +0 u64
+    add u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+fn "pick":
+  sig: fn() -> u64
+  var $0: u64
+  block 0:
+    fnaddr "slice_len"
+    set $0 +0
+    get $0 +0 u64
+    ret
+fn "slice_len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    addr $2 +0
+    addr $1 +8
+    memcpy 8, 8
+    get $2 +0 u64
+    ret
+fn "via_array":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: [1]u64 (size 8, align 8)
+  var $4: [1]u64 (size 8, align 8)
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  var $6: u64
+  var $7: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    fnaddr "slice_len"
+    set $3 +0
+    addr $4 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    addr $4 +0
+    push 0 u64
+    set $6 +0
+    get $6 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $7 +0
+    get $7 +0 u64
+    push 0 i64
+    capoffset
+    load +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $2 +0
+    get $2 +0 u64
+    ret
+fn "via_let":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    fnaddr "slice_len"
+    set $3 +0
+    addr $4 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $4 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $2 +0
+    get $2 +0 u64
+    ret
+fn "via_struct":
+  sig: fn({+0: u64} (size 8, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: {+0: u64} (size 8, align 8)
+  var $3: {+0: u64} (size 8, align 8)
+  var $4: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $5 +0 i128
+    get $3 +0 u64
+    calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
+    set $4 +0
+    get $4 +0 u64
+    ret
+extern "printf": fn(u64, i64) -> ()
+
+--- COMPILER STDERR ---

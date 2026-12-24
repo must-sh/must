@@ -78,23 +78,23 @@ pub enum Inst {
 impl Display for Inst {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Inst::PushInt(n, _) => write!(f, "push {n}"),
-            Inst::PushFloat(n, _) => write!(f, "push {n}"),
+            Inst::PushInt(n, tp) => write!(f, "push {n} {tp}"),
+            Inst::PushFloat(n, tp) => write!(f, "push {n} {tp}"),
             Inst::PushBool(b) => write!(f, "push {b}"),
-            Inst::Binop(op, _) => write!(f, "{op}"),
-            Inst::Unop(op, _) => write!(f, "{op}"),
-            Inst::Cast { from, to } => write!(f, "cast {from:?} -> {to:?}"),
+            Inst::Binop(op, tp) => write!(f, "{op} {tp}"),
+            Inst::Unop(op, tp) => write!(f, "{op} {tp}"),
+            Inst::Cast { from, to } => write!(f, "cast {from} -> {to}"),
             Inst::Set { id, offset } => write!(f, "set ${id} +{offset}"),
-            Inst::Get { id, offset, tp } => write!(f, "get ${id} +{offset} {:?}", tp),
+            Inst::Get { id, offset, tp } => write!(f, "get ${id} +{offset} {tp}"),
             Inst::LocalAddr { id, offset } => write!(f, "addr ${id} +{offset}"),
-            Inst::Load { offset, tp } => write!(f, "load +{offset} {:?}", tp),
+            Inst::Load { offset, tp } => write!(f, "load +{offset} {tp}"),
             Inst::Store { offset } => write!(f, "store +{offset}"),
             Inst::CapOffset => write!(f, "capoffset"),
             Inst::Drop => write!(f, "drop"),
             Inst::Dup => write!(f, "dup"),
             Inst::Call(name) => write!(f, "call {name:?}"),
             Inst::MemCopy { size, align } => write!(f, "memcpy {size}, {align}"),
-            Inst::CallDynamic(_) => write!(f, "calldyn"),
+            Inst::CallDynamic(sig) => write!(f, "calldyn {sig}"),
             Inst::FnAddr(name) => write!(f, "fnaddr {name:?}"),
             Inst::Global(name) => write!(f, "global {name:?}"),
         }
@@ -112,9 +112,9 @@ pub struct Block {
 impl Display for Block {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for inst in &self.insts {
-            writeln!(f, "\t{inst}")?
+            writeln!(f, "    {inst}")?
         }
-        writeln!(f, "\t{}", self.terminator)
+        writeln!(f, "    {}", self.terminator)
     }
 }
 
@@ -352,6 +352,52 @@ impl Layout {
     }
 }
 
+impl Display for Type {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl Display for Layout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.fields {
+            Fields::Primitive(tp) => write!(f, "{tp}"),
+            Fields::Array { stride } => {
+                let count = self.size.checked_div(stride.size).unwrap_or(0);
+                write!(
+                    f,
+                    "[{count}]{stride} (size {}, align {})",
+                    self.size, self.align
+                )
+            }
+            Fields::Struct { fields } if fields.is_empty() && self.size == 0 => write!(f, "()"),
+            Fields::Struct { fields } => {
+                write!(f, "{{")?;
+                for (i, (off, lt)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "+{off}: {lt}")?;
+                }
+                write!(f, "}} (size {}, align {})", self.size, self.align)
+            }
+        }
+    }
+}
+
+impl Display for FuncSig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "fn(")?;
+        for (i, arg) in self.args.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{arg}")?;
+        }
+        write!(f, ") -> {}", self.ret)
+    }
+}
+
 impl Type {
     /// The language-level name of this primitive type (e.g. `i32`, `f64`),
     /// as written in source and shown in diagnostics.
@@ -456,8 +502,12 @@ impl FuncSig {
 
 impl Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "  sig: {}", self.sig)?;
+        for (id, lt) in self.variables.iter().enumerate() {
+            writeln!(f, "  var ${id}: {lt}")?;
+        }
         for (id, blk) in self.blocks.iter().enumerate() {
-            writeln!(f, "block {id}:")?;
+            writeln!(f, "  block {id}:")?;
             write!(f, "{blk}")?
         }
         Ok(())
@@ -475,10 +525,31 @@ pub struct Prog {
 
 impl Display for Prog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (name, func) in &self.funcs {
-            writeln!(f, "{name:?} ({}):", func.variables.len())?;
-            writeln!(f, "{}", func)?;
+        // Sort by name so the dump is deterministic across runs (the maps
+        // themselves iterate in hash order).
+        let mut funcs: Vec<_> = self.funcs.iter().collect();
+        funcs.sort_by_key(|(name, _)| *name);
+        for (name, func) in funcs {
+            writeln!(f, "fn {name:?}:")?;
+            write!(f, "{func}")?;
         }
+
+        let mut externs: Vec<_> = self.externs.iter().collect();
+        externs.sort_by_key(|(name, _)| *name);
+        for (name, sig) in externs {
+            writeln!(f, "extern {name:?}: {sig}")?;
+        }
+
+        let mut statics: Vec<_> = self.statics.iter().collect();
+        statics.sort_by_key(|(name, _)| *name);
+        for (name, (val, is_mut)) in statics {
+            if *is_mut {
+                writeln!(f, "static mut {name:?} = {val}")?;
+            } else {
+                writeln!(f, "static {name:?} = {val}")?;
+            }
+        }
+
         Ok(())
     }
 }

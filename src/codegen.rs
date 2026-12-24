@@ -182,19 +182,35 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
 
     let mut lowerer = Lowerer::new(module, print);
 
-    for (name, f) in &prog.funcs {
+    let bytecode::Prog {
+        funcs,
+        externs,
+        statics,
+    } = prog;
+    let mut funcs: Vec<_> = funcs.into_iter().collect();
+    let mut externs: Vec<_> = externs.into_iter().collect();
+    let mut statics: Vec<_> = statics.into_iter().collect();
+    if print {
+        // Sort by name so the Cranelift IR dump is deterministic across runs
+        // (the maps iterate in hash order). Normal compilation skips this.
+        funcs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        externs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        statics.sort_by(|(a, _), (b, _)| a.cmp(b));
+    }
+
+    for (name, f) in &funcs {
         lowerer.declare_fn(name.clone(), &f.sig, Linkage::Export);
     }
 
-    for (name, sig) in &prog.externs {
+    for (name, sig) in &externs {
         lowerer.declare_fn(name.clone(), sig, Linkage::Import);
     }
 
-    for (name, (val, is_mut)) in &prog.statics {
+    for (name, (val, is_mut)) in &statics {
         lowerer.define_global(name.clone(), *is_mut, val, Linkage::Export);
     }
 
-    for (name, f) in prog.funcs {
+    for (name, f) in funcs {
         lowerer.define_fn(name, f);
     }
 
