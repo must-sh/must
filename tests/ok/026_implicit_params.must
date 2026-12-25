@@ -34,6 +34,16 @@ fn two_implicits(x: i64, ~a: i64, ~b: bool) -> i64 {
     if b { x * 100 + a * 10 + 1 } else { x * 100 + a * 10 }
 }
 
+# --- implicit parameter with a destructuring pattern ---
+fn sum_pair(~(a, b): (i64, i64)) -> i64 {
+    a + b
+}
+
+# --- `_` as a normal expression resolves an implicit value of the expected type ---
+fn use_underscore_return(x: i64, flag: bool) -> i64 {
+    _
+}
+
 # --- implicit parameter in a function type ---
 fn read_ctx(~c: &i64) -> i64 {
     *c
@@ -191,6 +201,34 @@ fn test_skip_second_implicit() -> i64 {
     two_implicits(3, 5, _)
 }
 
+fn test_underscore_return() -> i64 {
+    use_underscore_return(7, true)
+}
+
+fn test_underscore_non_implicit() -> i64 {
+    let y = 5 in
+    add_implicit(_, 42)
+}
+
+fn test_underscore_implicit() -> i64 {
+    let x = 10 in
+    add_implicit(5, _)
+}
+
+fn test_implicit_tuple_pattern() -> i64 {
+    let p = (3, 4) in
+    sum_pair()
+}
+
+fn test_implicit_tuple_explicit() -> i64 {
+    sum_pair((5, 6))
+}
+
+fn test_implicit_let_pattern() -> i64 {
+    let ~x = 5 in
+    add_implicit(1)
+}
+
 fn test_box() -> i64 {
     let v = 42 in
     let box = .{ ctx = &v, get = read_ctx } in
@@ -285,6 +323,12 @@ fn main() -> i64 {
     printf(fmt, test_explicit_multiple()); # 2304
     printf(fmt, test_skip_first_implicit()); # 311
     printf(fmt, test_skip_second_implicit()); # 351
+    printf(fmt, test_underscore_return()); # 7
+    printf(fmt, test_underscore_non_implicit()); # 47
+    printf(fmt, test_underscore_implicit()); # 15
+    printf(fmt, test_implicit_tuple_pattern()); # 7
+    printf(fmt, test_implicit_tuple_explicit()); # 11
+    printf(fmt, test_implicit_let_pattern()); # 6
     printf(fmt, test_box()); # 42
     printf(fmt, test_typeclass()); # 1
     printf(fmt, test_generic() as i64); # 7

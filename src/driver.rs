@@ -99,8 +99,7 @@ pub fn type_check_func<'db>(
     let mut erased_params: Vec<ast::Ident> = vec![];
     let mut seen_implicit = false;
     let mut reported_implicit_order = false;
-    for param in func.args(db) {
-        let tp = param.tp;
+    for (pat, tp) in func.args(db) {
         // Validate source-level type names in the signature; undefined or
         // cyclic ones are reported here rather than crashing layout later.
         tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &params);
@@ -111,23 +110,14 @@ pub fn type_check_func<'db>(
         }
         // Implicit parameters must come after all non-implicit parameters
         // (issue #45).
-        if param.implicit {
+        let is_implicit = matches!(pat.data(db), ast::PatternData::Implicit(_));
+        if is_implicit {
             seen_implicit = true;
         } else if seen_implicit && !reported_implicit_order {
-            Diagnostic::implicit_param_not_last(db, param.pat.span(db), func.sf(db)).accumulate(db);
+            Diagnostic::implicit_param_not_last(db, pat.span(db), func.sf(db)).accumulate(db);
             reported_implicit_order = true;
         }
-        // An implicit parameter is resolved by type when omitted, so it must
-        // be a simple variable binding (or `_` for an unnamed one).
-        if param.implicit
-            && !matches!(
-                param.pat.data(db),
-                ast::PatternData::Var(_, _) | ast::PatternData::Wildcard
-            )
-        {
-            Diagnostic::implicit_param_pattern(db, param.pat.span(db), func.sf(db)).accumulate(db);
-        }
-        let bindings = env.check_pat(param.pat, tp);
+        let bindings = env.check_pat(pat, tp);
         env.extend(bindings);
     }
     let ret_tp = resolve::parse_fn_signature(db, func).ret;

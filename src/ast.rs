@@ -69,18 +69,6 @@ pub struct TypeDef<'db> {
     pub sf: Source,
 }
 
-/// One parameter of a function definition: its binding pattern, its type, and
-/// whether it is *implicit* (`~name: T`). Implicit parameters are passed
-/// automatically at call sites, resolved by type from the enclosing scopes
-/// (issue #45); they are ordinary runtime parameters otherwise. Implicit
-/// parameters must come after all non-implicit parameters.
-#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
-pub struct FnParam<'db> {
-    pub pat: PatternId<'db>,
-    pub tp: TypeId<'db>,
-    pub implicit: bool,
-}
-
 /// A function definition. `is_ext` marks `extern` functions, which may lack
 /// a body (in which case they are only declared/imported from the C side).
 ///
@@ -89,6 +77,10 @@ pub struct FnParam<'db> {
 /// exactly once, with no per-instantiation code generation, so a type
 /// parameter may only appear in size-independent positions (see the
 /// erasure check in `driver::type_check_func`).
+///
+/// The arguments are `(pattern, type)` pairs. A pattern prefixed with `~`
+/// marks that parameter as implicit (issue #45); implicit parameters must
+/// come after all non-implicit parameters.
 #[salsa::tracked(debug)]
 pub struct FnDef<'db> {
     #[returns(clone)]
@@ -100,7 +92,7 @@ pub struct FnDef<'db> {
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
-    pub args: Vec<FnParam<'db>>,
+    pub args: Vec<(PatternId<'db>, TypeId<'db>)>,
     #[returns(clone)]
     pub ret: Option<TypeId<'db>>,
     #[returns(clone)]
@@ -209,6 +201,10 @@ pub enum PatternData<'db> {
     Wildcard,
     /// A variable name, optionally `mut`.
     Var(Ident<'db>, bool),
+    /// `~pat` — marks a top-level pattern as implicit (issue #45). Only
+    /// allowed at the top level of a pattern, never nested: `(~a, ~b)` has
+    /// no clear meaning, while `~(a, b)` marks the whole tuple implicit.
+    Implicit(PatternId<'db>),
     /// `(p1, p2, ...)`.
     Tuple(Vec<PatternId<'db>>),
     /// `.{ tag }` or `.{ tag = subpattern }` — matches a variant value whose

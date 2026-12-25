@@ -66,9 +66,8 @@ pub File: File<'db> = {
     <defs: Def+> => File::new(db, defs),
 }
 
-FnArg: FnParam<'db> = {
-    "~" <pat: Pattern> ":" <tp: Type> => FnParam { pat, tp, implicit: true },
-    <pat: Pattern> ":" <tp: Type> => FnParam { pat, tp, implicit: false },
+FnArg: (PatternId<'db>, TypeId<'db>) = {
+    <pat: Pattern> ":" <tp: Type> => (pat, tp),
 }
 
 Def: Def<'db> = {
@@ -328,19 +327,29 @@ SpannedPattern<Data>: PatternId<'db> = {
 
 Pattern = SpannedPattern<PatternData>;
 
+// A top-level pattern may be prefixed with `~` to mark it implicit (issue
+// #45). Nested patterns use `PlainPattern`, which forbids `~`: `~(a, b)`
+// marks the whole tuple implicit, while `(~a, ~b)` is rejected.
 PatternData: PatternData<'db> = {
+    "~" <pat: PlainPattern> => PatternData::Implicit(pat),
+    PlainPatternData,
+};
+
+PlainPattern = SpannedPattern<PlainPatternData>;
+
+PlainPatternData: PatternData<'db> = {
     "_" => PatternData::Wildcard,
     "(" ")" => PatternData::Tuple(vec![]),
     <id: Ident> => PatternData::Var(id, false),
     "mut" <id: Ident> => PatternData::Var(id, true),
-    "(" <pats: TwoOrMore<Pattern>> ")" => PatternData::Tuple(pats),
+    "(" <pats: TwoOrMore<PlainPattern>> ")" => PatternData::Tuple(pats),
     // A variant pattern: `.{ tag }` (payload ignored) or
     // `.{ tag = subpattern }` (payload bound / destructured through
     // `subpattern`). Only meaningful at the top level of a `match` arm
     // (issue #36), where the scrutinee's tag is known; the type checker
     // rejects it in any other position.
     ".{" <tag: Ident> "}" => PatternData::Variant(tag, None),
-    ".{" <tag: Ident> "=" <pat: Pattern> "}" => PatternData::Variant(tag, Some(pat)),
+    ".{" <tag: Ident> "=" <pat: PlainPattern> "}" => PatternData::Variant(tag, Some(pat)),
 };
 
 // ==== Type expressions =======================================================

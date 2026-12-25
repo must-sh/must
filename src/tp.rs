@@ -749,13 +749,6 @@ impl FnSig<'_> {
     pub fn is_implicit(&self, i: usize) -> bool {
         self.implicit.get(i).copied().unwrap_or(false)
     }
-
-    /// The number of leading non-implicit parameters. Implicit parameters
-    /// must come last, so this is also the index of the first implicit
-    /// parameter.
-    pub fn non_implicit_count(&self) -> usize {
-        self.implicit.iter().take_while(|&&b| !b).count()
-    }
 }
 
 /// A conversion the type checker generated for an expression used at a type
@@ -818,6 +811,9 @@ pub struct InferenceResult<'db> {
     /// For every call expression, its arguments in parameter order, with
     /// implicit arguments resolved (issue #45).
     pub call_args: HashMap<ExprId<'db>, Vec<ResolvedCallArg<'db>>>,
+    /// For every `_` expression, the implicit value it resolved to (issue
+    /// #45).
+    pub implicit_exprs: HashMap<ExprId<'db>, ResolvedCallArg<'db>>,
 }
 
 /// The mutable state of a single type-checking pass over one scope tree.
@@ -835,6 +831,8 @@ pub struct Env<'a> {
     coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
     /// Resolved call arguments, in parameter order (issue #45).
     call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
+    /// Resolved implicit values for `_` expressions (issue #45).
+    implicit_exprs: HashMap<ExprId<'a>, ResolvedCallArg<'a>>,
     db: &'a dyn Database,
     /// The type parameters of the generic function being checked, if any.
     /// Empty for ordinary functions: the erasure gate in [`Env::infer_expr`]
@@ -928,15 +926,18 @@ impl Diagnostic {
         diag
     }
 
-    /// Reported when `_` is used somewhere other than to omit an implicit
-    /// argument (issue #45).
-    pub fn underscore_placeholder(db: &dyn Database, span: Span, source: Source) -> Self {
-        Diagnostic::error(
+    /// Reported when `_` is used where no expected type is available to
+    /// resolve an implicit value (issue #45).
+    pub fn underscore_no_expected_type(db: &dyn Database, span: Span, source: Source) -> Self {
+        let mut diag = Diagnostic::error(
             db,
             source,
             span,
-            "`_` can only be used to omit an implicit argument".to_string(),
-        )
+            "cannot infer the type of `_`; use it where a type is expected".to_string(),
+        );
+        diag.notes
+            .push("`_` resolves an implicit value of the expected type from scope".to_string());
+        diag
     }
 
     /// Reported when an implicit parameter appears before a non-implicit one
@@ -951,17 +952,6 @@ impl Diagnostic {
         diag.notes
             .push("move the implicit parameter to the end of the parameter list".to_string());
         diag
-    }
-
-    /// Reported when an implicit parameter in a function definition is not a
-    /// simple variable binding.
-    pub fn implicit_param_pattern(db: &dyn Database, span: Span, source: Source) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            "implicit parameter must be a named variable or `_`".to_string(),
-        )
     }
 
     /// Reported when a variable is used that is not in scope and not a known
@@ -1404,6 +1394,7 @@ impl<'a> Env<'a> {
             type_map: HashMap::new(),
             coercions: HashMap::new(),
             call_args: HashMap::new(),
+            implicit_exprs: HashMap::new(),
             db,
             type_params: vec![],
         }
@@ -1432,18 +1423,6 @@ impl<'a> Env<'a> {
     pub fn new_unbound_var(&mut self) -> TypeId<'a> {
         let var = self.unif_table.new_key(InferValue::Unbound);
         TypeData::Infer(var).wrap(self.db)
-    }
-
-    /// Runs `f` in a fresh lexical scope, discarding any bindings made inside
-    /// it afterwards.
-    pub fn with_scope<F, R>(&mut self, f: F) -> R
-    where
-        F: FnOnce(&mut Self) -> R,
-    {
-        self.scopes.push(HashMap::new());
-        let r = f(self);
-        self.scopes.pop();
-        r
     }
 
     /// Binds an inference variable to a concrete type, returning `false` if
@@ -1994,7 +1973,6 @@ impl<'a> Env<'a> {
                         return (TypeData::Error.wrap(db), true);
                     }
                 };
-                let non_implicit = sig.non_implicit_count();
                 let FnSig {
                     args: sig_args,
                     params: sig_params,
@@ -2042,12 +2020,10 @@ impl<'a> Env<'a> {
                 let ret_tp = subst.mk(db, sig_ret);
                 let param_tps: Vec<TypeId> = sig_args.iter().map(|tp| subst.mk(db, *tp)).collect();
                 // Implicit parameters come last (enforced when the signature
-                // is checked), so the leading non-implicit parameters are
-                // filled first and any further positional arguments fill the
-                // implicit ones in order. `_` leaves an implicit parameter to
-                // be resolved from scope.
+                // is checked), so positional arguments map directly to
+                // parameters in order. `_` is an ordinary expression that
+                // resolves an implicit value of the parameter's type.
                 let mut provided: Vec<Option<ExprId>> = vec![None; param_tps.len()];
-                let mut handled = vec![false; param_tps.len()];
                 for (arg_index, arg) in exprs.into_iter().enumerate() {
                     if arg_index >= param_tps.len() {
                         Diagnostic::unexpected_argument(
@@ -2059,20 +2035,8 @@ impl<'a> Env<'a> {
                         .accumulate(db);
                         continue;
                     }
-                    let is_placeholder = matches!(arg.data(db), ExprData::Underscore);
-                    if arg_index < non_implicit {
-                        if is_placeholder {
-                            Diagnostic::underscore_placeholder(db, arg.span(db), self.source)
-                                .accumulate(db);
-                            handled[arg_index] = true;
-                        } else {
-                            self.check_expr(arg, param_tps[arg_index], false);
-                            provided[arg_index] = Some(arg);
-                        }
-                    } else if !is_placeholder {
-                        self.check_expr(arg, param_tps[arg_index], false);
-                        provided[arg_index] = Some(arg);
-                    }
+                    self.check_expr(arg, param_tps[arg_index], false);
+                    provided[arg_index] = Some(arg);
                 }
                 // Build the argument list in parameter order, resolving any
                 // implicit parameter that was not passed explicitly.
@@ -2085,7 +2049,7 @@ impl<'a> Env<'a> {
                         if let Some(arg) = self.resolve_implicit(*param_tp, e.span(db)) {
                             resolved_args.push(arg);
                         }
-                    } else if !handled[i] && !reported_missing {
+                    } else if !reported_missing {
                         Diagnostic::missing_argument(db, i + 1, e.span(db), *param_tp, self.source)
                             .accumulate(db);
                         reported_missing = true;
@@ -2095,7 +2059,7 @@ impl<'a> Env<'a> {
                 (ret_tp, false)
             }
             ExprData::Underscore => {
-                Diagnostic::underscore_placeholder(db, e.span(db), self.source).accumulate(db);
+                Diagnostic::underscore_no_expected_type(db, e.span(db), self.source).accumulate(db);
                 (TypeData::Error.wrap(db), false)
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
@@ -2481,10 +2445,9 @@ impl<'a> Env<'a> {
                         }
                     };
                     // Bind the arm's pattern variables for the arm body only.
-                    self.with_scope(|env| {
-                        env.extend(bindings);
-                        env.check_expr(body, ret_tp, false);
-                    });
+                    let saved = self.push_bindings(bindings);
+                    self.check_expr(body, ret_tp, false);
+                    self.pop_bindings(saved);
                 }
                 // Exhaustiveness: every alternative must be covered.
                 let missing: Vec<Ident> = alts
@@ -2564,14 +2527,26 @@ impl<'a> Env<'a> {
     /// can use the flag to avoid compounding an already-reported failure
     /// with follow-up diagnostics.
     pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
-        // Issue #36: an anonymous struct literal `.{ .. }` checked against a
-        // variant type is a variant value selecting the named alternative.
-        // The expected type is what disambiguates the two readings of
-        // `.{ .. }` (struct literal vs. variant value). A *named* literal
-        // `T .{ .. }` carries its own type and is handled in `infer_expr`.
-        if matches!(e.data(self.db), ExprData::Struct(None, _))
+        // `_` resolves an implicit value of the expected type from scope
+        // (issue #45).
+        if matches!(e.data(self.db), ExprData::Underscore) {
+            if let Some(arg) = self.resolve_implicit(tp, e.span(self.db)) {
+                self.implicit_exprs.insert(e, arg);
+                self.type_map.insert(e, tp);
+                true
+            } else {
+                self.type_map.insert(e, TypeData::Error.wrap(self.db));
+                false
+            }
+        } else if matches!(e.data(self.db), ExprData::Struct(None, _))
             && matches!(self.resolve(tp).data(self.db), TypeData::Variant(_))
         {
+            // Issue #36: an anonymous struct literal `.{ .. }` checked against
+            // a variant type is a variant value selecting the named
+            // alternative. The expected type is what disambiguates the two
+            // readings of `.{ .. }` (struct literal vs. variant value). A
+            // *named* literal `T .{ .. }` carries its own type and is handled
+            // in `infer_expr`.
             let items = match e.data(self.db) {
                 ExprData::Struct(_, items) => items.clone(),
                 _ => unreachable!(),
@@ -2850,6 +2825,7 @@ impl<'a> Env<'a> {
             PatternData::Var(name, is_mut) => {
                 vec![(name, VarBinding { tp, is_mut })]
             }
+            PatternData::Implicit(inner) => self.check_pat(inner, tp),
             PatternData::Tuple(pats) => {
                 if let TypeData::Tuple(tps) = tp.data(self.db)
                     && tps.len() == pats.len()
@@ -2913,10 +2889,20 @@ impl<'a> Env<'a> {
                 }
             }
         }
+        let mut implicit_exprs = self.implicit_exprs.clone();
+        for arg in implicit_exprs.values_mut() {
+            if let ResolvedCallArg::Implicit { kind, tp, .. } = arg {
+                *tp = self.zonk(*tp);
+                if let ImplicitKind::Field { base_tp, .. } = kind {
+                    *base_tp = self.zonk(*base_tp);
+                }
+            }
+        }
         InferenceResult {
             type_map,
             coercions,
             call_args,
+            implicit_exprs,
         }
     }
 

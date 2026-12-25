@@ -160,6 +160,8 @@ pub struct Builder<'a> {
     coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
     /// Resolved call arguments, in parameter order (issue #45).
     call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
+    /// Resolved implicit values for `_` expressions (issue #45).
+    implicit_exprs: HashMap<ExprId<'a>, ResolvedCallArg<'a>>,
 }
 
 impl<'a> Builder<'a> {
@@ -168,6 +170,7 @@ impl<'a> Builder<'a> {
         let type_map = result.type_map.clone();
         let coercions = result.coercions.clone();
         let call_args = result.call_args.clone();
+        let implicit_exprs = result.implicit_exprs.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -179,6 +182,7 @@ impl<'a> Builder<'a> {
             type_map,
             coercions,
             call_args,
+            implicit_exprs,
         }
     }
 
@@ -244,7 +248,6 @@ impl<'a> Builder<'a> {
     fn lower_place_raw(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
-            ExprData::Underscore => panic!("underscore reached lowering"),
             ExprData::Var(x) => self.get_var(x),
             ExprData::Field(expr, name) => {
                 let tp_struct = self.get_tp(expr);
@@ -452,7 +455,19 @@ impl<'a> Builder<'a> {
                 };
             }
             ExprData::Error => panic!("no errors allowed here"),
-            ExprData::Underscore => panic!("underscore reached lowering"),
+            ExprData::Underscore => {
+                let arg = self
+                    .implicit_exprs
+                    .get(&e)
+                    .cloned()
+                    .expect("underscore was not resolved during type checking");
+                match arg {
+                    ResolvedCallArg::Implicit { kind, tp, coercion } => {
+                        self.lower_implicit(&kind, tp, &coercion, dest);
+                    }
+                    ResolvedCallArg::Expr(_) => unreachable!(),
+                }
+            }
             ExprData::If(cond, th, el) => {
                 let th_block = self.new_block();
                 let el_block = self.new_block();
@@ -790,45 +805,56 @@ impl<'a> Builder<'a> {
             ResolvedCallArg::Implicit { kind, tp, coercion } => {
                 let layout = tp.layout(self.db, self.source);
                 let place = self.new_tmp_var(*tp);
-                if matches!(layout.abi(), bytecode::Abi::Unit) {
-                    return (place, layout);
-                }
-                let src = match kind {
-                    ImplicitKind::Var(x) => {
-                        // A top-level function is a value, not a place: its
-                        // pointer is materialized directly (mirroring
-                        // `ExprData::Var` lowering).
-                        if let Some(name) = self.top_level_fn(*x) {
-                            self.push_inst(Inst::FnAddr(name));
-                            place.store(self);
-                            return (place, layout);
-                        }
-                        self.get_var(*x)
-                    }
-                    ImplicitKind::Field {
-                        base,
-                        base_tp,
-                        field,
-                    } => {
-                        let base_place = self.get_var(*base);
-                        let offset = self.get_offset(*base_tp, *field);
-                        base_place.add_offset(offset)
-                    }
-                };
-                match coercion {
-                    CoercionKind::Identity => {
-                        src.copy_to(self, place, &layout);
-                    }
-                    CoercionKind::RefToSlice(n) => {
-                        // `&[N]T` -> `[]T`: keep the pointer and append the
-                        // length.
-                        src.load(self, bytecode::Type::UInt64);
-                        place.store(self);
-                        self.push_inst(Inst::PushInt(*n, bytecode::Type::UInt64));
-                        place.add_offset(8).store(self);
-                    }
-                }
+                self.lower_implicit(kind, *tp, coercion, place);
                 (place, layout)
+            }
+        }
+    }
+
+    /// Loads an implicit value (a variable or a field projected from one)
+    /// into `dest`, applying the coercion to the parameter type.
+    fn lower_implicit(
+        &mut self,
+        kind: &ImplicitKind<'a>,
+        tp: TypeId<'a>,
+        coercion: &CoercionKind,
+        dest: Place,
+    ) {
+        let layout = tp.layout(self.db, self.source);
+        if matches!(layout.abi(), bytecode::Abi::Unit) {
+            return;
+        }
+        let src = match kind {
+            ImplicitKind::Var(x) => {
+                // A top-level function is a value, not a place: its pointer is
+                // materialized directly (mirroring `ExprData::Var` lowering).
+                if let Some(name) = self.top_level_fn(*x) {
+                    self.push_inst(Inst::FnAddr(name));
+                    dest.store(self);
+                    return;
+                }
+                self.get_var(*x)
+            }
+            ImplicitKind::Field {
+                base,
+                base_tp,
+                field,
+            } => {
+                let base_place = self.get_var(*base);
+                let offset = self.get_offset(*base_tp, *field);
+                base_place.add_offset(offset)
+            }
+        };
+        match coercion {
+            CoercionKind::Identity => {
+                src.copy_to(self, dest, &layout);
+            }
+            CoercionKind::RefToSlice(n) => {
+                // `&[N]T` -> `[]T`: keep the pointer and append the length.
+                src.load(self, bytecode::Type::UInt64);
+                dest.store(self);
+                self.push_inst(Inst::PushInt(*n, bytecode::Type::UInt64));
+                dest.add_offset(8).store(self);
             }
         }
     }
@@ -903,6 +929,7 @@ impl<'a> Builder<'a> {
                 let id = self.new_var(name, tp);
                 place.copy_to(self, id, &layout);
             }
+            PatternData::Implicit(inner) => self.lower_pat(inner, tp, place),
             PatternData::Tuple(pats) => {
                 if let TypeData::Tuple(tps) = tp.data(self.db) {
                     let layout = tp.layout(self.db, self.source);
@@ -948,8 +975,7 @@ impl<'a> Builder<'a> {
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
-        for param in self.func.args(self.db).into_iter().rev() {
-            let tp = param.tp;
+        for (pat, tp) in self.func.args(self.db).into_iter().rev() {
             let layout = {
                 let this = &self;
                 tp.layout(this.db, self.source)
@@ -960,11 +986,11 @@ impl<'a> Builder<'a> {
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
                     tmp.store(&mut self);
-                    self.lower_pat(param.pat, tp, tmp)
+                    self.lower_pat(pat, tp, tmp)
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower_pat(param.pat, tp, place)
+                    self.lower_pat(pat, tp, place)
                 }
             }
             args.push(layout);

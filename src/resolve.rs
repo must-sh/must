@@ -25,8 +25,11 @@ pub struct ModuleDefs<'db> {
 #[salsa::tracked]
 pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig<'db> {
     let params = func.args(db);
-    let args = params.iter().map(|p| p.tp).collect();
-    let implicit = params.iter().map(|p| p.implicit).collect();
+    let args = params.iter().map(|(_, tp)| *tp).collect();
+    let implicit = params
+        .iter()
+        .map(|(pat, _)| matches!(pat.data(db), ast::PatternData::Implicit(_)))
+        .collect();
     let ret = if let Some(tp) = func.ret(db) {
         tp
     } else {

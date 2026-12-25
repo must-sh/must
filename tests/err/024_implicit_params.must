@@ -28,20 +28,15 @@ fn bad_fn_type(f: fn(~i64, i64) -> i64) -> i64 {
     f(1, 2)
 }
 
-# `_` cannot omit a non-implicit parameter.
-fn underscore_non_implicit() -> i64 {
+# `_` resolves an implicit value of the expected type; none is in scope.
+fn underscore_no_value() -> i64 {
     add_implicit(_, 42)
 }
 
-# `_` is not a value.
-fn underscore_value() -> i64 {
+# `_` needs an expected type to resolve an implicit value.
+fn underscore_no_expected_type() -> i64 {
     let x = _ in
     x
-}
-
-# An implicit parameter must be a named variable or `_`.
-fn bad_pattern(y: i64, ~(a, b): (i64, i64)) -> i64 {
-    y
 }
 
 # Explicit positional implicit argument has the wrong type.
