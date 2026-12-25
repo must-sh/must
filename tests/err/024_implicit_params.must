@@ -2,7 +2,7 @@
 type ptr[T] = u64
 extern fn printf(s: ptr[u8], n: i64)
 
-fn add_implicit(~x: i64, y: i64) -> i64 {
+fn add_implicit(y: i64, ~x: i64) -> i64 {
     x + y
 }
 
@@ -18,42 +18,36 @@ fn missing() -> i64 {
     add_implicit(42)
 }
 
-# Explicit implicit argument for a non-implicit parameter.
-fn not_implicit() -> i64 {
-    let a = 1 in
-    add_implicit(~y = a, 42)
+# Implicit parameters must come after all non-implicit parameters.
+fn implicit_not_last(~x: i64, y: i64) -> i64 {
+    x + y
 }
 
-# Unknown implicit parameter name.
-fn unknown() -> i64 {
-    let a = 1 in
-    add_implicit(~nope = a, 42)
+# The same rule applies to function types.
+fn bad_fn_type(f: fn(~i64, i64) -> i64) -> i64 {
+    f(1, 2)
 }
 
-# Duplicate explicit implicit argument.
-fn duplicate() -> i64 {
-    let a = 1 in
-    let b = 2 in
-    add_implicit(~x = a, ~x = b, 42)
+# `_` cannot omit a non-implicit parameter.
+fn underscore_non_implicit() -> i64 {
+    add_implicit(_, 42)
 }
 
-# Explicit implicit argument on a function value (whose implicit parameters
-# are unnamed).
-fn via_value() -> i64 {
-    let f = add_implicit in
-    let a = 1 in
-    f(~x = a, 42)
+# `_` is not a value.
+fn underscore_value() -> i64 {
+    let x = _ in
+    x
 }
 
-# An implicit parameter must be a named variable.
-fn bad_pattern(~(a, b): (i64, i64), y: i64) -> i64 {
+# An implicit parameter must be a named variable or `_`.
+fn bad_pattern(y: i64, ~(a, b): (i64, i64)) -> i64 {
     y
 }
 
-# Explicit implicit argument has the wrong type.
+# Explicit positional implicit argument has the wrong type.
 fn wrong_type() -> i64 {
     let a = true in
-    add_implicit(~x = a, 42)
+    add_implicit(42, a)
 }
 
 # A function with implicit parameters does not coerce to one without.

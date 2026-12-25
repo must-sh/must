@@ -675,7 +675,17 @@ pub fn check_type<'a>(
                 seen_params.push(*p);
                 bound.push(*p);
             }
-            for tp in &sig.args {
+            // Implicit parameters must form a suffix of the parameter list
+            // (issue #45).
+            let mut seen_implicit = false;
+            let mut reported_order = false;
+            for (i, tp) in sig.args.iter().enumerate() {
+                if sig.is_implicit(i) {
+                    seen_implicit = true;
+                } else if seen_implicit && !reported_order {
+                    Diagnostic::implicit_param_not_last(db, span, sf).accumulate(db);
+                    reported_order = true;
+                }
                 check_type(db, sf, span, *tp, seen, &bound);
             }
             check_type(db, sf, span, sig.ret, seen, &bound);
@@ -738,6 +748,13 @@ impl FnSig<'_> {
     /// Whether argument `i` is an implicit parameter.
     pub fn is_implicit(&self, i: usize) -> bool {
         self.implicit.get(i).copied().unwrap_or(false)
+    }
+
+    /// The number of leading non-implicit parameters. Implicit parameters
+    /// must come last, so this is also the index of the first implicit
+    /// parameter.
+    pub fn non_implicit_count(&self) -> usize {
+        self.implicit.iter().take_while(|&&b| !b).count()
     }
 }
 
@@ -871,30 +888,18 @@ impl Diagnostic {
 
     /// Reported when an implicit parameter (issue #45) has no matching value
     /// in any enclosing scope or the global environment.
-    pub fn no_implicit_value(
-        db: &dyn Database,
-        span: Span,
-        tp: TypeId,
-        param_name: Option<Ident>,
-        source: Source,
-    ) -> Self {
-        let for_param = match param_name {
-            Some(name) => format!(" for parameter `{}`", name.text(db)),
-            None => String::new(),
-        };
+    pub fn no_implicit_value(db: &dyn Database, span: Span, tp: TypeId, source: Source) -> Self {
         let mut diag = Diagnostic::error(
             db,
             source,
             span,
             format!(
-                "no implicit value of type {}{} found in scope",
-                tp.to_string(db),
-                for_param
+                "no implicit value of type {} found in scope",
+                tp.to_string(db)
             ),
         );
         diag.notes.push(
-            "add a binding of this type, or pass the value explicitly with `~name = value`"
-                .to_string(),
+            "add a binding of this type, or pass the value as an explicit argument".to_string(),
         );
         diag
     }
@@ -919,74 +924,32 @@ impl Diagnostic {
             ),
         );
         diag.notes
-            .push("pass the intended value explicitly with `~name = value`".to_string());
+            .push("pass the intended value as an explicit argument".to_string());
         diag
     }
 
-    /// Reported when an explicit implicit argument names a parameter that
-    /// does not exist on the callee.
-    pub fn unknown_implicit_arg(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        source: Source,
-    ) -> Self {
+    /// Reported when `_` is used somewhere other than to omit an implicit
+    /// argument (issue #45).
+    pub fn underscore_placeholder(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
             db,
             source,
             span,
-            format!("unknown implicit parameter: {}", name.text(db)),
+            "`_` can only be used to omit an implicit argument".to_string(),
         )
     }
 
-    /// Reported when an explicit implicit argument names a parameter that is
-    /// not implicit.
-    pub fn not_implicit_param(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!("parameter `{}` is not implicit", name.text(db)),
-        )
-    }
-
-    /// Reported when an explicit implicit argument is given twice for the
-    /// same parameter.
-    pub fn duplicate_implicit_arg(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        source: Source,
-    ) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!("implicit argument `{}` was already provided", name.text(db)),
-        )
-    }
-
-    /// Reported when an explicit implicit argument is passed by name to a
-    /// function value, whose implicit parameters are unnamed.
-    pub fn unnamed_implicit_arg(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        source: Source,
-    ) -> Self {
+    /// Reported when an implicit parameter appears before a non-implicit one
+    /// (issue #45).
+    pub fn implicit_param_not_last(db: &dyn Database, span: Span, source: Source) -> Self {
         let mut diag = Diagnostic::error(
             db,
             source,
             span,
-            format!(
-                "cannot pass implicit argument `{}` by name to a function value",
-                name.text(db)
-            ),
+            "implicit parameters must come after all non-implicit parameters".to_string(),
         );
-        diag.notes.push(
-            "implicit parameters of a function value are unnamed; pass it implicitly or call a named function"
-                .to_string(),
-        );
+        diag.notes
+            .push("move the implicit parameter to the end of the parameter list".to_string());
         diag
     }
 
@@ -997,7 +960,7 @@ impl Diagnostic {
             db,
             source,
             span,
-            "implicit parameter must be a named variable".to_string(),
+            "implicit parameter must be a named variable or `_`".to_string(),
         )
     }
 
@@ -2005,9 +1968,9 @@ impl<'a> Env<'a> {
             ExprData::Let(pat, e1, e2) => {
                 let (tp1, _) = self.infer_expr(e1);
                 let bindings = self.check_pat(pat, tp1);
-                // Sequential `let`s in a block share one scope (issue #45):
-                // bind into the current scope and restore shadowed bindings
-                // when the `let` expression ends.
+                // Sequential `let`s in a block share one lexical scope, so
+                // implicit resolution sees all of them together (issue #45).
+                // Shadowed bindings are restored when the `let` ends.
                 let saved = self.push_bindings(bindings);
                 let result = self.infer_expr(e2);
                 self.pop_bindings(saved);
@@ -2031,6 +1994,7 @@ impl<'a> Env<'a> {
                         return (TypeData::Error.wrap(db), true);
                     }
                 };
+                let non_implicit = sig.non_implicit_count();
                 let FnSig {
                     args: sig_args,
                     params: sig_params,
@@ -2077,105 +2041,37 @@ impl<'a> Env<'a> {
                 };
                 let ret_tp = subst.mk(db, sig_ret);
                 let param_tps: Vec<TypeId> = sig_args.iter().map(|tp| subst.mk(db, *tp)).collect();
-                // Names of the callee's parameters, when the callee is a
-                // direct call to a named top-level function. Function values
-                // have no parameter names in their type, so their implicit
-                // parameters can only be resolved automatically.
-                let implicit_names = self.callee_implicit_names(fn_expr);
+                // Implicit parameters come last (enforced when the signature
+                // is checked), so the leading non-implicit parameters are
+                // filled first and any further positional arguments fill the
+                // implicit ones in order. `_` leaves an implicit parameter to
+                // be resolved from scope.
                 let mut provided: Vec<Option<ExprId>> = vec![None; param_tps.len()];
-                let mut positional_index = 0;
-                let mut positional_count = 0;
-                for arg in exprs {
-                    match arg.implicit_name {
-                        None => {
-                            positional_count += 1;
-                            // Positional arguments fill the non-implicit
-                            // parameters in order; implicit parameters are
-                            // skipped and resolved below.
-                            while positional_index < param_tps.len()
-                                && is_implicit(positional_index)
-                            {
-                                positional_index += 1;
-                            }
-                            if positional_index >= param_tps.len() {
-                                Diagnostic::unexpected_argument(
-                                    db,
-                                    positional_count,
-                                    arg.expr.span(db),
-                                    self.source,
-                                )
+                let mut handled = vec![false; param_tps.len()];
+                for (arg_index, arg) in exprs.into_iter().enumerate() {
+                    if arg_index >= param_tps.len() {
+                        Diagnostic::unexpected_argument(
+                            db,
+                            arg_index + 1,
+                            arg.span(db),
+                            self.source,
+                        )
+                        .accumulate(db);
+                        continue;
+                    }
+                    let is_placeholder = matches!(arg.data(db), ExprData::Underscore);
+                    if arg_index < non_implicit {
+                        if is_placeholder {
+                            Diagnostic::underscore_placeholder(db, arg.span(db), self.source)
                                 .accumulate(db);
-                                continue;
-                            }
-                            self.check_expr(arg.expr, param_tps[positional_index], false);
-                            provided[positional_index] = Some(arg.expr);
-                            positional_index += 1;
+                            handled[arg_index] = true;
+                        } else {
+                            self.check_expr(arg, param_tps[arg_index], false);
+                            provided[arg_index] = Some(arg);
                         }
-                        Some(name) => {
-                            // Explicit implicit argument: match it by name
-                            // against the callee's implicit parameters.
-                            let mut matched = None;
-                            if let Some(names) = &implicit_names {
-                                for (i, param_name) in names.iter().enumerate() {
-                                    if *param_name == Some(name) && is_implicit(i) {
-                                        matched = Some(i);
-                                        break;
-                                    }
-                                }
-                            }
-                            match matched {
-                                Some(i) => {
-                                    if provided[i].is_some() {
-                                        Diagnostic::duplicate_implicit_arg(
-                                            db,
-                                            arg.expr.span(db),
-                                            name,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
-                                    } else {
-                                        self.check_expr(arg.expr, param_tps[i], false);
-                                        provided[i] = Some(arg.expr);
-                                    }
-                                }
-                                None => {
-                                    let is_non_implicit =
-                                        implicit_names.as_ref().is_some_and(|names| {
-                                            names
-                                                .iter()
-                                                .enumerate()
-                                                .any(|(i, n)| *n == Some(name) && !is_implicit(i))
-                                        });
-                                    if is_non_implicit {
-                                        Diagnostic::not_implicit_param(
-                                            db,
-                                            arg.expr.span(db),
-                                            name,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
-                                    } else if implicit_names.is_none()
-                                        && sig_implicit.iter().any(|&b| b)
-                                    {
-                                        Diagnostic::unnamed_implicit_arg(
-                                            db,
-                                            arg.expr.span(db),
-                                            name,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
-                                    } else {
-                                        Diagnostic::unknown_implicit_arg(
-                                            db,
-                                            arg.expr.span(db),
-                                            name,
-                                            self.source,
-                                        )
-                                        .accumulate(db);
-                                    }
-                                }
-                            }
-                        }
+                    } else if !is_placeholder {
+                        self.check_expr(arg, param_tps[arg_index], false);
+                        provided[arg_index] = Some(arg);
                     }
                 }
                 // Build the argument list in parameter order, resolving any
@@ -2186,14 +2082,10 @@ impl<'a> Env<'a> {
                     if let Some(expr) = provided[i] {
                         resolved_args.push(ResolvedCallArg::Expr(expr));
                     } else if is_implicit(i) {
-                        let param_name = implicit_names
-                            .as_ref()
-                            .and_then(|names| names.get(i).copied().flatten());
-                        if let Some(arg) = self.resolve_implicit(*param_tp, e.span(db), param_name)
-                        {
+                        if let Some(arg) = self.resolve_implicit(*param_tp, e.span(db)) {
                             resolved_args.push(arg);
                         }
-                    } else if !reported_missing {
+                    } else if !handled[i] && !reported_missing {
                         Diagnostic::missing_argument(db, i + 1, e.span(db), *param_tp, self.source)
                             .accumulate(db);
                         reported_missing = true;
@@ -2201,6 +2093,10 @@ impl<'a> Env<'a> {
                 }
                 self.call_args.insert(e, resolved_args);
                 (ret_tp, false)
+            }
+            ExprData::Underscore => {
+                Diagnostic::underscore_placeholder(db, e.span(db), self.source).accumulate(db);
+                (TypeData::Error.wrap(db), false)
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
@@ -2739,32 +2635,6 @@ impl<'a> Env<'a> {
         true
     }
 
-    /// The parameter names of a direct call to a named top-level function,
-    /// or `None` when the callee is a function value (whose type carries no
-    /// parameter names). Used to match explicit implicit arguments
-    /// (`~name = expr`, issue #45).
-    fn callee_implicit_names(&self, fn_expr: ExprId<'a>) -> Option<Vec<Option<Ident<'a>>>> {
-        let ExprData::Var(x) = fn_expr.data(self.db) else {
-            return None;
-        };
-        // A local binding shadows the top-level function.
-        if self.scopes.iter().any(|scope| scope.contains_key(&x)) {
-            return None;
-        }
-        match resolve::get_item(self.db, self.source, x) {
-            Some(Item::Function { def, .. }) => Some(
-                def.args(self.db)
-                    .into_iter()
-                    .map(|p| match p.pat.data(self.db) {
-                        PatternData::Var(name, _) => Some(name),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        }
-    }
-
     /// Resolves an implicit parameter of type `expected` from the enclosing
     /// scopes, innermost first, then the global environment (issue #45).
     ///
@@ -2776,7 +2646,6 @@ impl<'a> Env<'a> {
         &mut self,
         expected: TypeId<'a>,
         span: Span,
-        param_name: Option<Ident<'a>>,
     ) -> Option<ResolvedCallArg<'a>> {
         if matches!(self.resolve(expected).data(self.db), TypeData::Error) {
             return None;
@@ -2819,7 +2688,7 @@ impl<'a> Env<'a> {
         let candidates = self.collect_candidates(&globals, expected);
         match candidates.len() {
             0 => {
-                Diagnostic::no_implicit_value(self.db, span, expected, param_name, self.source)
+                Diagnostic::no_implicit_value(self.db, span, expected, self.source)
                     .accumulate(self.db);
                 None
             }

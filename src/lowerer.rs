@@ -244,6 +244,7 @@ impl<'a> Builder<'a> {
     fn lower_place_raw(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
+            ExprData::Underscore => panic!("underscore reached lowering"),
             ExprData::Var(x) => self.get_var(x),
             ExprData::Field(expr, name) => {
                 let tp_struct = self.get_tp(expr);
@@ -407,10 +408,7 @@ impl<'a> Builder<'a> {
                 // and recorded the full argument list in parameter order.
                 let resolved_args: Vec<ResolvedCallArg> = match self.call_args.get(&e) {
                     Some(resolved) => resolved.clone(),
-                    None => args
-                        .into_iter()
-                        .map(|arg| ResolvedCallArg::Expr(arg.expr))
-                        .collect(),
+                    None => args.into_iter().map(ResolvedCallArg::Expr).collect(),
                 };
                 for arg in resolved_args {
                     let (place, layout) = self.lower_resolved_arg(&arg);
@@ -454,6 +452,7 @@ impl<'a> Builder<'a> {
                 };
             }
             ExprData::Error => panic!("no errors allowed here"),
+            ExprData::Underscore => panic!("underscore reached lowering"),
             ExprData::If(cond, th, el) => {
                 let th_block = self.new_block();
                 let el_block = self.new_block();

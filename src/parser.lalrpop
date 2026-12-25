@@ -71,13 +71,6 @@ FnArg: FnParam<'db> = {
     <pat: Pattern> ":" <tp: Type> => FnParam { pat, tp, implicit: false },
 }
 
-// One argument at a call site: a positional expression, or an explicit
-// implicit argument `~name = expr` (issue #45).
-CallArgItem: CallArg<'db> = {
-    "~" <name: Ident> "=" <expr: Expr0> => CallArg { implicit_name: Some(name), expr },
-    <expr: Expr0> => CallArg { implicit_name: None, expr },
-}
-
 Def: Def<'db> = {
     FnDef => Def::Fn(<>),
     TypeDef => Def::Type(<>),
@@ -285,13 +278,14 @@ Expr40Data: ExprData<'db> = {
     "(" ")" => ExprData::Tuple(vec![]),
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
+    "_" => ExprData::Underscore,
     <id: Ident> => ExprData::Var(id),
-    <e: Expr40> "(" <args: CommaSep<CallArgItem>> ")" => ExprData::FnCall(e, vec![], args),
+    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, vec![], args),
     // A call passing type arguments to a generic function:
     // `foo::[i64, Option[u8]](y)`. The `::` keeps type application distinct
     // from indexing, so brackets never have to be guessed as values or
     // types; the brackets hold full type expressions.
-    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<CallArgItem>> ")" =>
+    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<Expr0>> ")" =>
         ExprData::FnCall(e, type_args, args),
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),

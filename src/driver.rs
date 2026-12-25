@@ -97,6 +97,8 @@ pub fn type_check_func<'db>(
     // position, reported once each (a parameter used as both an argument
     // and the return type would otherwise be reported twice).
     let mut erased_params: Vec<ast::Ident> = vec![];
+    let mut seen_implicit = false;
+    let mut reported_implicit_order = false;
     for param in func.args(db) {
         let tp = param.tp;
         // Validate source-level type names in the signature; undefined or
@@ -107,7 +109,15 @@ pub fn type_check_func<'db>(
         {
             erased_params.push(param);
         }
-        // An implicit parameter is passed by name at call sites, so it must
+        // Implicit parameters must come after all non-implicit parameters
+        // (issue #45).
+        if param.implicit {
+            seen_implicit = true;
+        } else if seen_implicit && !reported_implicit_order {
+            Diagnostic::implicit_param_not_last(db, param.pat.span(db), func.sf(db)).accumulate(db);
+            reported_implicit_order = true;
+        }
+        // An implicit parameter is resolved by type when omitted, so it must
         // be a simple variable binding (or `_` for an unnamed one).
         if param.implicit
             && !matches!(
