@@ -160,8 +160,6 @@ pub struct Builder<'a> {
     coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
     /// Resolved call arguments, in parameter order (issue #45).
     call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
-    /// Resolved implicit values for `_` expressions (issue #45).
-    implicit_exprs: HashMap<ExprId<'a>, ResolvedCallArg<'a>>,
 }
 
 impl<'a> Builder<'a> {
@@ -170,7 +168,6 @@ impl<'a> Builder<'a> {
         let type_map = result.type_map.clone();
         let coercions = result.coercions.clone();
         let call_args = result.call_args.clone();
-        let implicit_exprs = result.implicit_exprs.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -182,7 +179,6 @@ impl<'a> Builder<'a> {
             type_map,
             coercions,
             call_args,
-            implicit_exprs,
         }
     }
 
@@ -411,7 +407,10 @@ impl<'a> Builder<'a> {
                 // and recorded the full argument list in parameter order.
                 let resolved_args: Vec<ResolvedCallArg> = match self.call_args.get(&e) {
                     Some(resolved) => resolved.clone(),
-                    None => args.into_iter().map(ResolvedCallArg::Expr).collect(),
+                    None => args
+                        .into_iter()
+                        .map(|arg| ResolvedCallArg::Expr(arg.expr))
+                        .collect(),
                 };
                 for arg in resolved_args {
                     let (place, layout) = self.lower_resolved_arg(&arg);
@@ -455,19 +454,6 @@ impl<'a> Builder<'a> {
                 };
             }
             ExprData::Error => panic!("no errors allowed here"),
-            ExprData::Underscore => {
-                let arg = self
-                    .implicit_exprs
-                    .get(&e)
-                    .cloned()
-                    .expect("underscore was not resolved during type checking");
-                match arg {
-                    ResolvedCallArg::Implicit { kind, tp, coercion } => {
-                        self.lower_implicit(&kind, tp, &coercion, dest);
-                    }
-                    ResolvedCallArg::Expr(_) => unreachable!(),
-                }
-            }
             ExprData::If(cond, th, el) => {
                 let th_block = self.new_block();
                 let el_block = self.new_block();
@@ -929,7 +915,6 @@ impl<'a> Builder<'a> {
                 let id = self.new_var(name, tp);
                 place.copy_to(self, id, &layout);
             }
-            PatternData::Implicit(inner) => self.lower_pat(inner, tp, place),
             PatternData::Tuple(pats) => {
                 if let TypeData::Tuple(tps) = tp.data(self.db) {
                     let layout = tp.layout(self.db, self.source);
@@ -975,7 +960,8 @@ impl<'a> Builder<'a> {
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
-        for (pat, tp) in self.func.args(self.db).into_iter().rev() {
+        for param in self.func.args(self.db).into_iter().rev() {
+            let tp = param.tp;
             let layout = {
                 let this = &self;
                 tp.layout(this.db, self.source)
@@ -986,11 +972,11 @@ impl<'a> Builder<'a> {
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
                     tmp.store(&mut self);
-                    self.lower_pat(pat, tp, tmp)
+                    self.lower_pat(param.pat, tp, tmp)
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower_pat(pat, tp, place)
+                    self.lower_pat(param.pat, tp, place)
                 }
             }
             args.push(layout);

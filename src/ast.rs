@@ -69,6 +69,27 @@ pub struct TypeDef<'db> {
     pub sf: Source,
 }
 
+/// One parameter of a function definition: its binding pattern, its type, and
+/// whether it is *implicit* (`~name: T`). Implicit parameters are passed
+/// automatically at call sites, resolved by type from the enclosing scopes
+/// (issue #45); they are ordinary runtime parameters otherwise. Implicit
+/// parameters may be interleaved with positional ones.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct FnParam<'db> {
+    pub pat: PatternId<'db>,
+    pub tp: TypeId<'db>,
+    pub implicit: bool,
+}
+
+/// One argument at a call site: either a positional argument or an explicit
+/// implicit argument (`~name = expr`).
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct CallArg<'db> {
+    /// `Some(name)` for `~name = expr`; `None` for a positional argument.
+    pub implicit_name: Option<Ident<'db>>,
+    pub expr: ExprId<'db>,
+}
+
 /// A function definition. `is_ext` marks `extern` functions, which may lack
 /// a body (in which case they are only declared/imported from the C side).
 ///
@@ -77,10 +98,6 @@ pub struct TypeDef<'db> {
 /// exactly once, with no per-instantiation code generation, so a type
 /// parameter may only appear in size-independent positions (see the
 /// erasure check in `driver::type_check_func`).
-///
-/// The arguments are `(pattern, type)` pairs. A pattern prefixed with `~`
-/// marks that parameter as implicit (issue #45); implicit parameters must
-/// come after all non-implicit parameters.
 #[salsa::tracked(debug)]
 pub struct FnDef<'db> {
     #[returns(clone)]
@@ -92,7 +109,7 @@ pub struct FnDef<'db> {
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
-    pub args: Vec<(PatternId<'db>, TypeId<'db>)>,
+    pub args: Vec<FnParam<'db>>,
     #[returns(clone)]
     pub ret: Option<TypeId<'db>>,
     #[returns(clone)]
@@ -129,10 +146,9 @@ pub enum ExprData<'db> {
     /// type arguments: `callee::[i64](args)`. The parser produces this from
     /// the `::` type-application syntax; an empty `type_args` is an ordinary
     /// call. Type arguments only make sense on generic function calls,
-    /// which the type checker enforces. Positional arguments fill the
-    /// non-implicit parameters first; any further arguments fill the trailing
-    /// implicit parameters in order (issue #45).
-    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<ExprId<'db>>),
+    /// which the type checker enforces. Arguments may be positional or
+    /// explicit implicit arguments (`~name = expr`, issue #45).
+    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<CallArg<'db>>),
     If(ExprId<'db>, ExprId<'db>, Option<ExprId<'db>>),
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
@@ -178,11 +194,6 @@ pub enum ExprData<'db> {
     /// Placeholder produced after a parse error; type-checking treats it as
     /// the [`crate::tp::TypeData::Error`] type.
     Error,
-
-    /// `_` — a placeholder argument that leaves an implicit parameter to be
-    /// resolved from scope (issue #45). Not a value: using it anywhere else
-    /// is an error.
-    Underscore,
 }
 
 /// An interned pattern node.
@@ -201,10 +212,6 @@ pub enum PatternData<'db> {
     Wildcard,
     /// A variable name, optionally `mut`.
     Var(Ident<'db>, bool),
-    /// `~pat` — marks a top-level pattern as implicit (issue #45). Only
-    /// allowed at the top level of a pattern, never nested: `(~a, ~b)` has
-    /// no clear meaning, while `~(a, b)` marks the whole tuple implicit.
-    Implicit(PatternId<'db>),
     /// `(p1, p2, ...)`.
     Tuple(Vec<PatternId<'db>>),
     /// `.{ tag }` or `.{ tag = subpattern }` — matches a variant value whose

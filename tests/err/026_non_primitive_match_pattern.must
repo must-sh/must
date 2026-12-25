@@ -1,0 +1,9 @@
+# Sub-patterns of variant patterns are primitive for now, so nested
+# destructuring in a match arm is a parse error.
+type color = .{ red | green | blue }
+
+fn describe(c: color) -> i64 {
+    match c {
+        .{ red = (a, b) } -> 1,
+    }
+}

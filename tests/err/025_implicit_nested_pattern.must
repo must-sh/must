@@ -1,8 +1,0 @@
-# `~` marks a top-level pattern as implicit; it is not allowed nested.
-fn nested((~a, ~b): (i64, i64)) -> i64 {
-    a + b
-}
-
-fn main() -> i64 {
-    0
-}

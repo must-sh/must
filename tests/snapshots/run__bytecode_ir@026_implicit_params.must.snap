@@ -25,58 +25,15 @@ fn "add_global":
     addr $2 +0
     memcpy 8, 8
     addr $5 +0
-    addr $1 +0
+    addr $3 +0
     memcpy 8, 8
     addr $6 +0
-    addr $3 +0
+    addr $1 +0
     memcpy 8, 8
     get $5 +0 i64
     get $6 +0 i64
     add i64
     set $4 +0
-    get $4 +0 i64
-    ret
-fn "add_if":
-  sig: fn(i64, bool) -> i64
-  var $0: bool
-  var $1: bool
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  var $5: bool
-  var $6: i64
-  var $7: i64
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 1, 1
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
-    memcpy 8, 8
-    addr $5 +0
-    addr $1 +0
-    memcpy 1, 1
-    get $5 +0 bool
-    br blk1 blk2
-  block 1:
-    addr $6 +0
-    addr $3 +0
-    memcpy 8, 8
-    push 1 i64
-    set $7 +0
-    get $6 +0 i64
-    get $7 +0 i64
-    add i64
-    set $4 +0
-    jmp blk3
-  block 2:
-    addr $4 +0
-    addr $3 +0
-    memcpy 8, 8
-    jmp blk3
-  block 3:
     get $4 +0 i64
     ret
 fn "add_implicit":
@@ -98,10 +55,10 @@ fn "add_implicit":
     addr $2 +0
     memcpy 8, 8
     addr $5 +0
-    addr $1 +0
+    addr $3 +0
     memcpy 8, 8
     addr $6 +0
-    addr $3 +0
+    addr $1 +0
     memcpy 8, 8
     get $5 +0 i64
     get $6 +0 i64
@@ -125,11 +82,11 @@ fn "add_implicit_only":
     get $2 +0 i64
     ret
 fn "apply":
-  sig: fn(i64, u64) -> i64
-  var $0: u64
-  var $1: u64
-  var $2: i64
-  var $3: i64
+  sig: fn(u64, i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: u64
+  var $3: u64
   var $4: i64
   var $5: i64
   block 0:
@@ -142,10 +99,10 @@ fn "apply":
     addr $2 +0
     memcpy 8, 8
     addr $5 +0
-    addr $3 +0
+    addr $1 +0
     memcpy 8, 8
     get $5 +0 i64
-    get $1 +0 u64
+    get $3 +0 u64
     calldyn fn(i64) -> i64
     set $4 +0
     get $4 +0 i64
@@ -241,50 +198,12 @@ fn "call_generic":
     set $2 +0
     get $2 +0 u64
     ret
-fn "call_with_implicit":
-  sig: fn(u64, i64) -> i64
+fn "combine":
+  sig: fn(i64, i64, bool, i64) -> i64
   var $0: i64
   var $1: i64
-  var $2: u64
-  var $3: u64
-  var $4: i64
-  var $5: bool
-  var $6: bool
-  var $7: i64
-  var $8: bool
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 8, 8
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
-    memcpy 8, 8
-    push true
-    set $5 +0
-    addr $6 +0
-    addr $5 +0
-    memcpy 1, 1
-    addr $7 +0
-    addr $1 +0
-    memcpy 8, 8
-    get $7 +0 i64
-    addr $8 +0
-    addr $6 +0
-    memcpy 1, 1
-    get $8 +0 bool
-    get $3 +0 u64
-    calldyn fn(i64, bool) -> i64
-    set $4 +0
-    get $4 +0 i64
-    ret
-fn "combine":
-  sig: fn(i64, i64, i64, bool) -> i64
-  var $0: bool
-  var $1: bool
-  var $2: i64
-  var $3: i64
+  var $2: bool
+  var $3: bool
   var $4: i64
   var $5: i64
   var $6: i64
@@ -313,11 +232,11 @@ fn "combine":
     set $0 +0
     addr $1 +0
     addr $0 +0
-    memcpy 1, 1
+    memcpy 8, 8
     set $2 +0
     addr $3 +0
     addr $2 +0
-    memcpy 8, 8
+    memcpy 1, 1
     set $4 +0
     addr $5 +0
     addr $4 +0
@@ -327,13 +246,13 @@ fn "combine":
     addr $6 +0
     memcpy 8, 8
     addr $9 +0
-    addr $1 +0
+    addr $3 +0
     memcpy 1, 1
     get $9 +0 bool
     br blk1 blk2
   block 1:
     addr $13 +0
-    addr $3 +0
+    addr $7 +0
     memcpy 8, 8
     push 1000 i64
     set $14 +0
@@ -342,7 +261,7 @@ fn "combine":
     mul i64
     set $12 +0
     addr $16 +0
-    addr $7 +0
+    addr $5 +0
     memcpy 8, 8
     push 100 i64
     set $17 +0
@@ -361,7 +280,7 @@ fn "combine":
     add i64
     set $10 +0
     addr $19 +0
-    addr $5 +0
+    addr $1 +0
     memcpy 8, 8
     get $10 +0 i64
     get $19 +0 i64
@@ -370,7 +289,7 @@ fn "combine":
     jmp blk3
   block 2:
     addr $22 +0
-    addr $3 +0
+    addr $7 +0
     memcpy 8, 8
     push 1000 i64
     set $23 +0
@@ -379,7 +298,7 @@ fn "combine":
     mul i64
     set $21 +0
     addr $25 +0
-    addr $7 +0
+    addr $5 +0
     memcpy 8, 8
     push 100 i64
     set $26 +0
@@ -392,7 +311,7 @@ fn "combine":
     add i64
     set $20 +0
     addr $27 +0
-    addr $5 +0
+    addr $1 +0
     memcpy 8, 8
     get $20 +0 i64
     get $27 +0 i64
@@ -462,12 +381,12 @@ fn "ignore_implicit":
   var $3: i64
   block 0:
     set $0 +0
-    set $1 +0
-    addr $2 +0
     addr $1 +0
+    addr $0 +0
     memcpy 8, 8
+    set $2 +0
     addr $3 +0
-    addr $2 +0
+    addr $1 +0
     memcpy 8, 8
     get $3 +0 i64
     ret
@@ -544,68 +463,41 @@ fn "main":
   var $26: ()
   var $27: u64
   var $28: i64
-  var $29: ()
-  var $30: u64
-  var $31: i64
-  var $32: ()
-  var $33: u64
-  var $34: i64
-  var $35: ()
-  var $36: u64
-  var $37: i64
-  var $38: ()
-  var $39: u64
-  var $40: i64
-  var $41: ()
-  var $42: u64
-  var $43: i64
-  var $44: ()
-  var $45: u64
-  var $46: i64
-  var $47: ()
-  var $48: u64
-  var $49: i64
-  var $50: ()
-  var $51: u64
-  var $52: i64
-  var $53: u64
+  var $29: u64
+  var $30: ()
+  var $31: u64
+  var $32: i64
+  var $33: ()
+  var $34: u64
+  var $35: i64
+  var $36: ()
+  var $37: u64
+  var $38: i64
+  var $39: ()
+  var $40: u64
+  var $41: i64
+  var $42: ()
+  var $43: u64
+  var $44: i64
+  var $45: ()
+  var $46: u64
+  var $47: i64
+  var $48: ()
+  var $49: u64
+  var $50: i64
+  var $51: ()
+  var $52: u64
+  var $53: i64
   var $54: ()
   var $55: u64
   var $56: i64
   var $57: ()
   var $58: u64
   var $59: i64
-  var $60: ()
-  var $61: u64
-  var $62: i64
-  var $63: ()
-  var $64: u64
-  var $65: i64
-  var $66: ()
-  var $67: u64
-  var $68: i64
-  var $69: ()
-  var $70: u64
-  var $71: i64
-  var $72: ()
-  var $73: u64
-  var $74: i64
-  var $75: ()
-  var $76: u64
-  var $77: i64
-  var $78: ()
-  var $79: u64
-  var $80: i64
-  var $81: ()
-  var $82: u64
-  var $83: i64
-  var $84: ()
-  var $85: u64
-  var $86: i64
-  var $87: u64
-  var $88: ()
-  var $89: u64
-  var $90: i64
+  var $60: u64
+  var $61: ()
+  var $62: u64
+  var $63: i64
   block 0:
     push 37 u8
     set $3 +0
@@ -669,7 +561,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $21 +0 u64
-    call "test_skip_first_implicit"
+    call "test_box"
     set $22 +0
     get $22 +0 i64
     call "printf"
@@ -677,7 +569,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $24 +0 u64
-    call "test_skip_second_implicit"
+    call "test_typeclass"
     set $25 +0
     get $25 +0 i64
     call "printf"
@@ -685,82 +577,82 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $27 +0 u64
-    call "test_underscore_return"
+    call "test_generic"
+    set $29 +0
+    get $29 +0 u64
+    cast u64 -> i64
     set $28 +0
     get $28 +0 i64
     call "printf"
-    addr $30 +0
+    addr $31 +0
     addr $4 +0
     memcpy 8, 8
-    get $30 +0 u64
-    call "test_underscore_non_implicit"
-    set $31 +0
-    get $31 +0 i64
+    get $31 +0 u64
+    call "test_apply"
+    set $32 +0
+    get $32 +0 i64
     call "printf"
-    addr $33 +0
+    addr $34 +0
     addr $4 +0
     memcpy 8, 8
-    get $33 +0 u64
-    call "test_underscore_implicit"
-    set $34 +0
-    get $34 +0 i64
+    get $34 +0 u64
+    call "test_apply_implicit"
+    set $35 +0
+    get $35 +0 i64
     call "printf"
-    addr $36 +0
+    addr $37 +0
     addr $4 +0
     memcpy 8, 8
-    get $36 +0 u64
-    call "test_implicit_tuple_pattern"
-    set $37 +0
-    get $37 +0 i64
+    get $37 +0 u64
+    call "test_global"
+    set $38 +0
+    get $38 +0 i64
     call "printf"
-    addr $39 +0
+    addr $40 +0
     addr $4 +0
     memcpy 8, 8
-    get $39 +0 u64
-    call "test_implicit_tuple_explicit"
-    set $40 +0
-    get $40 +0 i64
+    get $40 +0 u64
+    call "test_ref"
+    set $41 +0
+    get $41 +0 i64
     call "printf"
-    addr $42 +0
+    addr $43 +0
     addr $4 +0
     memcpy 8, 8
-    get $42 +0 u64
-    call "test_implicit_let_pattern"
-    set $43 +0
-    get $43 +0 i64
+    get $43 +0 u64
+    call "test_slice"
+    set $44 +0
+    get $44 +0 i64
     call "printf"
-    addr $45 +0
+    addr $46 +0
     addr $4 +0
     memcpy 8, 8
-    get $45 +0 u64
-    call "test_box"
-    set $46 +0
-    get $46 +0 i64
+    get $46 +0 u64
+    call "test_field_slice"
+    set $47 +0
+    get $47 +0 i64
     call "printf"
-    addr $48 +0
+    addr $49 +0
     addr $4 +0
     memcpy 8, 8
-    get $48 +0 u64
-    call "test_typeclass"
-    set $49 +0
-    get $49 +0 i64
+    get $49 +0 u64
+    call "test_fn_value"
+    set $50 +0
+    get $50 +0 i64
     call "printf"
-    addr $51 +0
+    addr $52 +0
     addr $4 +0
     memcpy 8, 8
-    get $51 +0 u64
-    call "test_generic"
+    get $52 +0 u64
+    call "test_wildcard"
     set $53 +0
-    get $53 +0 u64
-    cast u64 -> i64
-    set $52 +0
-    get $52 +0 i64
+    get $53 +0 i64
     call "printf"
     addr $55 +0
     addr $4 +0
     memcpy 8, 8
     get $55 +0 u64
-    call "test_apply"
+    call "test_field_projection"
     set $56 +0
     get $56 +0 i64
     call "printf"
@@ -768,92 +660,20 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $58 +0 u64
-    call "test_apply_implicit"
+    call "test_generic_fn_type"
+    set $60 +0
+    get $60 +0 u64
+    cast u64 -> i64
     set $59 +0
     get $59 +0 i64
     call "printf"
-    addr $61 +0
+    addr $62 +0
     addr $4 +0
     memcpy 8, 8
-    get $61 +0 u64
-    call "test_global"
-    set $62 +0
-    get $62 +0 i64
-    call "printf"
-    addr $64 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $64 +0 u64
-    call "test_ref"
-    set $65 +0
-    get $65 +0 i64
-    call "printf"
-    addr $67 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $67 +0 u64
-    call "test_slice"
-    set $68 +0
-    get $68 +0 i64
-    call "printf"
-    addr $70 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $70 +0 u64
-    call "test_field_slice"
-    set $71 +0
-    get $71 +0 i64
-    call "printf"
-    addr $73 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $73 +0 u64
-    call "test_fn_value"
-    set $74 +0
-    get $74 +0 i64
-    call "printf"
-    addr $76 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $76 +0 u64
-    call "test_call_with_implicit"
-    set $77 +0
-    get $77 +0 i64
-    call "printf"
-    addr $79 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $79 +0 u64
-    call "test_wildcard"
-    set $80 +0
-    get $80 +0 i64
-    call "printf"
-    addr $82 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $82 +0 u64
-    call "test_field_projection"
-    set $83 +0
-    get $83 +0 i64
-    call "printf"
-    addr $85 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $85 +0 u64
-    call "test_generic_fn_type"
-    set $87 +0
-    get $87 +0 u64
-    cast u64 -> i64
-    set $86 +0
-    get $86 +0 i64
-    call "printf"
-    addr $89 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $89 +0 u64
+    get $62 +0 u64
     call "test_match_arm"
-    set $90 +0
-    get $90 +0 i64
+    set $63 +0
+    get $63 +0 i64
     call "printf"
     push 0 i64
     set $0 +0
@@ -880,13 +700,13 @@ fn "make":
     get $2 +0 u64
     ret
 fn "min_of":
-  sig: fn(u64, u64, {+0: u64} (size 8, align 8)) -> bool
-  var $0: {+0: u64} (size 8, align 8)
-  var $1: {+0: u64} (size 8, align 8)
+  sig: fn({+0: u64} (size 8, align 8), u64, u64) -> bool
+  var $0: u64
+  var $1: u64
   var $2: u64
   var $3: u64
-  var $4: u64
-  var $5: u64
+  var $4: {+0: u64} (size 8, align 8)
+  var $5: {+0: u64} (size 8, align 8)
   var $6: bool
   var $7: u64
   var $8: u64
@@ -904,14 +724,14 @@ fn "min_of":
     addr $4 +0
     memcpy 8, 8
     addr $7 +0
-    addr $5 +0
+    addr $3 +0
     memcpy 8, 8
     get $7 +0 u64
     addr $8 +0
-    addr $3 +0
+    addr $1 +0
     memcpy 8, 8
     get $8 +0 u64
-    get $1 +0 u64
+    get $5 +0 u64
     calldyn fn(u64, u64) -> bool
     set $6 +0
     get $6 +0 bool
@@ -1059,10 +879,10 @@ fn "sub_implicit":
     addr $2 +0
     memcpy 8, 8
     addr $5 +0
-    addr $1 +0
+    addr $3 +0
     memcpy 8, 8
     addr $6 +0
-    addr $3 +0
+    addr $1 +0
     memcpy 8, 8
     get $5 +0 i64
     get $6 +0 i64
@@ -1180,46 +1000,18 @@ fn "sum_implicit":
     set $2 +0
     get $2 +0 i64
     ret
-fn "sum_pair":
-  sig: fn({+0: i64, +8: i64} (size 16, align 8)) -> i64
-  var $0: {+0: i64, +8: i64} (size 16, align 8)
-  var $1: i64
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  var $5: i64
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 8, 8
-    addr $2 +0
-    addr $0 +8
-    memcpy 8, 8
-    addr $4 +0
-    addr $1 +0
-    memcpy 8, 8
-    addr $5 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $4 +0 i64
-    get $5 +0 i64
-    add i64
-    set $3 +0
-    get $3 +0 i64
-    ret
 fn "test_apply":
   sig: fn() -> i64
   var $0: i64
-  var $1: i64
-  var $2: u64
+  var $1: u64
+  var $2: i64
   block 0:
-    push 3 i64
-    set $1 +0
-    get $1 +0 i64
     fnaddr "double"
+    set $1 +0
+    get $1 +0 u64
+    push 3 i64
     set $2 +0
-    get $2 +0 u64
+    get $2 +0 i64
     call "apply"
     set $0 +0
     get $0 +0 i64
@@ -1261,12 +1053,12 @@ fn "test_basic":
     addr $2 +0
     addr $1 +0
     memcpy 8, 8
-    push 5 i64
-    set $3 +0
-    get $3 +0 i64
-    addr $4 +0
+    addr $3 +0
     addr $2 +0
     memcpy 8, 8
+    get $3 +0 i64
+    push 5 i64
+    set $4 +0
     get $4 +0 i64
     call "add_implicit"
     set $0 +0
@@ -1301,22 +1093,6 @@ fn "test_box":
     set $0 +0
     get $0 +0 i64
     ret
-fn "test_call_with_implicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: u64
-  var $2: i64
-  block 0:
-    fnaddr "add_if"
-    set $1 +0
-    get $1 +0 u64
-    push 5 i64
-    set $2 +0
-    get $2 +0 i64
-    call "call_with_implicit"
-    set $0 +0
-    get $0 +0 i64
-    ret
 fn "test_explicit":
   sig: fn() -> i64
   var $0: i64
@@ -1330,10 +1106,10 @@ fn "test_explicit":
     addr $2 +0
     addr $1 +0
     memcpy 8, 8
-    push 5 i64
+    push 100 i64
     set $3 +0
     get $3 +0 i64
-    push 100 i64
+    push 5 i64
     set $4 +0
     get $4 +0 i64
     call "sub_implicit"
@@ -1349,8 +1125,8 @@ fn "test_explicit_multiple":
   var $4: bool
   var $5: i64
   var $6: i64
-  var $7: i64
-  var $8: bool
+  var $7: bool
+  var $8: i64
   block 0:
     push 1 i64
     set $1 +0
@@ -1362,18 +1138,18 @@ fn "test_explicit_multiple":
     addr $4 +0
     addr $3 +0
     memcpy 1, 1
-    push 3 i64
+    push 2 i64
     set $5 +0
     get $5 +0 i64
-    push 4 i64
+    push 3 i64
     set $6 +0
     get $6 +0 i64
-    push 2 i64
-    set $7 +0
-    get $7 +0 i64
     push false
+    set $7 +0
+    get $7 +0 bool
+    push 4 i64
     set $8 +0
-    get $8 +0 bool
+    get $8 +0 i64
     call "combine"
     set $0 +0
     get $0 +0 i64
@@ -1491,81 +1267,21 @@ fn "test_global":
   sig: fn() -> i64
   var $0: i64
   var $1: i64
-  var $2: i64
-  var $3: u64
+  var $2: u64
+  var $3: i64
   block 0:
-    push 3 i64
-    set $1 +0
-    get $1 +0 i64
     global "g"
-    set $3 +0
-    addr $2 +0
-    get $3 +0 u64
+    set $2 +0
+    addr $1 +0
+    get $2 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $2 +0 i64
-    call "add_global"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_implicit_let_pattern":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  block 0:
-    push 5 i64
-    set $1 +0
-    addr $2 +0
-    addr $1 +0
-    memcpy 8, 8
-    push 1 i64
+    get $1 +0 i64
+    push 3 i64
     set $3 +0
     get $3 +0 i64
-    addr $4 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $4 +0 i64
-    call "add_implicit"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_implicit_tuple_explicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: {+0: i64, +8: i64} (size 16, align 8)
-  block 0:
-    push 5 i64
-    set $1 +0
-    push 6 i64
-    set $1 +8
-    get $1 +0 i128
-    call "sum_pair"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_implicit_tuple_pattern":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: {+0: i64, +8: i64} (size 16, align 8)
-  var $2: {+0: i64, +8: i64} (size 16, align 8)
-  var $3: {+0: i64, +8: i64} (size 16, align 8)
-  block 0:
-    push 3 i64
-    set $1 +0
-    push 4 i64
-    set $1 +8
-    addr $2 +0
-    addr $1 +0
-    memcpy 16, 8
-    addr $3 +0
-    addr $2 +0
-    memcpy 16, 8
-    get $3 +0 i128
-    call "sum_pair"
+    call "add_global"
     set $0 +0
     get $0 +0 i64
     ret
@@ -1606,8 +1322,8 @@ fn "test_multiple":
   var $4: bool
   var $5: i64
   var $6: i64
-  var $7: i64
-  var $8: bool
+  var $7: bool
+  var $8: i64
   block 0:
     push 1 i64
     set $1 +0
@@ -1619,20 +1335,20 @@ fn "test_multiple":
     addr $4 +0
     addr $3 +0
     memcpy 1, 1
-    push 3 i64
-    set $5 +0
+    addr $5 +0
+    addr $2 +0
+    memcpy 8, 8
     get $5 +0 i64
-    push 4 i64
+    push 3 i64
     set $6 +0
     get $6 +0 i64
     addr $7 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $7 +0 i64
-    addr $8 +0
     addr $4 +0
     memcpy 1, 1
-    get $8 +0 bool
+    get $7 +0 bool
+    push 4 i64
+    set $8 +0
+    get $8 +0 i64
     call "combine"
     set $0 +0
     get $0 +0 i64
@@ -1684,77 +1400,14 @@ fn "test_shadowing":
     addr $4 +0
     addr $3 +0
     memcpy 8, 8
-    push 5 i64
-    set $5 +0
-    get $5 +0 i64
-    addr $6 +0
+    addr $5 +0
     addr $4 +0
     memcpy 8, 8
-    get $6 +0 i64
-    call "add_implicit"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_skip_first_implicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  var $5: bool
-  block 0:
-    push 1 i64
-    set $1 +0
-    addr $2 +0
-    addr $1 +0
-    memcpy 8, 8
-    push 3 i64
-    set $3 +0
-    get $3 +0 i64
-    addr $4 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $4 +0 i64
-    push true
-    set $5 +0
-    get $5 +0 bool
-    call "two_implicits"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_skip_second_implicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: i64
-  var $3: bool
-  var $4: bool
-  var $5: i64
-  var $6: i64
-  var $7: bool
-  block 0:
-    push 1 i64
-    set $1 +0
-    addr $2 +0
-    addr $1 +0
-    memcpy 8, 8
-    push true
-    set $3 +0
-    addr $4 +0
-    addr $3 +0
-    memcpy 1, 1
-    push 3 i64
-    set $5 +0
     get $5 +0 i64
     push 5 i64
     set $6 +0
     get $6 +0 i64
-    addr $7 +0
-    addr $4 +0
-    memcpy 1, 1
-    get $7 +0 bool
-    call "two_implicits"
+    call "add_implicit"
     set $0 +0
     get $0 +0 i64
     ret
@@ -1800,9 +1453,9 @@ fn "test_typeclass":
   var $5: i64
   var $6: i64
   var $7: bool
-  var $8: u64
+  var $8: {+0: u64} (size 8, align 8)
   var $9: u64
-  var $10: {+0: u64} (size 8, align 8)
+  var $10: u64
   block 0:
     fnaddr "le_i64"
     set $1 +0
@@ -1819,16 +1472,16 @@ fn "test_typeclass":
     addr $6 +0
     addr $5 +0
     memcpy 8, 8
-    addr $4 +0
-    set $8 +0
-    get $8 +0 u64
-    addr $6 +0
-    set $9 +0
-    get $9 +0 u64
-    addr $10 +0
+    addr $8 +0
     addr $2 +0
     memcpy 8, 8
-    get $10 +0 i64
+    get $8 +0 i64
+    addr $4 +0
+    set $9 +0
+    get $9 +0 u64
+    addr $6 +0
+    set $10 +0
+    get $10 +0 u64
     call "min_of"
     set $7 +0
     get $7 +0 bool
@@ -1844,70 +1497,6 @@ fn "test_typeclass":
   block 3:
     get $0 +0 i64
     ret
-fn "test_underscore_implicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  block 0:
-    push 10 i64
-    set $1 +0
-    addr $2 +0
-    addr $1 +0
-    memcpy 8, 8
-    push 5 i64
-    set $3 +0
-    get $3 +0 i64
-    addr $4 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $4 +0 i64
-    call "add_implicit"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_underscore_non_implicit":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  block 0:
-    push 5 i64
-    set $1 +0
-    addr $2 +0
-    addr $1 +0
-    memcpy 8, 8
-    addr $3 +0
-    addr $2 +0
-    memcpy 8, 8
-    get $3 +0 i64
-    push 42 i64
-    set $4 +0
-    get $4 +0 i64
-    call "add_implicit"
-    set $0 +0
-    get $0 +0 i64
-    ret
-fn "test_underscore_return":
-  sig: fn() -> i64
-  var $0: i64
-  var $1: i64
-  var $2: bool
-  block 0:
-    push 7 i64
-    set $1 +0
-    get $1 +0 i64
-    push true
-    set $2 +0
-    get $2 +0 bool
-    call "use_underscore_return"
-    set $0 +0
-    get $0 +0 i64
-    ret
 fn "test_wildcard":
   sig: fn() -> i64
   var $0: i64
@@ -1921,115 +1510,16 @@ fn "test_wildcard":
     addr $2 +0
     addr $1 +0
     memcpy 8, 8
-    push 5 i64
-    set $3 +0
-    get $3 +0 i64
-    addr $4 +0
+    addr $3 +0
     addr $2 +0
     memcpy 8, 8
+    get $3 +0 i64
+    push 5 i64
+    set $4 +0
     get $4 +0 i64
     call "ignore_implicit"
     set $0 +0
     get $0 +0 i64
-    ret
-fn "two_implicits":
-  sig: fn(i64, i64, bool) -> i64
-  var $0: bool
-  var $1: bool
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  var $5: i64
-  var $6: i64
-  var $7: bool
-  var $8: i64
-  var $9: i64
-  var $10: i64
-  var $11: i64
-  var $12: i64
-  var $13: i64
-  var $14: i64
-  var $15: i64
-  var $16: i64
-  var $17: i64
-  var $18: i64
-  var $19: i64
-  var $20: i64
-  var $21: i64
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 1, 1
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
-    memcpy 8, 8
-    set $4 +0
-    addr $5 +0
-    addr $4 +0
-    memcpy 8, 8
-    addr $7 +0
-    addr $1 +0
-    memcpy 1, 1
-    get $7 +0 bool
-    br blk1 blk2
-  block 1:
-    addr $10 +0
-    addr $5 +0
-    memcpy 8, 8
-    push 100 i64
-    set $11 +0
-    get $10 +0 i64
-    get $11 +0 i64
-    mul i64
-    set $9 +0
-    addr $13 +0
-    addr $3 +0
-    memcpy 8, 8
-    push 10 i64
-    set $14 +0
-    get $13 +0 i64
-    get $14 +0 i64
-    mul i64
-    set $12 +0
-    get $9 +0 i64
-    get $12 +0 i64
-    add i64
-    set $8 +0
-    push 1 i64
-    set $15 +0
-    get $8 +0 i64
-    get $15 +0 i64
-    add i64
-    set $6 +0
-    jmp blk3
-  block 2:
-    addr $17 +0
-    addr $5 +0
-    memcpy 8, 8
-    push 100 i64
-    set $18 +0
-    get $17 +0 i64
-    get $18 +0 i64
-    mul i64
-    set $16 +0
-    addr $20 +0
-    addr $3 +0
-    memcpy 8, 8
-    push 10 i64
-    set $21 +0
-    get $20 +0 i64
-    get $21 +0 i64
-    mul i64
-    set $19 +0
-    get $16 +0 i64
-    get $19 +0 i64
-    add i64
-    set $6 +0
-    jmp blk3
-  block 3:
-    get $6 +0 i64
     ret
 fn "use_box":
   sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> i64
@@ -2050,27 +1540,6 @@ fn "use_box":
     calldyn fn(u64) -> i64
     set $2 +0
     get $2 +0 i64
-    ret
-fn "use_underscore_return":
-  sig: fn(i64, bool) -> i64
-  var $0: bool
-  var $1: bool
-  var $2: i64
-  var $3: i64
-  var $4: i64
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 1, 1
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
-    memcpy 8, 8
-    addr $4 +0
-    addr $3 +0
-    memcpy 8, 8
-    get $4 +0 i64
     ret
 extern "printf": fn(u64, i64) -> ()
 static "g" = 5

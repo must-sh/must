@@ -15,74 +15,68 @@ Error: multiple implicit values of type i64 found in scope: a, b
     │     ────────┬───────  
     │             ╰───────── multiple implicit values of type i64 found in scope: a, b
     │ 
-    │ Note: pass the intended value as an explicit argument
+    │ Note: pass the intended value explicitly with `~name = value`
 ────╯
-Error: no implicit value of type i64 found in scope
+Error: no implicit value of type i64 for parameter `x` found in scope
     ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:18:5 ]
     │
  18 │     add_implicit(42)
     │     ────────┬───────  
-    │             ╰───────── no implicit value of type i64 found in scope
+    │             ╰───────── no implicit value of type i64 for parameter `x` found in scope
     │ 
-    │ Note: add a binding of this type, or pass the value as an explicit argument
+    │ Note: add a binding of this type, or pass the value explicitly with `~name = value`
 ────╯
-Error: implicit parameters must come after all non-implicit parameters
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:22:31 ]
+Error: parameter `y` is not implicit
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:24:23 ]
     │
- 22 │ fn implicit_not_last(~x: i64, y: i64) -> i64 {
+ 24 │     add_implicit(~y = a, 42)
+    │                       ┬  
+    │                       ╰── parameter `y` is not implicit
+────╯
+Error: unknown implicit parameter: nope
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:30:26 ]
+    │
+ 30 │     add_implicit(~nope = a, 42)
+    │                          ┬  
+    │                          ╰── unknown implicit parameter: nope
+────╯
+Error: implicit argument `x` was already provided
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:37:31 ]
+    │
+ 37 │     add_implicit(~x = a, ~x = b, 42)
     │                               ┬  
-    │                               ╰── implicit parameters must come after all non-implicit parameters
-    │ 
-    │ Note: move the implicit parameter to the end of the parameter list
+    │                               ╰── implicit argument `x` was already provided
 ────╯
-Error: implicit parameters must come after all non-implicit parameters
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:27:4 ]
+Error: cannot pass implicit argument `x` by name to a function value
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:45:12 ]
     │
- 27 │ fn bad_fn_type(f: fn(~i64, i64) -> i64) -> i64 {
-    │    ─────┬─────  
-    │         ╰─────── implicit parameters must come after all non-implicit parameters
+ 45 │     f(~x = a, 42)
+    │            ┬  
+    │            ╰── cannot pass implicit argument `x` by name to a function value
     │ 
-    │ Note: move the implicit parameter to the end of the parameter list
-────╯
-Error: no implicit value of type i64 found in scope
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:33:18 ]
-    │
- 33 │     add_implicit(_, 42)
-    │                  ┬  
-    │                  ╰── no implicit value of type i64 found in scope
-    │ 
-    │ Note: add a binding of this type, or pass the value as an explicit argument
-────╯
-Error: cannot infer the type of `_`; use it where a type is expected
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:38:13 ]
-    │
- 38 │     let x = _ in
-    │             ┬  
-    │             ╰── cannot infer the type of `_`; use it where a type is expected
-    │ 
-    │ Note: `_` resolves an implicit value of the expected type from scope
+    │ Note: implicit parameters of a function value are unnamed; pass it implicitly or call a named function
 ────╯
 Error: type mismatch: expected i64, found bool
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:45:22 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:51:23 ]
     │
- 45 │     add_implicit(42, a)
-    │                      ┬  
-    │                      ╰── type mismatch: expected i64, found bool
+ 51 │     add_implicit(~x = a, 42)
+    │                       ┬  
+    │                       ╰── type mismatch: expected i64, found bool
 ────╯
-Error: type mismatch: expected fn(i64, i64) -> i64, found fn(i64, ~i64) -> i64
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:54:16 ]
+Error: type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:60:16 ]
     │
- 54 │     take_plain(add_implicit)
+ 60 │     take_plain(add_implicit)
     │                ──────┬─────  
-    │                      ╰─────── type mismatch: expected fn(i64, i64) -> i64, found fn(i64, ~i64) -> i64
+    │                      ╰─────── type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
 ────╯
-Error: no implicit value of type allocator[?0] found in scope
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:66:5 ]
+Error: no implicit value of type allocator[?0] for parameter `a` found in scope
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:72:5 ]
     │
- 66 │     make()
+ 72 │     make()
     │     ───┬──  
-    │        ╰──── no implicit value of type allocator[?0] found in scope
+    │        ╰──── no implicit value of type allocator[?0] for parameter `a` found in scope
     │ 
-    │ Note: add a binding of this type, or pass the value as an explicit argument
+    │ Note: add a binding of this type, or pass the value explicitly with `~name = value`
 ────╯
 error: aborting due to 9 error(s)

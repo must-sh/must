@@ -66,8 +66,16 @@ pub File: File<'db> = {
     <defs: Def+> => File::new(db, defs),
 }
 
-FnArg: (PatternId<'db>, TypeId<'db>) = {
-    <pat: Pattern> ":" <tp: Type> => (pat, tp),
+FnArg: FnParam<'db> = {
+    "~" <pat: PrimitivePat> ":" <tp: Type> => FnParam { pat, tp, implicit: true },
+    <pat: PrimitivePat> ":" <tp: Type> => FnParam { pat, tp, implicit: false },
+}
+
+// One argument at a call site: a positional expression, or an explicit
+// implicit argument `~name = expr` (issue #45).
+CallArgItem: CallArg<'db> = {
+    "~" <name: Ident> "=" <expr: Expr0> => CallArg { implicit_name: Some(name), expr },
+    <expr: Expr0> => CallArg { implicit_name: None, expr },
 }
 
 Def: Def<'db> = {
@@ -277,14 +285,13 @@ Expr40Data: ExprData<'db> = {
     "(" ")" => ExprData::Tuple(vec![]),
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
-    "_" => ExprData::Underscore,
     <id: Ident> => ExprData::Var(id),
-    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, vec![], args),
+    <e: Expr40> "(" <args: CommaSep<CallArgItem>> ")" => ExprData::FnCall(e, vec![], args),
     // A call passing type arguments to a generic function:
     // `foo::[i64, Option[u8]](y)`. The `::` keeps type application distinct
     // from indexing, so brackets never have to be guessed as values or
     // types; the brackets hold full type expressions.
-    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<Expr0>> ")" =>
+    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<CallArgItem>> ")" =>
         ExprData::FnCall(e, type_args, args),
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),
@@ -327,29 +334,28 @@ SpannedPattern<Data>: PatternId<'db> = {
 
 Pattern = SpannedPattern<PatternData>;
 
-// A top-level pattern may be prefixed with `~` to mark it implicit (issue
-// #45). Nested patterns use `PlainPattern`, which forbids `~`: `~(a, b)`
-// marks the whole tuple implicit, while `(~a, ~b)` is rejected.
-PatternData: PatternData<'db> = {
-    "~" <pat: PlainPattern> => PatternData::Implicit(pat),
-    PlainPatternData,
-};
+// A primitive pattern: `_`, `x`, or `mut x`. Function parameters and the
+// sub-patterns of variant patterns are restricted to this form (issue #45).
+PrimitivePat = SpannedPattern<PrimitivePatternData>;
 
-PlainPattern = SpannedPattern<PlainPatternData>;
-
-PlainPatternData: PatternData<'db> = {
+PrimitivePatternData: PatternData<'db> = {
     "_" => PatternData::Wildcard,
-    "(" ")" => PatternData::Tuple(vec![]),
     <id: Ident> => PatternData::Var(id, false),
     "mut" <id: Ident> => PatternData::Var(id, true),
-    "(" <pats: TwoOrMore<PlainPattern>> ")" => PatternData::Tuple(pats),
+};
+
+PatternData: PatternData<'db> = {
+    PrimitivePatternData,
+    "(" ")" => PatternData::Tuple(vec![]),
+    "(" <pats: TwoOrMore<Pattern>> ")" => PatternData::Tuple(pats),
     // A variant pattern: `.{ tag }` (payload ignored) or
     // `.{ tag = subpattern }` (payload bound / destructured through
     // `subpattern`). Only meaningful at the top level of a `match` arm
     // (issue #36), where the scrutinee's tag is known; the type checker
-    // rejects it in any other position.
+    // rejects it in any other position. Sub-patterns are primitive for now
+    // (issue #45); nested destructuring will be lifted later.
     ".{" <tag: Ident> "}" => PatternData::Variant(tag, None),
-    ".{" <tag: Ident> "=" <pat: PlainPattern> "}" => PatternData::Variant(tag, Some(pat)),
+    ".{" <tag: Ident> "=" <pat: PrimitivePat> "}" => PatternData::Variant(tag, Some(pat)),
 };
 
 // ==== Type expressions =======================================================
