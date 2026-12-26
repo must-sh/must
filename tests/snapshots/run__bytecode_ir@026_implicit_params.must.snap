@@ -168,9 +168,10 @@ fn "call_generic":
   var $2: u64
   var $3: [2]i64 (size 16, align 8)
   var $4: [2]i64 (size 16, align 8)
-  var $5: u64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
   var $6: u64
   var $7: {+0: u64, +8: u64} (size 16, align 8)
+  var $8: {+0: u64, +8: u64} (size 16, align 8)
   block 0:
     set $0 +0
     addr $1 +0
@@ -184,16 +185,18 @@ fn "call_generic":
     addr $3 +0
     memcpy 16, 8
     addr $4 +0
+    set $6 +0
+    get $6 +0 u64
     set $5 +0
-    addr $6 +0
-    addr $5 +0
-    memcpy 8, 8
-    addr $7 +0
-    addr $6 +0
-    memcpy 8, 8
     push 2 u64
-    set $7 +8
-    get $7 +0 i128
+    set $5 +8
+    addr $7 +0
+    addr $5 +0
+    memcpy 16, 8
+    addr $8 +0
+    addr $7 +0
+    memcpy 16, 8
+    get $8 +0 i128
     get $1 +0 u64
     calldyn fn({+0: u64, +8: u64} (size 16, align 8)) -> u64
     set $2 +0
@@ -541,10 +544,13 @@ fn "main":
   var $66: ()
   var $67: u64
   var $68: i64
-  var $69: u64
-  var $70: ()
-  var $71: u64
-  var $72: i64
+  var $69: ()
+  var $70: u64
+  var $71: i64
+  var $72: u64
+  var $73: ()
+  var $74: u64
+  var $75: i64
   block 0:
     push 37 u8
     set $3 +0
@@ -699,7 +705,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $55 +0 u64
-    call "test_field_projection"
+    call "test_unnamed_positional"
     set $56 +0
     get $56 +0 i64
     call "printf"
@@ -707,7 +713,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $58 +0 u64
-    call "test_nested_field_projection"
+    call "test_field_projection"
     set $59 +0
     get $59 +0 i64
     call "printf"
@@ -715,7 +721,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $61 +0 u64
-    call "test_named_nested_field_projection"
+    call "test_nested_field_projection"
     set $62 +0
     get $62 +0 i64
     call "printf"
@@ -723,7 +729,7 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $64 +0 u64
-    call "test_unnamed_forward"
+    call "test_named_nested_field_projection"
     set $65 +0
     get $65 +0 i64
     call "printf"
@@ -731,20 +737,28 @@ fn "main":
     addr $4 +0
     memcpy 8, 8
     get $67 +0 u64
-    call "test_generic_fn_type"
-    set $69 +0
-    get $69 +0 u64
-    cast u64 -> i64
+    call "test_unnamed_forward"
     set $68 +0
     get $68 +0 i64
     call "printf"
-    addr $71 +0
+    addr $70 +0
     addr $4 +0
     memcpy 8, 8
-    get $71 +0 u64
-    call "test_match_arm"
+    get $70 +0 u64
+    call "test_generic_fn_type"
     set $72 +0
-    get $72 +0 i64
+    get $72 +0 u64
+    cast u64 -> i64
+    set $71 +0
+    get $71 +0 i64
+    call "printf"
+    addr $74 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $74 +0 u64
+    call "test_match_arm"
+    set $75 +0
+    get $75 +0 i64
     call "printf"
     push 0 i64
     set $0 +0
@@ -1289,9 +1303,10 @@ fn "test_field_slice":
   var $0: i64
   var $1: [3]i64 (size 24, align 8)
   var $2: [3]i64 (size 24, align 8)
-  var $3: {+0: u64, +8: bool} (size 16, align 8)
-  var $4: {+0: u64, +8: bool} (size 16, align 8)
-  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: bool} (size 24, align 8)
+  var $4: u64
+  var $5: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: bool} (size 24, align 8)
+  var $6: {+0: u64, +8: u64} (size 16, align 8)
   block 0:
     push 1 i64
     set $1 +0
@@ -1303,18 +1318,20 @@ fn "test_field_slice":
     addr $1 +0
     memcpy 24, 8
     addr $2 +0
+    set $4 +0
+    get $4 +0 u64
     set $3 +0
-    push true
-    set $3 +8
-    addr $4 +0
-    addr $3 +0
-    memcpy 16, 8
-    addr $5 +0
-    addr $4 +0
-    memcpy 8, 8
     push 3 u64
-    set $5 +8
-    get $5 +0 i128
+    set $3 +8
+    push true
+    set $3 +16
+    addr $5 +0
+    addr $3 +0
+    memcpy 24, 8
+    addr $6 +0
+    addr $5 +0
+    memcpy 16, 8
+    get $6 +0 i128
     call "sum_implicit"
     set $0 +0
     get $0 +0 i64
@@ -1573,9 +1590,10 @@ fn "test_slice":
   var $0: i64
   var $1: [3]i64 (size 24, align 8)
   var $2: [3]i64 (size 24, align 8)
-  var $3: u64
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
   var $4: u64
   var $5: {+0: u64, +8: u64} (size 16, align 8)
+  var $6: {+0: u64, +8: u64} (size 16, align 8)
   block 0:
     push 1 i64
     set $1 +0
@@ -1587,16 +1605,18 @@ fn "test_slice":
     addr $1 +0
     memcpy 24, 8
     addr $2 +0
+    set $4 +0
+    get $4 +0 u64
     set $3 +0
-    addr $4 +0
-    addr $3 +0
-    memcpy 8, 8
-    addr $5 +0
-    addr $4 +0
-    memcpy 8, 8
     push 3 u64
-    set $5 +8
-    get $5 +0 i128
+    set $3 +8
+    addr $5 +0
+    addr $3 +0
+    memcpy 16, 8
+    addr $6 +0
+    addr $5 +0
+    memcpy 16, 8
+    get $6 +0 i128
     call "sum_implicit"
     set $0 +0
     get $0 +0 i64
@@ -1709,6 +1729,22 @@ fn "test_unnamed_forward":
   block 3:
     get $0 +0 i64
     ret
+fn "test_unnamed_positional":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: i64
+  var $2: bool
+  block 0:
+    push 42 i64
+    set $1 +0
+    get $1 +0 i64
+    push true
+    set $2 +0
+    get $2 +0 bool
+    call "use_unnamed_positional"
+    set $0 +0
+    get $0 +0 i64
+    ret
 fn "test_wildcard":
   sig: fn() -> i64
   var $0: i64
@@ -1752,6 +1788,40 @@ fn "use_box":
     calldyn fn(u64) -> i64
     set $2 +0
     get $2 +0 i64
+    ret
+fn "use_unnamed_positional":
+  sig: fn(i64, bool) -> i64
+  var $0: bool
+  var $1: bool
+  var $2: i64
+  var $3: i64
+  var $4: bool
+  var $5: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 1, 1
+    set $2 +0
+    addr $4 +0
+    addr $1 +0
+    memcpy 1, 1
+    get $4 +0 bool
+    br blk1 blk2
+  block 1:
+    addr $5 +0
+    addr $2 +0
+    memcpy 8, 8
+    get $5 +0 i64
+    call "add_implicit_only"
+    set $3 +0
+    jmp blk3
+  block 2:
+    push 0 i64
+    set $3 +0
+    jmp blk3
+  block 3:
+    get $3 +0 i64
     ret
 extern "printf": fn(u64, i64) -> ()
 static "g" = 5

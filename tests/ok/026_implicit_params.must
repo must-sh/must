@@ -5,7 +5,9 @@
 # environment. A scope with exactly one matching value supplies it; a scope
 # with several is ambiguous (see err/024). Fields of struct-typed bindings
 # are candidates too, recursively (`x.y.z`). An implicit argument can also be
-# passed explicitly as `~name = value`.
+# passed explicitly as `~name = value`. Unnamed parameters (`_: T` or
+# `~_: T`) are still bound under a synthetic name and can be resolved as
+# implicits inside the function body.
 type ptr[T] = u64
 extern fn printf(s: ptr[u8], n: i64)
 
@@ -109,7 +111,7 @@ fn read_ref(~p: &i64) -> i64 {
     *p
 }
 
-# --- implicit parameter with a coercion: `&[N]T` -> `[]T` ---
+# --- implicit parameter resolved from an explicit slice cast ---
 fn sum(s: []i64) -> i64 {
     let mut total = 0 in
     let mut i = 0 in
@@ -147,7 +149,7 @@ fn slice_len_implicit[T](~x: []mut T) -> u64 {
 
 fn call_generic(f: fn[T](~[]mut T) -> u64) -> u64 {
     let mut arr = [1, 2] in
-    let r = &arr in
+    let r = &arr as []mut i64 in
     f()
 }
 
@@ -218,13 +220,13 @@ fn test_ref() -> i64 {
 
 fn test_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let r = &arr in
+    let r = &arr as []i64 in
     sum_implicit()
 }
 
 fn test_field_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let p = .{ r = &arr, n = true } in
+    let p = .{ r = &arr as []i64, n = true } in
     sum_implicit()
 }
 
@@ -235,6 +237,16 @@ fn test_fn_value() -> i64 {
 fn test_wildcard() -> i64 {
     let x = 1 in
     ignore_implicit(5)
+}
+
+# A positional `_` parameter is still bound (under a synthetic name) and can
+# be resolved as an implicit inside the function body.
+fn use_unnamed_positional(_: i64, y: bool) -> i64 {
+    if y { add_implicit_only() } else { 0 }
+}
+
+fn test_unnamed_positional() -> i64 {
+    use_unnamed_positional(42, true)
 }
 
 fn test_field_projection() -> i64 {
@@ -295,6 +307,7 @@ fn main() -> i64 {
     printf(fmt, test_field_slice()); # 6
     printf(fmt, test_fn_value()); # 10
     printf(fmt, test_wildcard()); # 5
+    printf(fmt, test_unnamed_positional()); # 42
     printf(fmt, test_field_projection()); # 7
     printf(fmt, test_nested_field_projection()); # 13
     printf(fmt, test_named_nested_field_projection()); # 17

@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/027_ref_to_slice_no_implicit.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: type mismatch: expected []i64, found &[3]?0
+   ╭─[ [PROJECT_ROOT]/tests/err/027_ref_to_slice_no_implicit.must:9:10 ]
+   │
+ 9 │     take(&arr)
+   │          ──┬─  
+   │            ╰─── type mismatch: expected []i64, found &[3]?0
+───╯
+error: aborting due to 1 error(s)

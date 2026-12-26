@@ -36,7 +36,7 @@ Error: duplicate type parameter: T
 Error: type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
     ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:37:27 ]
     │
- 37 │     printf(fmt, wrong_ret(slice_len, &arr) as i64);
+ 37 │     printf(fmt, wrong_ret(slice_len, &arr as []mut i64) as i64);
     │                           ────┬────  
     │                               ╰────── type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
 ────╯

@@ -83,17 +83,17 @@ fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     let mut arr = [1, 2, 3] in
     let mut bytes = [4, 5] in
-    printf(fmt, apply(slice_len, &arr) as i64);
-    printf(fmt, apply_explicit(slice_len, &arr) as i64);
-    printf(fmt, apply_generic(slice_len, &arr) as i64);
-    printf(fmt, apply_generic::[i64](slice_len, &arr) as i64);
-    printf(fmt, concrete(slice_len, &arr) as i64);
-    printf(fmt, concrete_generic(slice_len, &arr) as i64);
-    printf(fmt, apply2(pair_len, &arr, &bytes) as i64);
-    printf(fmt, apply_alias(slice_len, &arr) as i64);
-    printf(fmt, pick()(&arr) as i64);
-    printf(fmt, via_let(&arr) as i64);
-    printf(fmt, via_array(&arr) as i64);
-    printf(fmt, via_struct(Holder .{ f = slice_len }, &arr) as i64);
+    printf(fmt, apply(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, apply_explicit(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, apply_generic(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, apply_generic::[i64](slice_len, &arr as []mut i64) as i64);
+    printf(fmt, concrete(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, concrete_generic(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, apply2(pair_len, &arr as []mut i64, &bytes as []mut u8) as i64);
+    printf(fmt, apply_alias(slice_len, &arr as []mut i64) as i64);
+    printf(fmt, pick()(&arr as []mut i64) as i64);
+    printf(fmt, via_let(&arr as []mut i64) as i64);
+    printf(fmt, via_array(&arr as []mut i64) as i64);
+    printf(fmt, via_struct(Holder .{ f = slice_len }, &arr as []mut i64) as i64);
     0
 }

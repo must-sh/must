@@ -57,19 +57,19 @@ fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     let mut arr = get_arr() in
     # the type arguments are inferred from the value arguments
-    printf(fmt, slice_len(&arr) as i64);
+    printf(fmt, slice_len(&arr as []mut i64) as i64);
     # ...and can always be applied explicitly
-    printf(fmt, slice_len::[i64](&arr) as i64);
+    printf(fmt, slice_len::[i64](&arr as []mut i64) as i64);
     # inference composes: the argument's type is itself inferred
-    printf(fmt, slice_len(wrap(&arr)) as i64);
+    printf(fmt, slice_len(wrap(&arr as []mut i64)) as i64);
     # forwarding one function's parameters to another's, explicitly
     let mut b = [1, 2] in
-    printf(fmt, outer::[i64, u8](&arr, &b) as i64);
+    printf(fmt, outer::[i64, u8](&arr as []mut i64, &b as []mut u8) as i64);
     # ...or by inference, with each parameter inferred independently:
     # T from the i64 elements, U from the u8 ones
-    printf(fmt, outer(&arr, &b) as i64);
+    printf(fmt, outer(&arr as []mut i64, &b as []mut u8) as i64);
     # ...or by inference, even from inside a generic function
-    printf(fmt, inner(&arr) as i64);
+    printf(fmt, inner(&arr as []mut i64) as i64);
     # a phantom parameter: nothing to infer it from, nothing to infer it for
     printf(fmt, ghost(7) as i64);
     # a parameter the call cannot determine is fine when it never reaches
