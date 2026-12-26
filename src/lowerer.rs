@@ -16,7 +16,7 @@ use crate::{
     driver::type_check_func,
     input::Source,
     resolve::{self, Item},
-    tp::{self, CoercionKind, TypeData, TypeId, struct_fields},
+    tp::{self, ImplicitKind, ResolvedArgValue, ResolvedCallArg, TypeData, TypeId, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -154,17 +154,15 @@ pub struct Builder<'a> {
     /// Inferred type of every expression in this function, computed once up
     /// front (the type checker is salsa-memoized, so this is cheap).
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
-    /// Expressions coerced to a different type at a use site (e.g. `&[N]T`
-    /// implicitly cast to `[]T`), mapped to the coercion target type and the
-    /// conversion to apply.
-    coercions: HashMap<ExprId<'a>, (TypeId<'a>, CoercionKind)>,
+    /// Resolved call arguments, in parameter order (issue #45).
+    call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(db: &'a dyn Database, func: ast::FnDef<'a>) -> Self {
         let result = type_check_func(db, func);
         let type_map = result.type_map.clone();
-        let coercions = result.coercions.clone();
+        let call_args = result.call_args.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -174,7 +172,7 @@ impl<'a> Builder<'a> {
             func,
             source: func.sf(db),
             type_map,
-            coercions,
+            call_args,
         }
     }
 
@@ -201,23 +199,9 @@ impl<'a> Builder<'a> {
         self.get_tp(e).layout(self.db, self.source)
     }
 
-    /// The type an expression is lowered as: its coercion target if it was
-    /// coerced at a use site, otherwise its inferred type.
-    pub fn get_coerced_tp(&self, e: ExprId<'a>) -> TypeId<'a> {
-        self.coercions
-            .get(&e)
-            .map(|(to, _)| *to)
-            .unwrap_or_else(|| self.get_tp(e))
-    }
-
-    /// The memory layout of the type an expression is lowered as.
-    pub fn get_coerced_layout_of_expr(&self, e: ExprId<'a>) -> bytecode::Layout {
-        self.get_coerced_tp(e).layout(self.db, self.source)
-    }
-
     /// Lowers `e` into a fresh stack slot and returns that slot.
     pub fn lower_into_tmp(&mut self, e: ExprId<'a>) -> Place {
-        let tp = self.get_coerced_tp(e);
+        let tp = self.get_tp(e);
         let x = self.new_tmp_var(tp);
         self.lower(e, x);
         x
@@ -227,16 +211,10 @@ impl<'a> Builder<'a> {
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
-        if let Some((to, _)) = self.coercions.get(&e).cloned() {
-            let tmp = self.new_tmp_var(to);
-            self.lower(e, tmp);
-            return tmp;
-        }
         self.lower_place_raw(e)
     }
 
-    /// The raw place lowering behind [`Builder::lower_place`], ignoring any
-    /// coercion recorded on `e` itself.
+    /// The place lowering behind [`Builder::lower_place`].
     fn lower_place_raw(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
@@ -301,26 +279,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Lowers `e`, storing its value into `dest`, applying any coercion
-    /// recorded on `e` first.
+    /// Lowers `e`, storing its value into `dest`.
     pub fn lower(&mut self, e: ExprId<'a>, dest: Place) {
-        if let Some((_, CoercionKind::RefToSlice(n))) = self.coercions.get(&e).cloned() {
-            // `&[N]T` -> `[]T`: keep the pointer and append the length.
-            let from = self.get_tp(e);
-            let tmp = self.new_tmp_var(from);
-            self.lower_raw(e, tmp);
-            tmp.load(self, bytecode::Type::UInt64);
-            dest.store(self);
-            self.push_inst(Inst::PushInt(n, bytecode::Type::UInt64));
-            dest.add_offset(8).store(self);
-            return;
-        }
-        self.lower_raw(e, dest);
-    }
-
-    /// Lowers `e`, storing its value into `dest`, without applying any
-    /// coercion recorded on `e` itself.
-    fn lower_raw(&mut self, e: ExprId<'a>, dest: Place) {
         match e.data(self.db) {
             ExprData::Int(n) => {
                 let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
@@ -350,7 +310,7 @@ impl<'a> Builder<'a> {
                 let x = self.lower_into_tmp(e1);
                 let y = self.lower_into_tmp(e2);
 
-                let tp = self.get_coerced_layout_of_expr(e1).as_primitive().unwrap();
+                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
 
                 x.load(self, tp);
                 y.load(self, tp);
@@ -361,7 +321,7 @@ impl<'a> Builder<'a> {
             ExprData::Unop(op, e1) => {
                 let x = self.lower_into_tmp(e1);
 
-                let tp = self.get_coerced_layout_of_expr(e1).as_primitive().unwrap();
+                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
 
                 x.load(self, tp);
                 self.push_inst(Inst::Unop(op, tp));
@@ -387,7 +347,7 @@ impl<'a> Builder<'a> {
                     src.copy_to(self, dest, &layout);
                 }
             }
-            ExprData::FnCall(expr, _type_args, args) => {
+            ExprData::FnCall(expr, _type_args, _args) => {
                 // Type arguments are erased: a generic function is compiled
                 // once, so the call is emitted exactly like a call to a
                 // non-generic function (the type checker has already
@@ -399,9 +359,10 @@ impl<'a> Builder<'a> {
                     }
                 };
 
-                for arg in args.into_iter() {
-                    let layout = self.get_coerced_layout_of_expr(arg);
-                    let place = self.lower_into_tmp(arg);
+                // The type checker resolved implicit arguments (issue #45)
+                // and recorded the full argument list in parameter order.
+                for arg in self.resolved_args(e) {
+                    let (place, layout) = self.lower_resolved_arg(&arg);
                     match layout.abi() {
                         bytecode::Abi::Unit => (),
                         bytecode::Abi::Scalar(tp) => {
@@ -490,8 +451,7 @@ impl<'a> Builder<'a> {
             ExprData::AddressOf(e) => {
                 // `&e` takes the address of `e`, yielding a plain pointer:
                 // `&T` / `&mut T` (including `&[]T` for a slice and `&[N]T`
-                // for a whole array, which the coercion machinery turns into
-                // `[]T` when needed).
+                // for a whole array, which can be cast to `[]T` with `as`).
                 self.lower_place(e).leave_addr(self);
                 dest.store(self);
             }
@@ -764,6 +724,55 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The resolved arguments of call expression `e`, in parameter order.
+    fn resolved_args(&self, e: ExprId<'a>) -> Vec<ResolvedCallArg<'a>> {
+        self.call_args
+            .get(&e)
+            .expect("call arguments were not resolved during type checking")
+            .clone()
+    }
+
+    /// Lowers one resolved call argument into a temporary slot, returning
+    /// the slot and its layout.
+    fn lower_resolved_arg(&mut self, arg: &ResolvedCallArg<'a>) -> (Place, bytecode::Layout) {
+        let layout = arg.tp.layout(self.db, self.source);
+        let place = self.new_tmp_var(arg.tp);
+        match &arg.value {
+            ResolvedArgValue::Expr(e) => self.lower(*e, place),
+            ResolvedArgValue::Implicit(kind) => self.lower_implicit(kind, place, &layout),
+        }
+        (place, layout)
+    }
+
+    /// Loads an implicit value (a variable, a top-level function, or a field
+    /// projected from a variable) into `dest`, copying `layout` bytes.
+    fn lower_implicit(&mut self, kind: &ImplicitKind<'a>, dest: Place, layout: &bytecode::Layout) {
+        if matches!(layout.abi(), bytecode::Abi::Unit) {
+            return;
+        }
+        match kind {
+            ImplicitKind::Var(x) => {
+                // A top-level function is a value, not a place: its pointer is
+                // materialized directly (mirroring `ExprData::Var` lowering).
+                if let Some(name) = self.top_level_fn(*x) {
+                    self.push_inst(Inst::FnAddr(name));
+                    dest.store(self);
+                } else {
+                    let src = self.get_var(*x);
+                    src.copy_to(self, dest, layout);
+                }
+            }
+            ImplicitKind::Field { base, path } => {
+                let mut src = self.get_var(*base);
+                for (container_tp, field) in path {
+                    let offset = self.get_offset(*container_tp, *field);
+                    src = src.add_offset(offset);
+                }
+                src.copy_to(self, dest, layout);
+            }
+        }
+    }
+
     /// The byte offset of a field within values of type `tp`. Only struct
     /// types and the synthetic `len` field of slices are supported.
     ///
@@ -879,22 +888,32 @@ impl<'a> Builder<'a> {
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
-        for (arg, tp) in self.func.args(self.db).into_iter().rev() {
+        for (index, param) in self.func.args(self.db).into_iter().enumerate().rev() {
+            let tp = param.tp;
             let layout = {
                 let this = &self;
-                tp.layout(this.db, self.source)
+                tp.layout(this.db, this.source)
             };
+            let unnamed = matches!(param.pat.data(self.db), PatternData::Wildcard);
             // if its extern, we can lower but whatever, they will be freed anyways
             match layout.abi() {
                 bytecode::Abi::Unit => (),
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
                     tmp.store(&mut self);
-                    self.lower_pat(arg, tp, tmp)
+                    self.lower_pat(param.pat, tp, tmp);
+                    if unnamed {
+                        let name = tp::unnamed_param_name(self.db, index);
+                        self.variable_map.insert(name, tmp);
+                    }
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower_pat(arg, tp, place)
+                    self.lower_pat(param.pat, tp, place);
+                    if unnamed {
+                        let name = tp::unnamed_param_name(self.db, index);
+                        self.variable_map.insert(name, place);
+                    }
                 }
             }
             args.push(layout);

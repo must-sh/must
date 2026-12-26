@@ -1,8 +1,8 @@
 # One-element pointers (issue #40): `&T` / `&mut T` point to a single
 # object, and `*expr` dereferences. Taking the address of a slice yields
 # `&[]T` / `&mut []T` (a reference to the slice header, distinct from the
-# slice itself). Taking the address of a whole array yields `&[N]T`,
-# which implicitly casts to `[]T` when a slice is expected.
+# slice itself). Taking the address of a whole array yields `&[N]T`, which
+# can be cast explicitly to `[]T` with `as`.
 type ptr[T] = u64
 type Point = .{ x: i64, y: i64 }
 type SlicePair = .{ a: []i64, b: i64 }
@@ -126,12 +126,12 @@ fn main() -> i64 {
     let pst = &pt in
     printf(fmt, (*pst).x);
 
-    # taking the address of a whole array yields `&[N]T`, which
-    # implicitly casts to `[]T` when a slice is expected
+    # taking the address of a whole array yields `&[N]T`; cast it to `[]T`
+    # explicitly when a slice is expected
     let arr3 = [5, 6, 7] in
-    printf(fmt, sum(&arr3));
+    printf(fmt, sum(&arr3 as []i64));
     let r = &arr3 in
-    printf(fmt, sum(r));
+    printf(fmt, sum(r as []i64));
     printf(fmt, (*r)[2]);
 
     # explicit cast from `&[N]T` to `[]T`
@@ -142,9 +142,9 @@ fn main() -> i64 {
     printf(fmt, first_of(.{ a = &arr3 as []i64, b = 1 }));
     printf(fmt, first_tuple((&arr3 as []i64, 2)));
 
-    # `&mut [N]T` implicitly casts to `[]mut T`
+    # `&mut [N]T` casts explicitly to `[]mut T`
     let mut arr4 = [1, 2] in
-    fill(&arr4);
+    fill(&arr4 as []mut i64);
     printf(fmt, arr4[0]);
     printf(fmt, arr4[1]);
 

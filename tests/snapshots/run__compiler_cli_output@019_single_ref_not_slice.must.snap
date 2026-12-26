@@ -9,10 +9,10 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: type mismatch: expected []i64, found &?0
-   ╭─[ [PROJECT_ROOT]/tests/err/019_single_ref_not_slice.must:9:10 ]
-   │
- 9 │     take(&x)
-   │          ─┬  
-   │           ╰── type mismatch: expected []i64, found &?0
-───╯
+    ╭─[ [PROJECT_ROOT]/tests/err/019_single_ref_not_slice.must:10:10 ]
+    │
+ 10 │     take(&x)
+    │          ─┬  
+    │           ╰── type mismatch: expected []i64, found &?0
+────╯
 error: aborting due to 1 error(s)

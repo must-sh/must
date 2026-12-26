@@ -1,0 +1,10 @@
+# `&[N]T` does not implicitly coerce to `[]T`; an explicit `as` cast is
+# required.
+fn take(s: []i64) -> i64 {
+    s[0]
+}
+
+fn main() -> i64 {
+    let arr = [1, 2, 3] in
+    take(&arr)
+}

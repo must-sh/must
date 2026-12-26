@@ -1,5 +1,6 @@
-# A one-element pointer `&T` is distinct from a slice `[]T`: only a
-# reference to a whole array (`&[N]T`) implicitly casts to a slice.
+# A one-element pointer `&T` is distinct from a slice `[]T`; only an
+# explicit `as` cast converts a reference to a whole array (`&[N]T`) to a
+# slice.
 fn take(s: []i64) -> i64 {
     s[0]
 }

@@ -1,0 +1,89 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/err/024_implicit_params.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: multiple implicit values of type i64 found in scope: a, b
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:13:5 ]
+    │
+ 13 │     add_implicit(42)
+    │     ────────┬───────  
+    │             ╰───────── multiple implicit values of type i64 found in scope: a, b
+    │ 
+    │ Note: pass the intended value explicitly with `~name = value`
+────╯
+Error: no implicit value of type i64 for parameter `x` found in scope
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:18:5 ]
+    │
+ 18 │     add_implicit(42)
+    │     ────────┬───────  
+    │             ╰───────── no implicit value of type i64 for parameter `x` found in scope
+    │ 
+    │ Note: add a binding of this type, or pass the value explicitly with `~name = value`
+────╯
+Error: parameter `y` is not implicit
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:24:23 ]
+    │
+ 24 │     add_implicit(~y = a, 42)
+    │                       ┬  
+    │                       ╰── parameter `y` is not implicit
+────╯
+Error: unknown implicit parameter: nope
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:30:26 ]
+    │
+ 30 │     add_implicit(~nope = a, 42)
+    │                          ┬  
+    │                          ╰── unknown implicit parameter: nope
+────╯
+Error: implicit argument `x` was already provided
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:37:31 ]
+    │
+ 37 │     add_implicit(~x = a, ~x = b, 42)
+    │                               ┬  
+    │                               ╰── implicit argument `x` was already provided
+────╯
+Error: cannot pass implicit argument `x` by name to a function value
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:45:12 ]
+    │
+ 45 │     f(~x = a, 42)
+    │            ┬  
+    │            ╰── cannot pass implicit argument `x` by name to a function value
+    │ 
+    │ Note: implicit parameters of a function value are unnamed; pass it implicitly or call a named function
+────╯
+Error: unknown implicit parameter: x
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:56:24 ]
+    │
+ 56 │     unnamed_param(~x = a, 42)
+    │                        ┬  
+    │                        ╰── unknown implicit parameter: x
+────╯
+Error: type mismatch: expected i64, found bool
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:62:23 ]
+    │
+ 62 │     add_implicit(~x = a, 42)
+    │                       ┬  
+    │                       ╰── type mismatch: expected i64, found bool
+────╯
+Error: type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:71:16 ]
+    │
+ 71 │     take_plain(add_implicit)
+    │                ──────┬─────  
+    │                      ╰─────── type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
+────╯
+Error: no implicit value of type allocator[?0] for parameter `a` found in scope
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:83:5 ]
+    │
+ 83 │     make()
+    │     ───┬──  
+    │        ╰──── no implicit value of type allocator[?0] for parameter `a` found in scope
+    │ 
+    │ Note: add a binding of this type, or pass the value explicitly with `~name = value`
+────╯
+error: aborting due to 10 error(s)

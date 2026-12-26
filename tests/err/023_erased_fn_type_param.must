@@ -34,7 +34,7 @@ fn wrong_ret(f: fn([]mut i64) -> i64, x: []mut i64) -> i64 {
 fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     let mut arr = [1, 2] in
-    printf(fmt, wrong_ret(slice_len, &arr) as i64);
+    printf(fmt, wrong_ret(slice_len, &arr as []mut i64) as i64);
     printf(fmt, 0);
     0
 }

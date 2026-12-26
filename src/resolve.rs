@@ -24,7 +24,9 @@ pub struct ModuleDefs<'db> {
 /// A missing return type means the unit type `()`.
 #[salsa::tracked]
 pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig<'db> {
-    let args = func.args(db).into_iter().map(|(_, tp)| tp).collect();
+    let params = func.args(db);
+    let args = params.iter().map(|p| p.tp).collect();
+    let implicit = params.iter().map(|p| p.implicit).collect();
     let ret = if let Some(tp) = func.ret(db) {
         tp
     } else {
@@ -33,6 +35,7 @@ pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig
     FnSig {
         args,
         params: func.params(db),
+        implicit,
         ret,
     }
 }
@@ -40,7 +43,7 @@ pub fn parse_fn_signature<'db>(db: &'db dyn Database, func: FnDef<'db>) -> FnSig
 /// Collects the items defined (or imported) in one file. Imported items are
 /// merged in; later definitions shadow earlier ones with the same name.
 #[salsa::tracked]
-fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
+pub(crate) fn get_defs<'db>(db: &'db dyn Database, sf: Source) -> ModuleDefs<'db> {
     let mut items = HashMap::new();
 
     let file = input::parse_file(db, sf);

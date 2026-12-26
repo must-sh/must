@@ -1,0 +1,88 @@
+# Implicit parameters (issue #45): error cases.
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+fn add_implicit(~x: i64, y: i64) -> i64 {
+    x + y
+}
+
+# Multiple matching values in the same scope: ambiguous.
+fn ambiguous() -> i64 {
+    let a = 32 in
+    let b = 16 in
+    add_implicit(42)
+}
+
+# No matching value in scope.
+fn missing() -> i64 {
+    add_implicit(42)
+}
+
+# Explicit implicit argument for a non-implicit parameter.
+fn not_implicit() -> i64 {
+    let a = 1 in
+    add_implicit(~y = a, 42)
+}
+
+# Unknown implicit parameter name.
+fn unknown() -> i64 {
+    let a = 1 in
+    add_implicit(~nope = a, 42)
+}
+
+# Duplicate explicit implicit argument.
+fn duplicate() -> i64 {
+    let a = 1 in
+    let b = 2 in
+    add_implicit(~x = a, ~x = b, 42)
+}
+
+# Explicit implicit argument on a function value (whose implicit parameters
+# are unnamed).
+fn via_value() -> i64 {
+    let f = add_implicit in
+    let a = 1 in
+    f(~x = a, 42)
+}
+
+# Explicit implicit argument for an unnamed implicit parameter of a named
+# function: there is no parameter name to match.
+fn unnamed_param(~_: i64, y: i64) -> i64 {
+    y
+}
+
+fn via_unnamed() -> i64 {
+    let a = 1 in
+    unnamed_param(~x = a, 42)
+}
+
+# Explicit implicit argument has the wrong type.
+fn wrong_type() -> i64 {
+    let a = true in
+    add_implicit(~x = a, 42)
+}
+
+# A function with implicit parameters does not coerce to one without.
+fn take_plain(f: fn(i64, i64) -> i64) -> i64 {
+    f(1, 2)
+}
+
+fn implicit_to_plain() -> i64 {
+    take_plain(add_implicit)
+}
+
+# A generic function's implicit parameter cannot be inferred when no matching
+# instance is in scope.
+type allocator[A] = .{ ctx: &A, id: fn(~&A) -> u64 }
+
+fn make[A](~a: allocator[A]) -> u64 {
+    a.id()
+}
+
+fn no_instance() -> u64 {
+    make()
+}
+
+fn main() -> i64 {
+    0
+}
