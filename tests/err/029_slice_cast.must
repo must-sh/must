@@ -1,0 +1,11 @@
+# A struct casts to a slice only when its fields are `ptr` then `len` with
+# a matching pointer and a u64 length.
+fn main() -> i64 {
+    let mut x = 42 in
+    let p = &x in
+    let a = .{ ptr = p, len = 1 as i64 } as []mut i64 in
+    let b = .{ len = 1, ptr = p } as []mut i64 in
+    let c = .{ ptr = 1, len = 1 } as []mut i64 in
+    let d = .{ ptr = p } as []mut i64 in
+    0
+}
