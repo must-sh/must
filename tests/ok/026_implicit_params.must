@@ -1,11 +1,16 @@
 # Implicit parameters (issue #45): a function can declare parameters with
-# `~name: T`. Call sites may omit them; the compiler resolves each one by
-# type, searching the enclosing scopes from the innermost outwards and then
-# the global environment. A scope with exactly one matching value supplies
-# it; a scope with several is ambiguous (see err/024). An implicit argument
-# can also be passed explicitly as `~name = value`.
+# `~name: T` (or `~_: T` when the parameter is only forwarded). Call sites
+# may omit them; the compiler resolves each one by type, searching the
+# enclosing scopes from the innermost outwards and then the global
+# environment. A scope with exactly one matching value supplies it; a scope
+# with several is ambiguous (see err/024). Fields of struct-typed bindings
+# are candidates too, recursively (`x.y.z`). An implicit argument can also be
+# passed explicitly as `~name = value`.
 type ptr[T] = u64
 extern fn printf(s: ptr[u8], n: i64)
+
+type inner_box = .{ x: i64, y: bool }
+type outer_box = .{ inner: inner_box, z: bool }
 
 # --- basic resolution from a local binding ---
 fn add_implicit(~x: i64, y: i64) -> i64 {
@@ -49,6 +54,17 @@ fn le_i64(a: &i64, b: &i64) -> bool {
 
 fn min_of[T](~t_ord: ord[T], a: &T, b: &T) -> bool {
     t_ord.le(a, b)
+}
+
+# An unnamed implicit parameter (`~_`) is still available to nested implicit
+# resolution: `sort_unnamed` does not name its order, but forwards it to
+# `le_named`.
+fn le_named(~t_ord: ord[i64], a: &i64, b: &i64) -> bool {
+    t_ord.le(a, b)
+}
+
+fn sort_unnamed(~_: ord[i64], a: &i64, b: &i64) -> bool {
+    le_named(a, b)
 }
 
 # --- generic function with an implicit parameter: the type argument is
@@ -226,6 +242,23 @@ fn test_field_projection() -> i64 {
     read_field()
 }
 
+fn test_nested_field_projection() -> i64 {
+    let outer = .{ inner = .{ x = 13, y = true }, z = false } in
+    read_field()
+}
+
+fn test_named_nested_field_projection() -> i64 {
+    let outer = outer_box .{ inner = inner_box .{ x = 17, y = true }, z = false } in
+    read_field()
+}
+
+fn test_unnamed_forward() -> i64 {
+    let ord_i64 = .{ le = le_i64 } in
+    let lo = 3 in
+    let hi = 5 in
+    if sort_unnamed(&lo, &hi) { 1 } else { 0 }
+}
+
 fn test_generic_fn_type() -> u64 {
     call_generic(slice_len_implicit)
 }
@@ -263,6 +296,9 @@ fn main() -> i64 {
     printf(fmt, test_fn_value()); # 10
     printf(fmt, test_wildcard()); # 5
     printf(fmt, test_field_projection()); # 7
+    printf(fmt, test_nested_field_projection()); # 13
+    printf(fmt, test_named_nested_field_projection()); # 17
+    printf(fmt, test_unnamed_forward()); # 1
     printf(fmt, test_generic_fn_type() as i64); # 2
     printf(fmt, test_match_arm()); # 33
     0

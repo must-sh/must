@@ -56,27 +56,34 @@ Error: cannot pass implicit argument `x` by name to a function value
     │ 
     │ Note: implicit parameters of a function value are unnamed; pass it implicitly or call a named function
 ────╯
-Error: type mismatch: expected i64, found bool
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:51:23 ]
+Error: unknown implicit parameter: x
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:56:24 ]
     │
- 51 │     add_implicit(~x = a, 42)
+ 56 │     unnamed_param(~x = a, 42)
+    │                        ┬  
+    │                        ╰── unknown implicit parameter: x
+────╯
+Error: type mismatch: expected i64, found bool
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:62:23 ]
+    │
+ 62 │     add_implicit(~x = a, 42)
     │                       ┬  
     │                       ╰── type mismatch: expected i64, found bool
 ────╯
 Error: type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:60:16 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:71:16 ]
     │
- 60 │     take_plain(add_implicit)
+ 71 │     take_plain(add_implicit)
     │                ──────┬─────  
     │                      ╰─────── type mismatch: expected fn(i64, i64) -> i64, found fn(~i64, i64) -> i64
 ────╯
 Error: no implicit value of type allocator[?0] for parameter `a` found in scope
-    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:72:5 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/024_implicit_params.must:83:5 ]
     │
- 72 │     make()
+ 83 │     make()
     │     ───┬──  
     │        ╰──── no implicit value of type allocator[?0] for parameter `a` found in scope
     │ 
     │ Note: add a binding of this type, or pass the value explicitly with `~name = value`
 ────╯
-error: aborting due to 9 error(s)
+error: aborting due to 10 error(s)

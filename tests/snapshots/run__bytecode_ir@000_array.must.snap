@@ -64,8 +64,7 @@ fn "main":
   var $5: u64
   var $6: ()
   var $7: {+0: u64, +8: u64} (size 16, align 8)
-  var $8: u64
-  var $9: [2]i32 (size 8, align 4)
+  var $8: [2]i32 (size 8, align 4)
   block 0:
     call "make_arr"
     set $1 +0
@@ -84,17 +83,15 @@ fn "main":
     get $5 +0 u64
     store +0
     addr $2 +0
-    set $8 +0
-    get $8 +0 u64
     set $7 +0
     push 2 u64
     set $7 +8
     get $7 +0 i128
     call "modify"
-    addr $9 +0
+    addr $8 +0
     addr $2 +0
     memcpy 8, 4
-    get $9 +0 i64
+    get $8 +0 i64
     call "arr_sum"
     set $0 +0
     get $0 +0 i32

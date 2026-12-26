@@ -45,6 +45,17 @@ fn via_value() -> i64 {
     f(~x = a, 42)
 }
 
+# Explicit implicit argument for an unnamed implicit parameter of a named
+# function: there is no parameter name to match.
+fn unnamed_param(~_: i64, y: i64) -> i64 {
+    y
+}
+
+fn via_unnamed() -> i64 {
+    let a = 1 in
+    unnamed_param(~x = a, 42)
+}
+
 # Explicit implicit argument has the wrong type.
 fn wrong_type() -> i64 {
     let a = true in
