@@ -211,11 +211,6 @@ impl<'a> Builder<'a> {
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
-        self.lower_place_raw(e)
-    }
-
-    /// The place lowering behind [`Builder::lower_place`].
-    fn lower_place_raw(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
             ExprData::Var(x) => self.get_var(x),
@@ -457,7 +452,7 @@ impl<'a> Builder<'a> {
             }
             ExprData::Deref(_) => {
                 let layout = self.get_layout_of_expr(e);
-                let src = self.lower_place_raw(e);
+                let src = self.lower_place(e);
                 src.copy_to(self, dest, &layout);
             }
             ExprData::Tuple(exprs) => {
@@ -526,7 +521,7 @@ impl<'a> Builder<'a> {
             }
             ExprData::Field(_, _) => {
                 let layout = &self.get_layout_of_expr(e);
-                let src = self.lower_place_raw(e);
+                let src = self.lower_place(e);
                 src.copy_to(self, dest, layout);
             }
             ExprData::Array(exprs) => {

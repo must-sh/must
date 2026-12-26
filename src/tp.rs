@@ -37,7 +37,7 @@ use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
 
 use crate::{
-    ast::{CallArg, ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
+    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
     bytecode::{self, Type::UInt8},
     diagnostic::Diagnostic,
     input::Source,
@@ -1402,14 +1402,6 @@ struct ImplicitCandidate<'a> {
     tp: TypeId<'a>,
 }
 
-/// The index of the next non-implicit parameter at or after `from`.
-fn next_positional_param(sig: &FnSig<'_>, mut from: usize) -> usize {
-    while from < sig.args.len() && sig.is_implicit(from) {
-        from += 1;
-    }
-    from
-}
-
 impl<'a> Env<'a> {
     pub fn new(db: &'a dyn Database, source: Source) -> Self {
         let scopes = vec![HashMap::new()];
@@ -1959,7 +1951,179 @@ impl<'a> Env<'a> {
                 }
             },
             ExprData::FnCall(fn_expr, type_args, args) => {
-                self.infer_fn_call(e, fn_expr, type_args, args)
+                let (fn_tp, _) = self.infer_expr(fn_expr);
+                let sig = match self.resolve(fn_tp).data(db) {
+                    TypeData::Fn(sig) => sig,
+                    TypeData::Error => return (TypeData::Error.wrap(db), true),
+                    _ => {
+                        Diagnostic::not_a_function(db, fn_expr.span(db), self.source)
+                            .accumulate(db);
+                        return (TypeData::Error.wrap(db), true);
+                    }
+                };
+                // Instantiate the signature: an unapplied call gets one
+                // fresh inference variable per parameter — the arguments
+                // determine them, and the ones they leave are erased to
+                // `Irrelevant` when their types are zonked — while an
+                // applied call substitutes its type arguments as they are.
+                let subst = if type_args.is_empty() {
+                    Subst::with_fresh(self, sig.params.clone())
+                } else {
+                    // Arity first: validating a wrong-arity call's type
+                    // arguments would only compound the diagnostics.
+                    if sig.params.len() != type_args.len() {
+                        Diagnostic::fn_type_args(
+                            db,
+                            fn_expr.span(db),
+                            sig.params.len(),
+                            type_args.len(),
+                            self.source,
+                        )
+                        .accumulate(db);
+                        return (TypeData::Error.wrap(db), false);
+                    }
+                    // The type arguments are types: validate their names,
+                    // arity, and acyclicity. They may name the caller's own
+                    // type parameters — a generic function may forward its
+                    // parameters to another.
+                    for tp in &type_args {
+                        check_type(
+                            db,
+                            self.source,
+                            fn_expr.span(db),
+                            *tp,
+                            &mut vec![],
+                            &self.type_params,
+                        );
+                    }
+                    Subst::new(sig.params.clone(), type_args)
+                };
+                let ret_tp = subst.mk(db, sig.ret);
+                let param_tps: Vec<TypeId> = sig.args.iter().map(|tp| subst.mk(db, *tp)).collect();
+                // Names of the callee's parameters, when the callee is a
+                // direct call to a named top-level function. Function values
+                // have no parameter names in their type, so their implicit
+                // parameters can only be resolved automatically.
+                let implicit_names = self.callee_implicit_names(fn_expr);
+
+                // Match the written arguments against the parameters.
+                // Positional arguments fill the non-implicit parameters in
+                // order; explicit implicit arguments (`~name = expr`) match
+                // implicit parameters by name.
+                let mut provided: Vec<Option<ResolvedCallArg>> =
+                    (0..param_tps.len()).map(|_| None).collect();
+                let mut positional_index = 0;
+                let mut positional_count = 0;
+                for arg in args {
+                    match arg.implicit_name {
+                        None => {
+                            positional_count += 1;
+                            while positional_index < param_tps.len()
+                                && sig.is_implicit(positional_index)
+                            {
+                                positional_index += 1;
+                            }
+                            if positional_index >= param_tps.len() {
+                                Diagnostic::unexpected_argument(
+                                    db,
+                                    positional_count,
+                                    arg.expr.span(db),
+                                    self.source,
+                                )
+                                .accumulate(db);
+                                continue;
+                            }
+                            self.check_expr(arg.expr, param_tps[positional_index], false);
+                            provided[positional_index] = Some(ResolvedCallArg {
+                                value: ResolvedArgValue::Expr(arg.expr),
+                                tp: param_tps[positional_index],
+                            });
+                            positional_index += 1;
+                        }
+                        Some(name) => {
+                            // Explicit implicit argument: match it by name
+                            // against the callee's implicit parameters.
+                            let matched = implicit_names
+                                .iter()
+                                .enumerate()
+                                .find(|(i, param_name)| {
+                                    **param_name == Some(name) && sig.is_implicit(*i)
+                                })
+                                .map(|(i, _)| i);
+                            let Some(i) = matched else {
+                                let is_non_implicit = implicit_names
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(j, n)| *n == Some(name) && !sig.is_implicit(j));
+                                if is_non_implicit {
+                                    Diagnostic::not_implicit_param(
+                                        db,
+                                        arg.expr.span(db),
+                                        name,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
+                                } else if implicit_names.is_empty()
+                                    && sig.implicit.iter().any(|&b| b)
+                                {
+                                    Diagnostic::unnamed_implicit_arg(
+                                        db,
+                                        arg.expr.span(db),
+                                        name,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
+                                } else {
+                                    Diagnostic::unknown_implicit_arg(
+                                        db,
+                                        arg.expr.span(db),
+                                        name,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
+                                }
+                                continue;
+                            };
+                            if provided[i].is_some() {
+                                Diagnostic::duplicate_implicit_arg(
+                                    db,
+                                    arg.expr.span(db),
+                                    name,
+                                    self.source,
+                                )
+                                .accumulate(db);
+                                continue;
+                            }
+                            self.check_expr(arg.expr, param_tps[i], false);
+                            provided[i] = Some(ResolvedCallArg {
+                                value: ResolvedArgValue::Expr(arg.expr),
+                                tp: param_tps[i],
+                            });
+                        }
+                    }
+                }
+
+                // Build the argument list in parameter order, resolving any
+                // implicit parameter that was not passed explicitly.
+                let mut resolved_args = Vec::with_capacity(param_tps.len());
+                let mut reported_missing = false;
+                for (i, (param_tp, provided_arg)) in param_tps.iter().zip(provided).enumerate() {
+                    if let Some(arg) = provided_arg {
+                        resolved_args.push(arg);
+                    } else if sig.is_implicit(i) {
+                        let param_name = implicit_names.get(i).copied().flatten();
+                        if let Some(arg) = self.resolve_implicit(*param_tp, e.span(db), param_name)
+                        {
+                            resolved_args.push(arg);
+                        }
+                    } else if !reported_missing {
+                        Diagnostic::missing_argument(db, i + 1, e.span(db), *param_tp, self.source)
+                            .accumulate(db);
+                        reported_missing = true;
+                    }
+                }
+                self.call_args.insert(e, resolved_args);
+                (ret_tp, false)
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
@@ -2370,238 +2534,6 @@ impl<'a> Env<'a> {
         }
         self.type_map.insert(e, tp);
         (tp, is_mut)
-    }
-
-    /// Infers a call expression: instantiates the callee's signature, matches
-    /// the written arguments against its parameters, resolves omitted
-    /// implicit arguments from scope, and records the full argument list in
-    /// parameter order.
-    fn infer_fn_call(
-        &mut self,
-        call: ExprId<'a>,
-        fn_expr: ExprId<'a>,
-        type_args: Vec<TypeId<'a>>,
-        args: Vec<CallArg<'a>>,
-    ) -> (TypeId<'a>, bool) {
-        let db = self.db;
-        let (fn_tp, _) = self.infer_expr(fn_expr);
-        let sig = match self.resolve(fn_tp).data(db) {
-            TypeData::Fn(sig) => sig,
-            TypeData::Error => return (TypeData::Error.wrap(db), true),
-            _ => {
-                Diagnostic::not_a_function(db, fn_expr.span(db), self.source).accumulate(db);
-                return (TypeData::Error.wrap(db), true);
-            }
-        };
-        let Some((ret_tp, param_tps)) = self.instantiate_sig(fn_expr, &sig, &type_args) else {
-            return (TypeData::Error.wrap(db), false);
-        };
-        let implicit_names = self.callee_implicit_names(fn_expr);
-        let provided = self.match_call_args(&sig, &param_tps, &implicit_names, args);
-        let resolved_args =
-            self.resolve_call_args(call, &sig, &param_tps, &implicit_names, provided);
-        self.call_args.insert(call, resolved_args);
-        (ret_tp, false)
-    }
-
-    /// Instantiates `sig` at a call site: an unapplied call gets one fresh
-    /// inference variable per parameter — the arguments determine them, and
-    /// the ones they leave are erased to `Irrelevant` when their types are
-    /// zonked — while an applied call substitutes its type arguments as they
-    /// are. Returns the instantiated return and parameter types, or `None`
-    /// after reporting a diagnostic.
-    fn instantiate_sig(
-        &mut self,
-        fn_expr: ExprId<'a>,
-        sig: &FnSig<'a>,
-        type_args: &[TypeId<'a>],
-    ) -> Option<(TypeId<'a>, Vec<TypeId<'a>>)> {
-        let db = self.db;
-        let subst = if type_args.is_empty() {
-            Subst::with_fresh(self, sig.params.clone())
-        } else {
-            // Arity first: validating a wrong-arity call's type arguments
-            // would only compound the diagnostics.
-            if sig.params.len() != type_args.len() {
-                Diagnostic::fn_type_args(
-                    db,
-                    fn_expr.span(db),
-                    sig.params.len(),
-                    type_args.len(),
-                    self.source,
-                )
-                .accumulate(db);
-                return None;
-            }
-            // The type arguments are types: validate their names, arity, and
-            // acyclicity. They may name the caller's own type parameters — a
-            // generic function may forward its parameters to another.
-            for tp in type_args {
-                check_type(
-                    db,
-                    self.source,
-                    fn_expr.span(db),
-                    *tp,
-                    &mut vec![],
-                    &self.type_params,
-                );
-            }
-            Subst::new(sig.params.clone(), type_args.to_vec())
-        };
-        let ret_tp = subst.mk(db, sig.ret);
-        let param_tps = sig.args.iter().map(|tp| subst.mk(db, *tp)).collect();
-        Some((ret_tp, param_tps))
-    }
-
-    /// Matches the arguments written at a call site against the callee's
-    /// parameters. Positional arguments fill the non-implicit parameters in
-    /// order; explicit implicit arguments (`~name = expr`) match implicit
-    /// parameters by name. Returns the argument provided for each parameter,
-    /// if any, with its type checked against the parameter type.
-    fn match_call_args(
-        &mut self,
-        sig: &FnSig<'a>,
-        param_tps: &[TypeId<'a>],
-        implicit_names: &[Option<Ident<'a>>],
-        args: Vec<CallArg<'a>>,
-    ) -> Vec<Option<ResolvedCallArg<'a>>> {
-        let mut provided: Vec<Option<ResolvedCallArg<'a>>> =
-            (0..param_tps.len()).map(|_| None).collect();
-        let mut positional_index = 0;
-        let mut positional_count = 0;
-        for arg in args {
-            match arg.implicit_name {
-                None => {
-                    positional_count += 1;
-                    positional_index = next_positional_param(sig, positional_index);
-                    if positional_index >= param_tps.len() {
-                        Diagnostic::unexpected_argument(
-                            self.db,
-                            positional_count,
-                            arg.expr.span(self.db),
-                            self.source,
-                        )
-                        .accumulate(self.db);
-                        continue;
-                    }
-                    provided[positional_index] =
-                        Some(self.check_call_arg(arg.expr, param_tps[positional_index]));
-                    positional_index += 1;
-                }
-                Some(name) => self.match_named_implicit_arg(
-                    sig,
-                    param_tps,
-                    implicit_names,
-                    &mut provided,
-                    name,
-                    arg.expr,
-                ),
-            }
-        }
-        provided
-    }
-
-    /// Matches an explicit implicit argument `~name = expr` against the
-    /// callee's implicit parameters, reporting a diagnostic if it does not
-    /// match.
-    fn match_named_implicit_arg(
-        &mut self,
-        sig: &FnSig<'a>,
-        param_tps: &[TypeId<'a>],
-        implicit_names: &[Option<Ident<'a>>],
-        provided: &mut [Option<ResolvedCallArg<'a>>],
-        name: Ident<'a>,
-        expr: ExprId<'a>,
-    ) {
-        let matched = implicit_names
-            .iter()
-            .enumerate()
-            .find(|(i, param_name)| **param_name == Some(name) && sig.is_implicit(*i))
-            .map(|(i, _)| i);
-        match matched {
-            Some(i) => {
-                if provided[i].is_some() {
-                    Diagnostic::duplicate_implicit_arg(
-                        self.db,
-                        expr.span(self.db),
-                        name,
-                        self.source,
-                    )
-                    .accumulate(self.db);
-                } else {
-                    provided[i] = Some(self.check_call_arg(expr, param_tps[i]));
-                }
-            }
-            None => self.report_unmatched_implicit_arg(sig, implicit_names, name, expr),
-        }
-    }
-
-    /// Reports why an explicit implicit argument `~name = expr` did not match
-    /// any implicit parameter of the callee.
-    fn report_unmatched_implicit_arg(
-        &mut self,
-        sig: &FnSig<'a>,
-        implicit_names: &[Option<Ident<'a>>],
-        name: Ident<'a>,
-        expr: ExprId<'a>,
-    ) {
-        let span = expr.span(self.db);
-        let is_non_implicit = implicit_names
-            .iter()
-            .enumerate()
-            .any(|(i, n)| *n == Some(name) && !sig.is_implicit(i));
-        if is_non_implicit {
-            Diagnostic::not_implicit_param(self.db, span, name, self.source).accumulate(self.db);
-        } else if implicit_names.is_empty() && sig.implicit.iter().any(|&b| b) {
-            Diagnostic::unnamed_implicit_arg(self.db, span, name, self.source).accumulate(self.db);
-        } else {
-            Diagnostic::unknown_implicit_arg(self.db, span, name, self.source).accumulate(self.db);
-        }
-    }
-
-    /// Checks an explicit call argument against its parameter type.
-    fn check_call_arg(&mut self, expr: ExprId<'a>, param_tp: TypeId<'a>) -> ResolvedCallArg<'a> {
-        self.check_expr(expr, param_tp, false);
-        ResolvedCallArg {
-            value: ResolvedArgValue::Expr(expr),
-            tp: param_tp,
-        }
-    }
-
-    /// Builds the final argument list in parameter order, resolving any
-    /// implicit parameter that was not provided explicitly.
-    fn resolve_call_args(
-        &mut self,
-        call: ExprId<'a>,
-        sig: &FnSig<'a>,
-        param_tps: &[TypeId<'a>],
-        implicit_names: &[Option<Ident<'a>>],
-        provided: Vec<Option<ResolvedCallArg<'a>>>,
-    ) -> Vec<ResolvedCallArg<'a>> {
-        let mut resolved = Vec::with_capacity(param_tps.len());
-        let mut reported_missing = false;
-        for (i, (param_tp, provided_arg)) in param_tps.iter().zip(provided).enumerate() {
-            if let Some(arg) = provided_arg {
-                resolved.push(arg);
-            } else if sig.is_implicit(i) {
-                let param_name = implicit_names.get(i).copied().flatten();
-                if let Some(arg) = self.resolve_implicit(*param_tp, call.span(self.db), param_name)
-                {
-                    resolved.push(arg);
-                }
-            } else if !reported_missing {
-                Diagnostic::missing_argument(
-                    self.db,
-                    i + 1,
-                    call.span(self.db),
-                    *param_tp,
-                    self.source,
-                )
-                .accumulate(self.db);
-                reported_missing = true;
-            }
-        }
-        resolved
     }
 
     /// Binds a set of pattern variables into the current scope.
