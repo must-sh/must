@@ -1,7 +1,7 @@
 # `&expr` creates a one-element pointer (issue #40): `&T` / `&mut T`,
 # and `*expr` dereferences it. Taking the address of a slice is a no-op;
-# taking the address of a whole array yields `&[N]T`, which implicitly
-# casts to `[]T` when a slice is expected.
+# taking the address of a whole array yields `&[N]T`, which can be cast
+# explicitly to `[]T` with `as`.
 fn swap(x: &mut i32, y: &mut i32) {
     let tmp = *x in
     *x = *y;

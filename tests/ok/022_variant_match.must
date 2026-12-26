@@ -1,7 +1,9 @@
 # Pattern matching (issue #36): `match` dispatches on a variant's runtime tag
 # and must be exhaustive — every alternative needs an arm. Exercises unit
-# alternatives, scalar and tuple payloads, wildcard sub-patterns, nested
-# destructuring, and named variant types built with the `T .{ .. }` up-cast.
+# alternatives, scalar and tuple payloads, wildcard sub-patterns, and named
+# variant types built with the `T .{ .. }` up-cast. Match sub-patterns are
+# primitive for now (issue #45), so a tuple payload is bound as a whole and
+# destructured in a helper.
 type ptr[T] = u64
 
 extern fn printf(s: ptr[u8], n: i64)
@@ -9,10 +11,15 @@ extern fn printf(s: ptr[u8], n: i64)
 type color = .{ red | green | blue }
 type inst = .{ call: i64 | add: (i32, i32) | push: i32 | dup }
 
+fn sum_pair(p: (i32, i32)) -> i64 {
+    let (x, y) = p in
+    (x as i64) + (y as i64)
+}
+
 fn run(i: inst) -> i64 {
     match i {
         .{ call = n } -> n,
-        .{ add = (x, y) } -> (x as i64) + (y as i64),
+        .{ add = p } -> sum_pair(p),
         .{ push = _ } -> 100,
         .{ dup } -> 7,
     }

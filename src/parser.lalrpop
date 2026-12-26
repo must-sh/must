@@ -66,8 +66,16 @@ pub File: File<'db> = {
     <defs: Def+> => File::new(db, defs),
 }
 
-FnArg: (PatternId<'db>, TypeId<'db>) = {
-    <pat: Pattern> ":" <tp: Type> => (pat, tp),
+FnArg: FnParam<'db> = {
+    "~" <pat: PrimitivePat> ":" <tp: Type> => FnParam { pat, tp, implicit: true },
+    <pat: PrimitivePat> ":" <tp: Type> => FnParam { pat, tp, implicit: false },
+}
+
+// One argument at a call site: a positional expression, or an explicit
+// implicit argument `~name = expr` (issue #45).
+CallArgItem: CallArg<'db> = {
+    "~" <name: Ident> "=" <expr: Expr0> => CallArg { implicit_name: Some(name), expr },
+    <expr: Expr0> => CallArg { implicit_name: None, expr },
 }
 
 Def: Def<'db> = {
@@ -278,12 +286,12 @@ Expr40Data: ExprData<'db> = {
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
     <id: Ident> => ExprData::Var(id),
-    <e: Expr40> "(" <args: CommaSep<Expr0>> ")" => ExprData::FnCall(e, vec![], args),
+    <e: Expr40> "(" <args: CommaSep<CallArgItem>> ")" => ExprData::FnCall(e, vec![], args),
     // A call passing type arguments to a generic function:
     // `foo::[i64, Option[u8]](y)`. The `::` keeps type application distinct
     // from indexing, so brackets never have to be guessed as values or
     // types; the brackets hold full type expressions.
-    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<Expr0>> ")" =>
+    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<CallArgItem>> ")" =>
         ExprData::FnCall(e, type_args, args),
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),
@@ -326,22 +334,38 @@ SpannedPattern<Data>: PatternId<'db> = {
 
 Pattern = SpannedPattern<PatternData>;
 
-PatternData: PatternData<'db> = {
+// A primitive pattern: `_`, `x`, or `mut x`. Function parameters and the
+// sub-patterns of variant patterns are restricted to this form (issue #45).
+PrimitivePat = SpannedPattern<PrimitivePatternData>;
+
+PrimitivePatternData: PatternData<'db> = {
     "_" => PatternData::Wildcard,
-    "(" ")" => PatternData::Tuple(vec![]),
     <id: Ident> => PatternData::Var(id, false),
     "mut" <id: Ident> => PatternData::Var(id, true),
+};
+
+PatternData: PatternData<'db> = {
+    PrimitivePatternData,
+    "(" ")" => PatternData::Tuple(vec![]),
     "(" <pats: TwoOrMore<Pattern>> ")" => PatternData::Tuple(pats),
     // A variant pattern: `.{ tag }` (payload ignored) or
     // `.{ tag = subpattern }` (payload bound / destructured through
     // `subpattern`). Only meaningful at the top level of a `match` arm
     // (issue #36), where the scrutinee's tag is known; the type checker
-    // rejects it in any other position.
+    // rejects it in any other position. Sub-patterns are primitive for now
+    // (issue #45); nested destructuring will be lifted later.
     ".{" <tag: Ident> "}" => PatternData::Variant(tag, None),
-    ".{" <tag: Ident> "=" <pat: Pattern> "}" => PatternData::Variant(tag, Some(pat)),
+    ".{" <tag: Ident> "=" <pat: PrimitivePat> "}" => PatternData::Variant(tag, Some(pat)),
 };
 
 // ==== Type expressions =======================================================
+
+// One argument of a function type: a plain type, or `~Type` for an implicit
+// parameter (issue #45). Returns the type and whether it is implicit.
+FnTypeArg: (TypeId<'db>, bool) = {
+    "~" <tp: Type> => (tp, true),
+    <tp: Type> => (tp, false),
+};
 
 SpannedType<Data>: TypeId<'db> = {
     <l: @L> <data: Data> <r: @R> => {
@@ -448,11 +472,15 @@ TypeData: TypeData<'db> = {
     // type parameters name a generic function's parameters, so the type of
     // a generic function value (e.g. one passed as an argument) can be
     // written down; they are bound inside the signature, like a generic
-    // function definition's parameters.
-    "fn" <params: TypeParams?> "(" <args: CommaSep<Type>> ")" "->" <ret: Type> =>
+    // function definition's parameters. An argument prefixed with `~` is an
+    // implicit parameter (issue #45).
+    "fn" <params: TypeParams?> "(" <args: CommaSep<FnTypeArg>> ")" "->" <ret: Type> => {
+        let (args, implicit) = args.into_iter().unzip();
         TypeData::Fn(FnSig {
             args,
             params: params.unwrap_or_default(),
+            implicit,
             ret,
         })
+    }
 }

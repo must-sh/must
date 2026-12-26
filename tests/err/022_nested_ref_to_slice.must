@@ -1,5 +1,5 @@
-# A representation-changing coercion (`&[N]T` -> `[]T`) is not allowed inside
-# a struct or tuple: `.{ x: &[4]T }` and `.{ x: []T }` are different types.
+# `&[N]T` does not implicitly coerce to `[]T`, so `.{ x: &[4]T }` and
+# `.{ x: []T }` are different types.
 type S = .{ x: []i64 }
 
 fn take_struct(s: S) -> i64 {

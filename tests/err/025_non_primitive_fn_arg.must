@@ -1,0 +1,9 @@
+# Function parameters are primitive patterns (`_`, `x`, or `mut x`), so a
+# destructuring pattern is a parse error.
+fn bad_pattern(~(a, b): (i64, i64), y: i64) -> i64 {
+    y
+}
+
+fn main() -> i64 {
+    0
+}

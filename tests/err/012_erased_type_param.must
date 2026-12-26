@@ -40,9 +40,9 @@ fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     let mut arr = [1, 2] in
     # a call without type arguments infers them from the value arguments
-    printf(fmt, slice_len(&arr) as i64);
+    printf(fmt, slice_len(&arr as []mut i64) as i64);
     # ...but an explicit application must give exactly the right number
-    printf(fmt, slice_len::[i64, u8](&arr) as i64);
+    printf(fmt, slice_len::[i64, u8](&arr as []mut i64) as i64);
     printf(fmt, 0);
     0
 }

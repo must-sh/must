@@ -1,5 +1,5 @@
-# A representation-changing coercion (`&[N]T` -> `[]T`) cannot happen behind
-# a pointer: the lowerer cannot rewrite the pointee in place.
+# `&[N]T` does not implicitly coerce to `[]T`, so a pointer to `&[N]T` is
+# not a pointer to `[]T` either.
 fn take(p: &[]i64) -> i64 {
     (*p)[0]
 }

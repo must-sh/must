@@ -39,6 +39,6 @@ fn main() -> i64 {
     printf(fmt, dist_sq(b));
     # named types still support structural access: indexing a named slice
     let arr = [10, 20, 30] in
-    printf(fmt, second(&arr));
+    printf(fmt, second(&arr as Ints));
     0
 }
