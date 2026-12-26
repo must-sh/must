@@ -1303,20 +1303,6 @@ impl Diagnostic {
         )
     }
 
-    /// Reported when a pointer is indexed with a range: pointers do not carry
-    /// a length, so there is no slice to build.
-    pub fn cannot_slice_pointer(db: &dyn Database, span: Span, source: Source) -> Self {
-        let mut diag = Diagnostic::error(
-            db,
-            source,
-            span,
-            "cannot slice a pointer: pointers do not carry a length".to_string(),
-        );
-        diag.notes
-            .push("use a slice, or index elements individually".to_string());
-        diag
-    }
-
     /// Reported when a slice is indexed with a range whose start is not 0 and
     /// whose element type is generic: the element size is erased, so the
     /// offset cannot be computed.
@@ -2380,44 +2366,26 @@ impl<'a> Env<'a> {
             }
             ExprData::Index(e1, e2) => {
                 let (tp, is_mut) = self.infer_expr(e1);
-                let (elem_tp, is_mut, base_is_ref, base_is_slice) = match self.resolve(tp).data(db)
-                {
-                    TypeData::Error => (TypeData::Error.wrap(db), true, false, false),
-                    TypeData::Slice(tp, is_mut) => (tp, is_mut, false, true),
-                    TypeData::Array(_, tp) => (tp, is_mut, false, false),
-                    // Indexing a one-element pointer: `p[i]` reads the
-                    // element at `p + i * size`. A pointer to an array
-                    // indexes that array's elements.
-                    TypeData::Ref(inner, ref_mut) => {
-                        let elem = match self.resolve(inner).data(db) {
-                            TypeData::Array(_, elem) => elem,
-                            _ => inner,
-                        };
-                        (elem, ref_mut, true, false)
-                    }
+                let (elem_tp, is_mut, base_is_slice) = match self.resolve(tp).data(db) {
+                    TypeData::Error => (TypeData::Error.wrap(db), true, false),
+                    TypeData::Slice(tp, is_mut) => (tp, is_mut, true),
+                    TypeData::Array(_, tp) => (tp, is_mut, false),
                     _ => {
                         Diagnostic::cannot_index(db, e1.span(db), self.source).accumulate(db);
-                        (TypeData::Error.wrap(db), true, false, false)
+                        (TypeData::Error.wrap(db), true, false)
                     }
                 };
                 let idx_tp = self.infer_expr(e2).0;
                 match self.resolve(idx_tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Range => {
-                        if base_is_ref {
-                            Diagnostic::cannot_slice_pointer(db, e2.span(db), self.source)
-                                .accumulate(db);
-                            return (TypeData::Error.wrap(db), true);
-                        }
                         // Offsetting a slice by a non-zero start needs the
                         // element size, which is erased for a generic element
                         // type; a zero start needs no offset.
-                        let start_is_zero = match e2.data(db) {
-                            ExprData::Range(start, _) => {
-                                matches!(start.data(db), ExprData::Int(0))
-                            }
-                            _ => false,
-                        };
+                        let start_is_zero = matches!(
+                            e2.data(db),
+                            ExprData::Range(start, _) if matches!(start.data(db), ExprData::Int(0))
+                        );
                         if base_is_slice
                             && !start_is_zero
                             && layout_param(
