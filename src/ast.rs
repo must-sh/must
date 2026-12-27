@@ -69,11 +69,11 @@ pub enum Def<'db> {
     Fn { def: FnDef<'db>, is_pub: bool },
     /// `[pub] type Name = <type_expr>` — a named type definition.
     Type { def: TypeDef<'db>, is_pub: bool },
-    /// `[pub] import path [as alias]` — loads a module and brings its public
-    /// items into scope.
-    Import {
-        path: Path<'db>,
-        alias: Option<Ident<'db>>,
+    /// `[pub] module name` — declares a child module, loaded from
+    /// `name.must` or `name/mod.must` next to this file. `pub` marks the
+    /// module as part of the crate's public API (for library crates).
+    Module {
+        name: Ident<'db>,
         is_pub: bool,
         span: Span<'db>,
     },

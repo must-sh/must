@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/modules_err/duplicate_module/main.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: duplicate module declaration `a`
+   ╭─[ [PROJECT_ROOT]/tests/modules_err/duplicate_module/main.must:2:8 ]
+   │
+ 2 │ module a
+   │        ┬  
+   │        ╰── duplicate module declaration `a`
+───╯
+error: aborting due to 1 error(s)

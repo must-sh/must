@@ -1,17 +1,19 @@
 //! Module identity, loading, and the module tree.
 //!
 //! A file is a module. The entry file is the crate root (module path `[]`);
-//! a child module `m` is loaded from `<parent_dir>/m.must` or
-//! `<parent_dir>/m/mod.must`, and its own children live in `<parent_dir>/m/`.
-//! Imports name modules relative to the current module (`import m`,
-//! `import a::b`, `import super::m`, `import crate::m`), so file paths never
-//! appear in source.
+//! a child module `m` is declared by its parent with `module m` (or
+//! `pub module m` for a module exported from the crate) and loaded from
+//! `<parent_dir>/m.must` or `<parent_dir>/m/mod.must`. Its own children live
+//! in `<parent_dir>/m/`.
+//!
+//! Every module has a single owner — the parent that declares it — so only
+//! declared modules belong to the crate, and module files are never
+//! discovered implicitly.
 //!
 //! [`build_loader`] discovers and reads every module reachable from the root
 //! before type checking starts, and freezes the result into a salsa input
 //! ([`ModuleLoader`]). All later queries read module sources and paths from
-//! that input, so the same file is never loaded twice and import cycles
-//! terminate.
+//! that input, so the same file is never loaded twice.
 
 use std::{
     collections::HashMap,
@@ -61,8 +63,8 @@ impl<'db> DefId<'db> {
     }
 }
 
-/// A module load error discovered before type checking (e.g. an ambiguous
-/// `m.must` / `m/mod.must` pair, or an unreadable file).
+/// A module load error discovered before type checking (e.g. a missing or
+/// ambiguous module file, a duplicate declaration, or an unreadable file).
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct LoadError {
     pub source: Source,
@@ -72,7 +74,8 @@ pub struct LoadError {
 }
 
 /// The frozen module tree: every module reachable from the root, its source,
-/// path, file, parent, and name. `ModuleId(i)` indexes every vector.
+/// path, file, parent, name, and whether it is exported. `ModuleId(i)`
+/// indexes every vector.
 #[salsa::input(debug)]
 pub struct ModuleLoader {
     #[returns(ref)]
@@ -89,6 +92,8 @@ pub struct ModuleLoader {
     pub parents: Vec<Option<ModuleId>>,
     #[returns(ref)]
     pub names: Vec<String>,
+    #[returns(ref)]
+    pub exported: Vec<bool>,
     #[returns(ref)]
     pub errors: Vec<LoadError>,
 }
@@ -116,6 +121,11 @@ impl ModuleLoader {
 
     pub fn name(self, db: &dyn Database, module: ModuleId) -> String {
         self.names(db)[module.0 as usize].clone()
+    }
+
+    /// Whether `module` is exported from the crate (`pub module`).
+    pub fn is_pub(self, db: &dyn Database, module: ModuleId) -> bool {
+        self.exported(db)[module.0 as usize]
     }
 
     pub fn module_count(self, db: &dyn Database) -> usize {
@@ -165,6 +175,12 @@ impl ModuleLoader {
     }
 }
 
+/// Whether `name` is reserved for relative module paths (`self::`, `super::`,
+/// `crate::`) and therefore cannot name a module.
+pub fn is_path_keyword(name: &str) -> bool {
+    matches!(name, "self" | "super" | "crate")
+}
+
 /// The canonical qualified name of `name` in `module`.
 pub fn qualified_name<'db>(
     db: &'db dyn Database,
@@ -186,16 +202,15 @@ struct ModuleInfo {
     file: PathBuf,
     parent: Option<ModuleId>,
     name: String,
+    is_pub: bool,
 }
 
-/// Discovers and reads every module reachable from `root_file`, returning the
-/// frozen [`ModuleLoader`] input.
+/// Discovers and reads every module declared by the crate root and its
+/// descendants, returning the frozen [`ModuleLoader`] input.
 ///
-/// Discovery walks `import` paths through the file tree: for each segment it
-/// tries to load a child module file (`<dir>/seg.must` or
-/// `<dir>/seg/mod.must`). Segments that are not child files (items, or
-/// re-exported module aliases whose target is already loaded) stop the walk;
-/// name resolution reports any error later.
+/// Discovery walks `module` declarations: each child is looked up next to its
+/// parent (`<dir>/name.must` or `<dir>/name/mod.must`). Files that are not
+/// declared by any module are not part of the crate.
 pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) -> ModuleLoader {
     let root_file = root_file.to_path_buf();
     let root_dir = root_file
@@ -212,111 +227,132 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
     let mut modules = vec![ModuleInfo {
         source: root_source,
         path: vec![],
-        file: root_file,
+        file: root_file.clone(),
         parent: None,
         name: root_name,
+        is_pub: true,
     }];
-    let mut path_to_id: HashMap<Vec<String>, ModuleId> = HashMap::new();
-    path_to_id.insert(vec![], ModuleId(0));
+    let mut file_to_id: HashMap<PathBuf, ModuleId> = HashMap::new();
+    file_to_id.insert(root_file, ModuleId(0));
     let mut errors: Vec<LoadError> = vec![];
 
     let mut i = 0;
     while i < modules.len() {
         let source = modules[i].source;
+        let module_id = ModuleId(i as u32);
         let module_path = modules[i].path.clone();
         let file = input::parse_file(db, source);
+        let mut declared: Vec<String> = vec![];
         for def in file.defs(db) {
-            let ast::Def::Import { path, span, .. } = def else {
+            let ast::Def::Module { name, is_pub, span } = def else {
                 continue;
             };
-            let mut base_path = module_path.clone();
-            let segments = path.segments.clone();
-            let mut idx = 0;
-            while idx < segments.len() {
-                match segments[idx].text(db).as_str() {
-                    "self" => idx += 1,
-                    "super" => {
-                        if base_path.pop().is_none() {
-                            // `super` at the root: resolution reports it.
-                            idx = segments.len();
-                        } else {
-                            idx += 1;
-                        }
-                    }
-                    "crate" => {
-                        base_path.clear();
-                        idx += 1;
-                    }
-                    _ => break,
-                }
+            let seg = name.text(db).clone();
+            let start_byte = span.start_byte(db);
+            let end_byte = span.end_byte(db);
+            if is_path_keyword(&seg) {
+                errors.push(LoadError {
+                    source,
+                    start_byte,
+                    end_byte,
+                    message: format!("cannot name a module `{seg}`"),
+                });
+                continue;
             }
-            while idx < segments.len() {
-                let seg = segments[idx].text(db).clone();
-                let mut candidate_path = base_path.clone();
-                candidate_path.push(seg.clone());
-                if let Some(id) = path_to_id.get(&candidate_path).copied() {
-                    base_path = modules[id.0 as usize].path.clone();
-                    idx += 1;
-                    continue;
-                }
-                let mut dir = root_dir.clone();
-                for s in &base_path {
-                    dir.push(s);
-                }
-                let file1 = dir.join(format!("{seg}.must"));
-                let file2 = dir.join(format!("{seg}/mod.must"));
-                let (chosen, other) = match (file1.exists(), file2.exists()) {
-                    (true, true) => (Some(file1.clone()), Some(file2)),
-                    (true, false) => (Some(file1.clone()), None),
-                    (false, true) => (Some(file2), None),
-                    (false, false) => (None, None),
+            if declared.contains(&seg) {
+                errors.push(LoadError {
+                    source,
+                    start_byte,
+                    end_byte,
+                    message: format!("duplicate module declaration `{seg}`"),
+                });
+                continue;
+            }
+            declared.push(seg.clone());
+
+            let mut dir = root_dir.clone();
+            for s in &module_path {
+                dir.push(s);
+            }
+            let file1 = dir.join(format!("{seg}.must"));
+            let file2 = dir.join(format!("{seg}/mod.must"));
+            let (chosen, other) = match (file1.exists(), file2.exists()) {
+                (true, true) => (Some(file1.clone()), Some(file2.clone())),
+                (true, false) => (Some(file1.clone()), None),
+                (false, true) => (Some(file2.clone()), None),
+                (false, false) => (None, None),
+            };
+            if let Some(other) = other {
+                errors.push(LoadError {
+                    source,
+                    start_byte,
+                    end_byte,
+                    message: format!(
+                        "ambiguous module `{seg}`: both `{}` and `{}` exist",
+                        file1.display(),
+                        other.display()
+                    ),
+                });
+            }
+            let Some(chosen) = chosen else {
+                errors.push(LoadError {
+                    source,
+                    start_byte,
+                    end_byte,
+                    message: format!(
+                        "module `{seg}` not found: expected `{}` or `{}`",
+                        file1.display(),
+                        file2.display()
+                    ),
+                });
+                continue;
+            };
+            if let Some(existing) = file_to_id.get(&chosen).copied() {
+                let existing = &modules[existing.0 as usize];
+                let existing_name = if existing.path.is_empty() {
+                    "the crate root".to_string()
+                } else {
+                    format!("module `{}`", existing.path.join("::"))
                 };
-                if let Some(other) = other {
+                errors.push(LoadError {
+                    source,
+                    start_byte,
+                    end_byte,
+                    message: format!(
+                        "module `{seg}` resolves to `{}`, which is already loaded as {existing_name}",
+                        chosen.display()
+                    ),
+                });
+                continue;
+            }
+            let text = match read_to_string(&chosen) {
+                Ok(text) => text,
+                Err(e) => {
                     errors.push(LoadError {
                         source,
-                        start_byte: span.start_byte(db),
-                        end_byte: span.end_byte(db),
+                        start_byte,
+                        end_byte,
                         message: format!(
-                            "ambiguous module `{seg}`: both `{}` and `{}` exist",
-                            file1.display(),
-                            other.display()
+                            "couldn't read module `{seg}` at `{}`: {e}",
+                            chosen.display()
                         ),
                     });
+                    continue;
                 }
-                let Some(chosen) = chosen else {
-                    // Not a child module file: an item, or an alias whose
-                    // target is already loaded. Resolution handles it.
-                    break;
-                };
-                let text = match read_to_string(&chosen) {
-                    Ok(text) => text,
-                    Err(e) => {
-                        errors.push(LoadError {
-                            source,
-                            start_byte: span.start_byte(db),
-                            end_byte: span.end_byte(db),
-                            message: format!(
-                                "couldn't read module `{seg}` at `{}`: {e}",
-                                chosen.display()
-                            ),
-                        });
-                        break;
-                    }
-                };
-                let child_source = Source::new(db, text, chosen.clone());
-                let parent = path_to_id.get(&base_path).copied();
-                let id = ModuleId(modules.len() as u32);
-                modules.push(ModuleInfo {
-                    source: child_source,
-                    path: candidate_path.clone(),
-                    file: chosen,
-                    parent,
-                    name: seg,
-                });
-                path_to_id.insert(candidate_path.clone(), id);
-                base_path = candidate_path;
-                idx += 1;
-            }
+            };
+            let child_source = Source::new(db, text, chosen.clone());
+            let mut child_path = module_path.clone();
+            child_path.push(seg.clone());
+            let id = ModuleId(modules.len() as u32);
+            modules.push(ModuleInfo {
+                source: child_source,
+                path: child_path,
+                file: chosen.clone(),
+                parent: Some(module_id),
+                name: seg,
+                is_pub,
+            });
+            file_to_id.insert(chosen, id);
         }
         i += 1;
     }
@@ -326,6 +362,7 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
     let files = modules.iter().map(|m| m.file.clone()).collect();
     let parents = modules.iter().map(|m| m.parent).collect();
     let names = modules.iter().map(|m| m.name.clone()).collect();
+    let exported = modules.iter().map(|m| m.is_pub).collect();
 
     ModuleLoader::new(
         db,
@@ -336,6 +373,7 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
         files,
         parents,
         names,
+        exported,
         errors,
     )
 }

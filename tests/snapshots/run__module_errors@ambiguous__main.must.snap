@@ -8,11 +8,15 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: ambiguous value `f`
+Error: ambiguous call to `f`
    ╭─[ [PROJECT_ROOT]/tests/modules_err/ambiguous/main.must:4:20 ]
    │
  4 │ fn main() -> i64 { f() }
    │                    ┬  
-   │                    ╰── ambiguous value `f`
+   │                    ╰── ambiguous call to `f`
+   │ 
+   │ Note 1: candidate `a::f`: fn() -> i64
+   │ 
+   │ Note 2: candidate `b::f`: fn() -> i64
 ───╯
 error: aborting due to 1 error(s)

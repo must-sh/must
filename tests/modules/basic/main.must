@@ -1,9 +1,9 @@
-import math
-import util as u
+module math
+module util
 
 fn main() -> i64 {
     let x = math::add(1, 2) in
     let y = add(3, 4) in
-    let z = u::double(x) in
+    let z = double(x) in
     z
 }

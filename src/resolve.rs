@@ -2,14 +2,21 @@
 //!
 //! Each module has three namespaces: types, values (functions and statics),
 //! and modules. A module's own definitions are collected by [`module_defs`];
-//! [`resolved_modules`] computes, by fixpoint, which items and modules each
-//! module can see (`visible_*`) and which it exports (`exported_*`).
+//! modules form a tree declared by `module` declarations in their parents.
 //!
-//! `import m` binds module `m` and brings its public items into scope.
-//! `pub import m` additionally re-exports them. Paths are resolved relative
-//! to the current module (`self`, `super`, `crate`, or a child module), and
-//! privacy follows module ancestry: a module can see its own and its
-//! ancestors' private items, but only another module's exported items.
+//! There are no imports. A path names a module relative to the current module
+//! (`self::`, `super::`, `crate::`, or a declared child module), and an item
+//! in the target module. Unqualified names are looked up in the current
+//! module first and then across the whole crate:
+//!
+//! - `pub` items are accessible from every module in the crate;
+//! - private items are accessible only from their own module and its
+//!   descendants.
+//!
+//! When several accessible items share a name, [`resolve_item`] reports an
+//! ambiguity; the type checker's type-directed name resolution (TDNR) picks
+//! between them using the expected type, and an explicit path always
+//! disambiguates.
 
 use std::collections::HashMap;
 
@@ -18,7 +25,7 @@ use salsa::{Accumulator, Database};
 use crate::{
     ast::{self, FnDef, Ident, Path, Span, TypeDef, TypeExprId},
     diagnostic::Diagnostic,
-    input::{self, Source},
+    input,
     module::{DefId, ModuleId, ModuleLoader},
     tp::{FnSig, TypeData, TypeId},
 };
@@ -30,7 +37,24 @@ pub enum Namespace {
     Value,
 }
 
-/// A named type definition visible in a module.
+impl Namespace {
+    /// The noun used in diagnostics ("unknown type", "ambiguous value", ...).
+    pub fn expected(self) -> &'static str {
+        match self {
+            Namespace::Type => "type",
+            Namespace::Value => "value",
+        }
+    }
+
+    fn other(self) -> Namespace {
+        match self {
+            Namespace::Type => Namespace::Value,
+            Namespace::Value => Namespace::Type,
+        }
+    }
+}
+
+/// A named type definition.
 #[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
 pub struct TypeItem<'db> {
     pub def: TypeDef<'db>,
@@ -39,7 +63,7 @@ pub struct TypeItem<'db> {
     pub span: Span<'db>,
 }
 
-/// A function or static visible in a module.
+/// A function or static.
 #[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
 pub enum ValueItem<'db> {
     Function {
@@ -81,63 +105,18 @@ impl<'db> ValueItem<'db> {
     }
 }
 
-/// The definitions written directly in one module (no imports).
+/// The definitions written directly in one module.
 #[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
 pub struct ModuleDefs<'db> {
     pub types: HashMap<Ident<'db>, TypeItem<'db>>,
     pub values: HashMap<Ident<'db>, ValueItem<'db>>,
 }
 
-/// One `import` declaration, before resolution.
-#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
-pub struct ImportInfo<'db> {
-    pub path: Path<'db>,
-    pub alias: Option<Ident<'db>>,
-    pub is_pub: bool,
-    pub span: Span<'db>,
-}
-
-/// A module binding in a module namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, salsa::SalsaValue)]
-pub struct ModuleBinding<'db> {
-    pub module: ModuleId,
-    pub span: Span<'db>,
-}
-
-/// The items and modules visible in, and exported by, one module.
-#[derive(Debug, Clone, Default, PartialEq, salsa::SalsaValue)]
-pub struct ModuleScope<'db> {
-    pub visible_types: HashMap<Ident<'db>, Vec<TypeItem<'db>>>,
-    pub visible_values: HashMap<Ident<'db>, Vec<ValueItem<'db>>>,
-    pub visible_modules: HashMap<Ident<'db>, Vec<ModuleBinding<'db>>>,
-    pub exported_types: HashMap<Ident<'db>, Vec<TypeItem<'db>>>,
-    pub exported_values: HashMap<Ident<'db>, Vec<ValueItem<'db>>>,
-    pub exported_modules: HashMap<Ident<'db>, Vec<ModuleBinding<'db>>>,
-}
-
-/// A resolution error attached to a source span.
-#[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
-pub struct ResolveError<'db> {
-    pub source: Source,
-    pub span: Span<'db>,
-    pub message: String,
-}
-
-/// The resolved scopes of every loaded module, plus errors found while
-/// resolving imports and re-exports.
-#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
-pub struct ResolvedModules<'db> {
-    pub scopes: Vec<ModuleScope<'db>>,
-    pub errors: Vec<ResolveError<'db>>,
-}
-
 /// Why a path failed to resolve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveFailure {
     UnknownModule(String),
-    PrivateModule(String),
     NotAModule(String),
-    AmbiguousModule(String),
     UnknownItem {
         name: String,
         expected: &'static str,
@@ -149,6 +128,7 @@ pub enum ResolveFailure {
     AmbiguousItem {
         name: String,
         expected: &'static str,
+        candidates: Vec<String>,
     },
     WrongNamespace {
         name: String,
@@ -164,18 +144,18 @@ impl ResolveFailure {
     pub fn message(&self) -> String {
         match self {
             ResolveFailure::UnknownModule(name) => format!("unknown module `{name}`"),
-            ResolveFailure::PrivateModule(name) => format!("module `{name}` is private"),
             ResolveFailure::NotAModule(name) => format!("`{name}` is not a module"),
-            ResolveFailure::AmbiguousModule(name) => format!("ambiguous module `{name}`"),
             ResolveFailure::UnknownItem { name, expected } => {
                 format!("unknown {expected} `{name}`")
             }
             ResolveFailure::PrivateItem { name, expected } => {
                 format!("{expected} `{name}` is private")
             }
-            ResolveFailure::AmbiguousItem { name, expected } => {
-                format!("ambiguous {expected} `{name}`")
-            }
+            ResolveFailure::AmbiguousItem {
+                name,
+                expected,
+                candidates,
+            } => format!("ambiguous {expected} `{name}`: {}", candidates.join(", ")),
             ResolveFailure::WrongNamespace { name, expected } => {
                 format!("`{name}` is not a {expected}")
             }
@@ -193,70 +173,33 @@ pub enum ResolvedItem<'db> {
     Value(ValueItem<'db>),
 }
 
-fn is_path_keyword(db: &dyn Database, id: Ident) -> bool {
-    matches!(id.text(db).as_str(), "self" | "super" | "crate")
-}
-
-fn add_type<'db>(
-    map: &mut HashMap<Ident<'db>, Vec<TypeItem<'db>>>,
-    name: Ident<'db>,
-    item: TypeItem<'db>,
-) -> bool {
-    let entry = map.entry(name).or_default();
-    if entry.iter().any(|i| i.id == item.id) {
-        false
-    } else {
-        entry.push(item);
-        true
-    }
-}
-
-fn add_value<'db>(
-    map: &mut HashMap<Ident<'db>, Vec<ValueItem<'db>>>,
-    name: Ident<'db>,
-    item: ValueItem<'db>,
-) -> bool {
-    let entry = map.entry(name).or_default();
-    if entry.iter().any(|i| i.id() == item.id()) {
-        false
-    } else {
-        entry.push(item);
-        true
-    }
-}
-
-fn add_module<'db>(
-    map: &mut HashMap<Ident<'db>, Vec<ModuleBinding<'db>>>,
-    name: Ident<'db>,
-    binding: ModuleBinding<'db>,
-) -> bool {
-    let entry = map.entry(name).or_default();
-    if entry.iter().any(|b| b.module == binding.module) {
-        false
-    } else {
-        entry.push(binding);
-        true
-    }
-}
-
-fn unique_types<'db>(items: &[TypeItem<'db>]) -> Vec<TypeItem<'db>> {
-    let mut out: Vec<TypeItem<'db>> = vec![];
-    for item in items {
-        if !out.iter().any(|i| i.id == item.id) {
-            out.push(item.clone());
+impl<'db> ResolvedItem<'db> {
+    pub fn id(&self) -> DefId<'db> {
+        match self {
+            ResolvedItem::Type(item) => item.id,
+            ResolvedItem::Value(item) => item.id(),
         }
     }
-    out
-}
 
-fn unique_values<'db>(items: &[ValueItem<'db>]) -> Vec<ValueItem<'db>> {
-    let mut out: Vec<ValueItem<'db>> = vec![];
-    for item in items {
-        if !out.iter().any(|i| i.id() == item.id()) {
-            out.push(item.clone());
+    pub fn is_pub(&self) -> bool {
+        match self {
+            ResolvedItem::Type(item) => item.is_pub,
+            ResolvedItem::Value(item) => item.is_pub(),
         }
     }
-    out
+}
+
+/// Whether an item defined in `target` with visibility `is_pub` can be named
+/// from `from`. `pub` items are accessible crate-wide; private items only
+/// from their own module and its descendants.
+fn is_accessible(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    from: ModuleId,
+    target: ModuleId,
+    is_pub: bool,
+) -> bool {
+    is_pub || loader.is_ancestor(db, target, from)
 }
 
 /// Collects the definitions written directly in `module`.
@@ -341,72 +284,35 @@ pub fn module_defs<'db>(
                     },
                 );
             }
-            ast::Def::Import { .. } => {}
+            ast::Def::Module { .. } => {}
         }
     }
 
     ModuleDefs { types, values }
 }
 
-/// Collects the `import` declarations of `module`.
-#[salsa::tracked]
-pub fn module_imports<'db>(
-    db: &'db dyn Database,
-    loader: ModuleLoader,
-    module: ModuleId,
-) -> Vec<ImportInfo<'db>> {
-    let source = loader.source(db, module);
-    let file = input::parse_file(db, source);
-    let mut out = vec![];
-    for def in file.defs(db) {
-        if let ast::Def::Import {
-            path,
-            alias,
-            is_pub,
-            span,
-        } = def
-        {
-            out.push(ImportInfo {
-                path,
-                alias,
-                is_pub,
-                span,
-            });
-        }
-    }
-    out
-}
-
-/// Resolves a sequence of module segments relative to `current`.
+/// Resolves a module path relative to `current`.
 ///
-/// A module can see its own child modules and its own/ancestors' visible
-/// module bindings; for any other module, only its exported modules are
-/// accessible.
-fn resolve_module_segments<'db>(
+/// Leading `self`, `super`, and `crate` segments select the starting module;
+/// every remaining segment must name a child module declared in its parent.
+pub fn resolve_module_path<'db>(
     db: &'db dyn Database,
     loader: ModuleLoader,
-    scopes: &[ModuleScope<'db>],
     current: ModuleId,
     segments: &[Ident<'db>],
 ) -> Result<ModuleId, ResolveFailure> {
     let mut base = current;
     let mut idx = 0;
-    let mut explicit_root = false;
     while idx < segments.len() {
         match segments[idx].text(db).as_str() {
-            "self" => {
-                explicit_root = true;
-                idx += 1;
-            }
+            "self" => idx += 1,
             "super" => {
-                explicit_root = true;
                 base = loader
                     .parent(db, base)
                     .ok_or_else(|| ResolveFailure::UnknownModule("super".to_string()))?;
                 idx += 1;
             }
             "crate" => {
-                explicit_root = true;
                 base = *loader.root(db);
                 idx += 1;
             }
@@ -416,53 +322,12 @@ fn resolve_module_segments<'db>(
 
     for seg in &segments[idx..] {
         let name = seg.text(db);
-        let base_is_ancestor = loader.is_ancestor(db, base, current);
-        let scope = &scopes[base.0 as usize];
-        let modules = if base_is_ancestor {
-            &scope.visible_modules
-        } else {
-            &scope.exported_modules
-        };
-
-        let mut candidates: Vec<ModuleId> = vec![];
-        if let Some(bindings) = modules.get(seg) {
-            for binding in bindings {
-                candidates.push(binding.module);
-            }
-        }
-        if base_is_ancestor && let Some(child) = loader.child_named(db, base, name) {
-            if explicit_root {
-                // An explicitly rooted path (`self::`, `super::`, `crate::`)
-                // prefers the module's own child over an imported alias.
-                base = child;
-                continue;
-            }
-            candidates.push(child);
-        }
-        let unique = unique_modules_from_ids(&candidates);
-        if unique.len() > 1 {
-            return Err(ResolveFailure::AmbiguousModule(name.clone()));
-        }
-        if let Some(target) = unique.first() {
-            base = *target;
+        if let Some(child) = loader.child_named(db, base, name) {
+            base = child;
             continue;
         }
-
-        if !base_is_ancestor && loader.child_named(db, base, name).is_some() {
-            return Err(ResolveFailure::PrivateModule(name.clone()));
-        }
-
-        let has_type = if base_is_ancestor {
-            scope.visible_types.contains_key(seg)
-        } else {
-            scope.exported_types.contains_key(seg)
-        };
-        let has_value = if base_is_ancestor {
-            scope.visible_values.contains_key(seg)
-        } else {
-            scope.exported_values.contains_key(seg)
-        };
-        if has_type || has_value {
+        let defs = module_defs(db, loader, base);
+        if defs.types.contains_key(seg) || defs.values.contains_key(seg) {
             return Err(ResolveFailure::NotAModule(name.clone()));
         }
         return Err(ResolveFailure::UnknownModule(name.clone()));
@@ -471,312 +336,130 @@ fn resolve_module_segments<'db>(
     Ok(base)
 }
 
-fn unique_modules_from_ids(ids: &[ModuleId]) -> Vec<ModuleId> {
-    let mut out: Vec<ModuleId> = vec![];
-    for id in ids {
-        if !out.contains(id) {
-            out.push(*id);
+/// Looks up `name` in `module`'s own definitions, without checking
+/// visibility.
+fn lookup_item_in_module<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+    name: Ident<'db>,
+    ns: Namespace,
+) -> Result<ResolvedItem<'db>, ResolveFailure> {
+    let defs = module_defs(db, loader, module);
+    let expected = ns.expected();
+    match ns {
+        Namespace::Type => {
+            if let Some(item) = defs.types.get(&name) {
+                return Ok(ResolvedItem::Type(item.clone()));
+            }
+            if defs.values.contains_key(&name) {
+                return Err(ResolveFailure::WrongNamespace {
+                    name: name.text(db).clone(),
+                    expected,
+                });
+            }
+        }
+        Namespace::Value => {
+            if let Some(item) = defs.values.get(&name) {
+                return Ok(ResolvedItem::Value(item.clone()));
+            }
+            if defs.types.contains_key(&name) {
+                return Err(ResolveFailure::WrongNamespace {
+                    name: name.text(db).clone(),
+                    expected,
+                });
+            }
+        }
+    }
+    if loader.child_named(db, module, name.text(db)).is_some() {
+        return Err(ResolveFailure::NotAnItem {
+            name: name.text(db).clone(),
+            expected,
+        });
+    }
+    Err(ResolveFailure::UnknownItem {
+        name: name.text(db).clone(),
+        expected,
+    })
+}
+
+/// Every accessible item named `name` in namespace `ns`, across the crate.
+fn accessible_items_named<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+    name: Ident<'db>,
+    ns: Namespace,
+) -> Vec<ResolvedItem<'db>> {
+    let mut out = vec![];
+    for i in 0..loader.module_count(db) {
+        let m = ModuleId(i as u32);
+        let defs = module_defs(db, loader, m);
+        match ns {
+            Namespace::Type => {
+                if let Some(item) = defs.types.get(&name)
+                    && is_accessible(db, loader, module, m, item.is_pub)
+                {
+                    out.push(ResolvedItem::Type(item.clone()));
+                }
+            }
+            Namespace::Value => {
+                if let Some(item) = defs.values.get(&name)
+                    && is_accessible(db, loader, module, m, item.is_pub())
+                {
+                    out.push(ResolvedItem::Value(item.clone()));
+                }
+            }
         }
     }
     out
 }
 
-fn has_value<'db>(scope: &ModuleScope<'db>, name: Ident<'db>, visible: bool) -> bool {
-    if visible {
-        scope.visible_values.contains_key(&name)
-    } else {
-        scope.exported_values.contains_key(&name)
-    }
-}
-
-fn has_module<'db>(scope: &ModuleScope<'db>, name: Ident<'db>, visible: bool) -> bool {
-    if visible {
-        scope.visible_modules.contains_key(&name)
-    } else {
-        scope.exported_modules.contains_key(&name)
-    }
-}
-
-fn lookup_item_in_scope<'db>(
+/// Every accessible value named `name`, across the crate. This is the
+/// candidate set for type-directed name resolution of a call.
+pub fn accessible_values_named<'db>(
     db: &'db dyn Database,
-    scope: &ModuleScope<'db>,
+    loader: ModuleLoader,
+    module: ModuleId,
     name: Ident<'db>,
-    ns: Namespace,
-    visible: bool,
-) -> Result<ResolvedItem<'db>, ResolveFailure> {
-    match ns {
-        Namespace::Type => {
-            let map = if visible {
-                &scope.visible_types
-            } else {
-                &scope.exported_types
-            };
-            if let Some(items) = map.get(&name) {
-                let unique = unique_types(items);
-                if unique.len() > 1 {
-                    return Err(ResolveFailure::AmbiguousItem {
-                        name: name.text(db).clone(),
-                        expected: "type",
-                    });
-                }
-                if let Some(item) = unique.into_iter().next() {
-                    return Ok(ResolvedItem::Type(item));
-                }
-            }
-            if has_value(scope, name, visible) {
-                return Err(ResolveFailure::WrongNamespace {
-                    name: name.text(db).clone(),
-                    expected: "type",
-                });
-            }
-            if has_module(scope, name, visible) {
-                return Err(ResolveFailure::NotAnItem {
-                    name: name.text(db).clone(),
-                    expected: "type",
-                });
-            }
-            Err(ResolveFailure::UnknownItem {
-                name: name.text(db).clone(),
-                expected: "type",
-            })
-        }
-        Namespace::Value => {
-            let map = if visible {
-                &scope.visible_values
-            } else {
-                &scope.exported_values
-            };
-            if let Some(items) = map.get(&name) {
-                let unique = unique_values(items);
-                if unique.len() > 1 {
-                    return Err(ResolveFailure::AmbiguousItem {
-                        name: name.text(db).clone(),
-                        expected: "value",
-                    });
-                }
-                if let Some(item) = unique.into_iter().next() {
-                    return Ok(ResolvedItem::Value(item));
-                }
-            }
-            let has_type = if visible {
-                scope.visible_types.contains_key(&name)
-            } else {
-                scope.exported_types.contains_key(&name)
-            };
-            if has_type {
-                return Err(ResolveFailure::WrongNamespace {
-                    name: name.text(db).clone(),
-                    expected: "value",
-                });
-            }
-            if has_module(scope, name, visible) {
-                return Err(ResolveFailure::NotAnItem {
-                    name: name.text(db).clone(),
-                    expected: "value",
-                });
-            }
-            Err(ResolveFailure::UnknownItem {
-                name: name.text(db).clone(),
-                expected: "value",
-            })
-        }
-    }
+) -> Vec<ValueItem<'db>> {
+    accessible_items_named(db, loader, module, name, Namespace::Value)
+        .into_iter()
+        .filter_map(|item| match item {
+            ResolvedItem::Value(item) => Some(item),
+            ResolvedItem::Type(_) => None,
+        })
+        .collect()
 }
 
-/// Computes every module's visible and exported items by fixpoint.
-///
-/// Imports can be cyclic and re-exports can chain; the maps only grow, so
-/// iterating until nothing changes terminates. Errors are collected in a
-/// final pass once the scopes are stable.
-#[salsa::tracked(returns(ref))]
-pub fn resolved_modules<'db>(db: &'db dyn Database, loader: ModuleLoader) -> ResolvedModules<'db> {
-    let count = loader.module_count(db);
-    let mut scopes: Vec<ModuleScope<'db>> = (0..count).map(|_| ModuleScope::default()).collect();
-
-    // Own definitions are visible in their module; `pub` ones are exported.
-    for (i, scope) in scopes.iter_mut().enumerate() {
-        let module = ModuleId(i as u32);
-        let defs = module_defs(db, loader, module);
-        for (name, item) in &defs.types {
-            add_type(&mut scope.visible_types, *name, item.clone());
-            if item.is_pub {
-                add_type(&mut scope.exported_types, *name, item.clone());
-            }
-        }
-        for (name, item) in &defs.values {
-            let is_pub = item.is_pub();
-            add_value(&mut scope.visible_values, *name, item.clone());
-            if is_pub {
-                add_value(&mut scope.exported_values, *name, item.clone());
+/// Every accessible value in the crate, for implicit resolution. Sorted by
+/// module order and name so candidate selection is deterministic.
+pub fn accessible_values<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+) -> Vec<ValueItem<'db>> {
+    let mut out = vec![];
+    for i in 0..loader.module_count(db) {
+        let m = ModuleId(i as u32);
+        let defs = module_defs(db, loader, m);
+        let mut items: Vec<(&Ident<'db>, &ValueItem<'db>)> = defs.values.iter().collect();
+        items.sort_by(|a, b| a.0.text(db).cmp(b.0.text(db)));
+        for (_, item) in items {
+            if is_accessible(db, loader, module, m, item.is_pub()) {
+                out.push(item.clone());
             }
         }
     }
-
-    loop {
-        let mut changed = false;
-        for i in 0..count {
-            let module = ModuleId(i as u32);
-            let imports = module_imports(db, loader, module);
-            for import in imports {
-                let Ok(target) =
-                    resolve_module_segments(db, loader, &scopes, module, &import.path.segments)
-                else {
-                    continue;
-                };
-                let binding_name = match import.alias {
-                    Some(alias) => Some(alias),
-                    None => import
-                        .path
-                        .segments
-                        .last()
-                        .copied()
-                        .filter(|id| !is_path_keyword(db, *id)),
-                };
-                if let Some(name) = binding_name {
-                    let binding = ModuleBinding {
-                        module: target,
-                        span: import.span,
-                    };
-                    changed |= add_module(&mut scopes[i].visible_modules, name, binding);
-                    if import.is_pub {
-                        changed |= add_module(&mut scopes[i].exported_modules, name, binding);
-                    }
-                }
-
-                let target_scope = scopes[target.0 as usize].clone();
-                for (name, items) in &target_scope.exported_types {
-                    for item in items {
-                        changed |= add_type(&mut scopes[i].visible_types, *name, item.clone());
-                        if import.is_pub {
-                            changed |= add_type(&mut scopes[i].exported_types, *name, item.clone());
-                        }
-                    }
-                }
-                for (name, items) in &target_scope.exported_values {
-                    for item in items {
-                        changed |= add_value(&mut scopes[i].visible_values, *name, item.clone());
-                        if import.is_pub {
-                            changed |=
-                                add_value(&mut scopes[i].exported_values, *name, item.clone());
-                        }
-                    }
-                }
-                for (name, bindings) in &target_scope.exported_modules {
-                    for binding in bindings {
-                        // The imported module's own binding name wins over a
-                        // public submodule of the same name: `import m` binds
-                        // `m` to the module, and the submodule stays reachable
-                        // as `m::m`.
-                        if binding_name == Some(*name) && binding.module != target {
-                            continue;
-                        }
-                        changed |= add_module(&mut scopes[i].visible_modules, *name, *binding);
-                        if import.is_pub {
-                            changed |= add_module(&mut scopes[i].exported_modules, *name, *binding);
-                        }
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    let mut errors: Vec<ResolveError<'db>> = vec![];
-    for err in loader.errors(db) {
-        errors.push(ResolveError {
-            source: err.source,
-            span: Span::new(db, err.start_byte, err.end_byte),
-            message: err.message.clone(),
-        });
-    }
-    for i in 0..count {
-        let module = ModuleId(i as u32);
-        let source = loader.source(db, module);
-        let imports = module_imports(db, loader, module);
-        for import in imports {
-            match resolve_module_segments(db, loader, &scopes, module, &import.path.segments) {
-                Ok(_) => {
-                    if let Some(alias) = import.alias
-                        && is_path_keyword(db, alias)
-                    {
-                        errors.push(ResolveError {
-                            source,
-                            span: import.span,
-                            message: format!("cannot use `{}` as an import alias", alias.text(db)),
-                        });
-                    }
-                    let binding_name = match import.alias {
-                        Some(alias) => Some(alias),
-                        None => import
-                            .path
-                            .segments
-                            .last()
-                            .copied()
-                            .filter(|id| !is_path_keyword(db, *id)),
-                    };
-                    if binding_name.is_none() {
-                        errors.push(ResolveError {
-                            source,
-                            span: import.span,
-                            message: format!(
-                                "import of `{}` needs a name; use `import {} as name`",
-                                import.path.display(db),
-                                import.path.display(db)
-                            ),
-                        });
-                    }
-                }
-                Err(failure) => errors.push(ResolveError {
-                    source,
-                    span: import.span,
-                    message: failure.message(),
-                }),
-            }
-        }
-        for (name, items) in &scopes[i].exported_types {
-            if items.len() > 1 {
-                errors.push(ResolveError {
-                    source,
-                    span: items[0].span,
-                    message: format!(
-                        "ambiguous public type `{}`: exported from multiple modules",
-                        name.text(db)
-                    ),
-                });
-            }
-        }
-        for (name, items) in &scopes[i].exported_values {
-            if items.len() > 1 {
-                errors.push(ResolveError {
-                    source,
-                    span: items[0].span(),
-                    message: format!(
-                        "ambiguous public value `{}`: exported from multiple modules",
-                        name.text(db)
-                    ),
-                });
-            }
-        }
-        for (name, bindings) in &scopes[i].exported_modules {
-            if bindings.len() > 1 {
-                errors.push(ResolveError {
-                    source,
-                    span: bindings[0].span,
-                    message: format!(
-                        "ambiguous public module `{}`: exported from multiple modules",
-                        name.text(db)
-                    ),
-                });
-            }
-        }
-    }
-
-    ResolvedModules { scopes, errors }
+    out
 }
 
 /// Resolves a path to a top-level item in `module`.
+///
+/// A single-segment path is looked up in the current module first and then
+/// crate-wide (reporting an ambiguity when several accessible items share
+/// the name). A qualified path names a module relative to the current module
+/// and then looks up the item in that module.
 pub fn resolve_item<'db>(
     db: &'db dyn Database,
     loader: ModuleLoader,
@@ -784,57 +467,65 @@ pub fn resolve_item<'db>(
     path: &Path<'db>,
     ns: Namespace,
 ) -> Result<ResolvedItem<'db>, ResolveFailure> {
-    let resolved = resolved_modules(db, loader);
-    let scopes = &resolved.scopes;
     if path.segments.len() == 1 {
         let name = path.segments[0];
-        return lookup_item_in_scope(db, &scopes[module.0 as usize], name, ns, true);
-    }
-    let explicit_root = path.segments.len() > 1
-        && path
-            .segments
-            .first()
-            .is_some_and(|segment| is_path_keyword(db, *segment));
-    let prefix = &path.segments[..path.segments.len() - 1];
-    let target = resolve_module_segments(db, loader, scopes, module, prefix)?;
-    let name = *path.segments.last().unwrap();
-    let visible = loader.is_ancestor(db, target, module);
-    if explicit_root && visible {
-        let defs = module_defs(db, loader, target);
+        let expected = ns.expected();
+        let own = module_defs(db, loader, module);
         match ns {
             Namespace::Type => {
-                if let Some(item) = defs.types.get(&name) {
+                if let Some(item) = own.types.get(&name) {
                     return Ok(ResolvedItem::Type(item.clone()));
                 }
             }
             Namespace::Value => {
-                if let Some(item) = defs.values.get(&name) {
+                if let Some(item) = own.values.get(&name) {
                     return Ok(ResolvedItem::Value(item.clone()));
                 }
             }
         }
-    }
-    match lookup_item_in_scope(db, &scopes[target.0 as usize], name, ns, visible) {
-        Ok(item) => Ok(item),
-        Err(ResolveFailure::UnknownItem { expected, .. }) if !visible => {
-            let defs = module_defs(db, loader, target);
-            let exists = match ns {
-                Namespace::Type => defs.types.contains_key(&name),
-                Namespace::Value => defs.values.contains_key(&name),
-            };
-            if exists {
-                Err(ResolveFailure::PrivateItem {
-                    name: name.text(db).clone(),
-                    expected,
-                })
-            } else {
-                Err(ResolveFailure::UnknownItem {
-                    name: name.text(db).clone(),
-                    expected,
-                })
-            }
+        let candidates = accessible_items_named(db, loader, module, name, ns);
+        if candidates.len() == 1 {
+            return Ok(candidates.into_iter().next().unwrap());
         }
-        Err(failure) => Err(failure),
+        if candidates.len() > 1 {
+            return Err(ResolveFailure::AmbiguousItem {
+                name: name.text(db).clone(),
+                expected,
+                candidates: candidates
+                    .iter()
+                    .map(|item| item.id().display(db))
+                    .collect(),
+            });
+        }
+        if !accessible_items_named(db, loader, module, name, ns.other()).is_empty() {
+            return Err(ResolveFailure::WrongNamespace {
+                name: name.text(db).clone(),
+                expected,
+            });
+        }
+        if loader.child_named(db, module, name.text(db)).is_some() {
+            return Err(ResolveFailure::NotAnItem {
+                name: name.text(db).clone(),
+                expected,
+            });
+        }
+        return Err(ResolveFailure::UnknownItem {
+            name: name.text(db).clone(),
+            expected,
+        });
+    }
+
+    let prefix = &path.segments[..path.segments.len() - 1];
+    let target = resolve_module_path(db, loader, module, prefix)?;
+    let name = *path.segments.last().unwrap();
+    let item = lookup_item_in_module(db, loader, target, name, ns)?;
+    if is_accessible(db, loader, module, target, item.is_pub()) {
+        Ok(item)
+    } else {
+        Err(ResolveFailure::PrivateItem {
+            name: name.text(db).clone(),
+            expected: ns.expected(),
+        })
     }
 }
 
@@ -1002,4 +693,16 @@ pub fn value_by_id<'db>(
         .values
         .get(&id.name)
         .cloned()
+}
+
+/// The semantic type of a value item, resolved in the item's own module.
+#[salsa::tracked(returns(copy))]
+pub fn value_tp<'db>(db: &'db dyn Database, loader: ModuleLoader, id: DefId<'db>) -> TypeId<'db> {
+    match value_by_id(db, loader, id) {
+        Some(ValueItem::Function { def, .. }) => {
+            TypeData::Fn(resolved_fn_sig(db, loader, def)).wrap(db)
+        }
+        Some(ValueItem::Static { tp, .. }) => resolve_type(db, loader, id.module, tp, &[]),
+        None => TypeData::Error.wrap(db),
+    }
 }

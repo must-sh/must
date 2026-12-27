@@ -1,6 +1,5 @@
-import a
-import a::b
+module a
 
 fn main() -> i64 {
-    a::x() + b::y() + x() + y()
+    a::x() + a::b::y() + x() + y()
 }

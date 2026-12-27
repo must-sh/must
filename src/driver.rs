@@ -23,8 +23,14 @@ use crate::{
 /// Salsa-tracked, so re-running it on an unchanged module tree is free.
 #[salsa::tracked]
 pub fn type_check(db: &dyn Database, loader: ModuleLoader) {
-    for err in &resolve::resolved_modules(db, loader).errors {
-        Diagnostic::error(db, err.source, err.span, err.message.clone()).accumulate(db);
+    for err in loader.errors(db) {
+        Diagnostic::error(
+            db,
+            err.source,
+            ast::Span::new(db, err.start_byte, err.end_byte),
+            err.message.clone(),
+        )
+        .accumulate(db);
     }
 
     for i in 0..loader.module_count(db) {
@@ -72,7 +78,7 @@ pub fn type_check(db: &dyn Database, loader: ModuleLoader) {
                         &params,
                     );
                 }
-                ast::Def::Import { .. } => {}
+                ast::Def::Module { .. } => {}
                 ast::Def::Static {
                     tp: tp_expr, value, ..
                 } => {
@@ -226,7 +232,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                     }
                 }
                 ast::Def::Type { .. } => (),
-                ast::Def::Import { .. } => (),
+                ast::Def::Module { .. } => (),
                 ast::Def::Static {
                     name,
                     is_mut,

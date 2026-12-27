@@ -1,1 +1,2 @@
-pub import b
+pub module b
+module c

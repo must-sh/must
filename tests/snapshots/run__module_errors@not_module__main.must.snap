@@ -9,10 +9,10 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: `add` is not a module
-   ╭─[ [PROJECT_ROOT]/tests/modules_err/not_module/main.must:1:8 ]
+   ╭─[ [PROJECT_ROOT]/tests/modules_err/not_module/main.must:3:20 ]
    │
- 1 │ import math::add
-   │        ────┬────  
-   │            ╰────── `add` is not a module
+ 3 │ fn main() -> i64 { math::add::nope() }
+   │                    ───────┬───────  
+   │                           ╰───────── `add` is not a module
 ───╯
 error: aborting due to 1 error(s)

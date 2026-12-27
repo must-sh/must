@@ -81,11 +81,11 @@ Def: Def<'db> = {
     <def: FnDef> => Def::Fn { def, is_pub: false },
     "pub" <def: TypeDef> => Def::Type { def, is_pub: true },
     <def: TypeDef> => Def::Type { def, is_pub: false },
-    "pub" "import" <l: @L> <path: ImportPath> <alias: ("as" <Ident>)?> <r: @R> => Def::Import {
-        path, alias, is_pub: true, span: Span::new(db, l, r)
+    "pub" "module" <l: @L> <name: Ident> <r: @R> => Def::Module {
+        name, is_pub: true, span: Span::new(db, l, r)
     },
-    "import" <l: @L> <path: ImportPath> <alias: ("as" <Ident>)?> <r: @R> => Def::Import {
-        path, alias, is_pub: false, span: Span::new(db, l, r)
+    "module" <l: @L> <name: Ident> <r: @R> => Def::Module {
+        name, is_pub: false, span: Span::new(db, l, r)
     },
     "pub" "static" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
         name, is_pub: true, is_mut: false, tp, value, span: Span::new(db, l, r)
@@ -141,17 +141,9 @@ Ident: Ident<'db> = {
 }
 
 // A module/item path: `a`, `a::b`, `self::m`, `super::m`, `crate::m`.
-// The same shape is repeated for imports, types, and expressions so LALR
-// state merging does not mix their follow sets (e.g. `as` after an
-// expression path vs. an import alias).
-ImportPath: Path<'db> = {
-    <first: Ident> <rest: ("::" <Ident>)*> => {
-        let mut segments = vec![first];
-        segments.extend(rest);
-        Path::new(segments)
-    }
-}
-
+// The same shape is repeated for types and expressions so LALR state
+// merging does not mix their follow sets (e.g. `as` after an expression
+// path).
 TypePath: Path<'db> = {
     <first: Ident> <rest: ("::" <Ident>)*> => {
         let mut segments = vec![first];

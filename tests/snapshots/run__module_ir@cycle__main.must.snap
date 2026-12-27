@@ -17,9 +17,21 @@ fn "a::fa":
 fn "b::fb":
   sig: fn() -> i64
   var $0: i64
+  var $1: bool
   block 0:
+    push false
+    set $1 +0
+    get $1 +0 bool
+    br blk1 blk2
+  block 1:
+    call "a::fa"
+    set $0 +0
+    jmp blk3
+  block 2:
     push 1 i64
     set $0 +0
+    jmp blk3
+  block 3:
     get $0 +0 i64
     ret
 fn "main":
