@@ -230,13 +230,15 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                 ast::Def::Static {
                     name,
                     is_mut,
-                    tp: _,
+                    tp,
                     value,
                     ..
                 } => {
                     let id = DefId::new(db, loader, module, name);
                     let symbol = id.qualified.text(db).clone();
-                    let v = eval::eval_expr(db, value);
+                    let resolved_tp = resolve::resolve_type(db, loader, module, tp, &[]);
+                    let v = eval::eval_expr(db, loader, resolved_tp, value);
+                    let align = resolved_tp.layout(db, loader).align();
                     let linkage = if is_root {
                         bytecode::Linkage::Export
                     } else {
@@ -247,6 +249,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                         bytecode::Static {
                             value: v,
                             is_mut,
+                            align,
                             linkage,
                         },
                     );

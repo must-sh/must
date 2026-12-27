@@ -519,11 +519,13 @@ impl Display for Func {
     }
 }
 
-/// A statically initialized global: its value, mutability, and linkage.
+/// A statically initialized global: its value, mutability, alignment, and
+/// linkage.
 #[derive(Debug, Clone)]
 pub struct Static {
     pub value: eval::Value,
     pub is_mut: bool,
+    pub align: u32,
     pub linkage: Linkage,
 }
 
