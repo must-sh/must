@@ -1,0 +1,3 @@
+import crate::b
+
+pub fn fa() -> i64 { fb() }

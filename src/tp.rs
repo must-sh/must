@@ -37,11 +37,12 @@ use ena::unify::{InPlaceUnificationTable, NoError};
 use salsa::{Accumulator, Database};
 
 use crate::{
-    ast::{ExprData, ExprId, Ident, PatternData, PatternId, Span, TypeDef},
+    ast::{ExprData, ExprId, Ident, Path, PatternData, PatternId, Span},
     bytecode::{self, Type::UInt8},
     diagnostic::Diagnostic,
     input::Source,
-    resolve::{self, Item, parse_fn_signature},
+    module::{DefId, ModuleId, ModuleLoader},
+    resolve::{self, Namespace, ResolvedItem, ValueItem},
 };
 
 /// An interned reference to a [`TypeData`] node.
@@ -170,15 +171,19 @@ pub enum TypeData<'db> {
     Ref(TypeId<'db>, bool),
     /// A tuple type; the unit type `()` is `Tuple(vec![])`.
     Tuple(Vec<TypeId<'db>>),
-    /// A named type (`type Name = ...`) referenced by name. Named types are
-    /// *nominal*: `Name` is a type of its own — distinct from every other
-    /// name (even names with identical definitions) and from the type it is
-    /// defined as. Coercion is one-way: the underlying type coerces into
-    /// `Name`, but `Name` never coerces back out (an explicit `as` cast is
-    /// the escape hatch). The definition is still used for layout, field
-    /// lookup, and inference constraints, and [`Env::zonk`] expands named
-    /// types away in the final inferred types handed to the lowerer.
-    Var(Ident<'db>),
+    /// A bound type parameter (`T` in `fn f[T](...)`). Type parameters are
+    /// nominal: `T` is only the same type as itself.
+    Param(Ident<'db>),
+    /// A named type (`type Name = ...`) referenced by its resolved
+    /// definition. Named types are *nominal*: `Name` is a type of its own —
+    /// distinct from every other name (even names with identical definitions)
+    /// and from the type it is defined as. Coercion is one-way: the
+    /// underlying type coerces into `Name`, but `Name` never coerces back out
+    /// (an explicit `as` cast is the escape hatch). The definition is still
+    /// used for layout, field lookup, and inference constraints, and
+    /// [`Env::zonk`] expands named types away in the final inferred types
+    /// handed to the lowerer.
+    Named(DefId<'db>),
     /// A generic type instantiation (`Name[A, B]`), applying the type
     /// arguments `A`, `B` to the type parameters of the generic definition
     /// `Name` (`type Name[T, U] = ...`). Instantiations are nominal like
@@ -188,7 +193,7 @@ pub enum TypeData<'db> {
     /// is used for layout (after substituting the arguments) and field
     /// lookup; [`Env::zonk`] expands instantiations away in the final
     /// inferred types handed to the lowerer.
-    App(Ident<'db>, Vec<TypeId<'db>>),
+    NamedApp(DefId<'db>, Vec<TypeId<'db>>),
     /// A fixed-size array `[N; T]`.
     Array(usize, TypeId<'db>),
 }
@@ -265,10 +270,11 @@ impl<'db> TypeData<'db> {
                     .collect::<Vec<String>>()
                     .join(", ")
             ),
-            TypeData::Var(ident) => ident.text(db).clone(),
-            TypeData::App(ident, args) => format!(
+            TypeData::Param(ident) => ident.text(db).clone(),
+            TypeData::Named(id) => id.qualified.text(db).clone(),
+            TypeData::NamedApp(id, args) => format!(
                 "{}[{}]",
-                ident.text(db),
+                id.qualified.text(db),
                 args.iter()
                     .map(|tp| tp.to_string(db))
                     .collect::<Vec<String>>()
@@ -284,9 +290,10 @@ impl<'db> TypeId<'db> {
     ///
     /// Used by the lowerer and codegen; every inference variable must already
     /// have been resolved (zonked) by this point.
-    pub(crate) fn layout(&self, db: &dyn Database, sf: Source) -> bytecode::Layout {
+    pub(crate) fn layout(&self, db: &dyn Database, loader: ModuleLoader) -> bytecode::Layout {
         match self.data(db) {
             r @ (TypeData::Error | TypeData::Infer(_)) => panic!("{:?}", r),
+            TypeData::Param(id) => panic!("type parameter `{}` has no layout", id.text(db)),
             TypeData::Primitive(tp) => bytecode::Layout::primitive(tp),
             TypeData::Range => bytecode::Layout::strct(&[
                 bytecode::Layout::primitive(bytecode::Type::UInt64),
@@ -299,12 +306,15 @@ impl<'db> TypeId<'db> {
             ]),
             TypeData::Ref(_, _) => bytecode::Layout::ptr(),
             TypeData::Tuple(items) => bytecode::Layout::strct(
-                &items.iter().map(|tp| tp.layout(db, sf)).collect::<Vec<_>>()[..],
+                &items
+                    .iter()
+                    .map(|tp| tp.layout(db, loader))
+                    .collect::<Vec<_>>()[..],
             ),
             TypeData::Struct(fields) => bytecode::Layout::strct(
                 &fields
                     .iter()
-                    .map(|(_, tp)| tp.layout(db, sf))
+                    .map(|(_, tp)| tp.layout(db, loader))
                     .collect::<Vec<_>>()[..],
             ),
             TypeData::Variant(alts) => {
@@ -315,7 +325,7 @@ impl<'db> TypeId<'db> {
                 let payload = bytecode::Layout::union(
                     &alts
                         .iter()
-                        .map(|(_, tp)| tp.layout(db, sf))
+                        .map(|(_, tp)| tp.layout(db, loader))
                         .collect::<Vec<_>>()[..],
                 );
                 bytecode::Layout::strct(&[
@@ -323,46 +333,25 @@ impl<'db> TypeId<'db> {
                     payload,
                 ])
             }
-            TypeData::Var(tv) => {
+            TypeData::Named(id) => {
                 // Named types expand to their definition; the panic is a
                 // backstop — `check_type` rejects undefined and cyclic type
                 // names before lowering runs.
-                expand_type(db, sf, *self)
-                    .unwrap_or_else(|| panic!("type '{}' is not a defined type", tv.text(db)))
-                    .layout(db, sf)
+                expand_type(db, loader, *self)
+                    .unwrap_or_else(|| panic!("type '{}' is not a defined type", id.display(db)))
+                    .layout(db, loader)
             }
-            TypeData::App(..) => {
+            TypeData::NamedApp(..) => {
                 // Instantiations expand to their substituted definition;
                 // the panic is a backstop — `check_type` rejects unknown,
                 // cyclic, and wrongly-arity'd names before lowering runs.
-                expand_type(db, sf, *self)
+                expand_type(db, loader, *self)
                     .unwrap_or_else(|| panic!("generic type instantiation is invalid"))
-                    .layout(db, sf)
+                    .layout(db, loader)
             }
-            TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, sf)),
+            TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, loader)),
         }
     }
-}
-
-/// Looks up a `type Name[...] = ...` definition by name.
-///
-/// Returns `None` if `name` does not name a type definition.
-pub fn named_type_def<'a>(
-    db: &'a dyn Database,
-    sf: Source,
-    name: Ident<'a>,
-) -> Option<TypeDef<'a>> {
-    match resolve::get_item(db, sf, name) {
-        Some(Item::Type { def, .. }) => Some(*def),
-        _ => None,
-    }
-}
-
-/// Looks up the right-hand side of a `type Name[...] = ...` definition.
-///
-/// Returns `None` if `name` does not name a type definition.
-pub fn named_type_tp<'a>(db: &'a dyn Database, sf: Source, name: Ident<'a>) -> Option<TypeId<'a>> {
-    named_type_def(db, sf, name).map(|def| def.tp(db))
 }
 
 pub struct Subst<'a> {
@@ -401,10 +390,11 @@ impl<'a> Subst<'a> {
 
     fn mk(&self, db: &'a dyn Database, tp: TypeId<'a>) -> TypeId<'a> {
         match tp.data(db) {
-            TypeData::Var(id) => match self.map.get(&id) {
+            TypeData::Param(id) => match self.map.get(&id) {
                 Some(tp) => *tp,
                 None => tp,
             },
+            TypeData::Named(_) => tp,
             TypeData::Struct(fields) => TypeData::Struct(
                 fields
                     .into_iter()
@@ -437,7 +427,7 @@ impl<'a> Subst<'a> {
                 })
                 .wrap(db)
             }
-            TypeData::App(id, inner_args) => TypeData::App(
+            TypeData::NamedApp(id, inner_args) => TypeData::NamedApp(
                 id,
                 inner_args.into_iter().map(|tp| self.mk(db, tp)).collect(),
             )
@@ -479,13 +469,13 @@ impl<'a> Subst<'a> {
 /// definitions, which `check_type` has already reported.
 pub fn layout_param<'a>(
     db: &'a dyn Database,
-    sf: Source,
+    loader: ModuleLoader,
     tp: TypeId<'a>,
     params: &[Ident<'a>],
-    seen_names: &mut Vec<Ident<'a>>,
+    seen_names: &mut Vec<DefId<'a>>,
 ) -> Option<Ident<'a>> {
     match tp.data(db) {
-        TypeData::Var(id) => params.contains(&id).then_some(id),
+        TypeData::Param(id) => params.contains(&id).then_some(id),
         // A slice is `{ptr, len}` and a reference is a plain pointer, whatever
         // their contents are: parameters behind either are erased harmlessly.
         TypeData::Slice(..) | TypeData::Ref(..) => None,
@@ -504,28 +494,28 @@ pub fn layout_param<'a>(
             sig.args
                 .iter()
                 .chain(std::iter::once(&sig.ret))
-                .find_map(|tp| layout_param(db, sf, *tp, &inner_params, seen_names))
+                .find_map(|tp| layout_param(db, loader, *tp, &inner_params, seen_names))
         }
         // A struct's size is the sum of its fields'; a variant's payload is a
         // union sized to its largest alternative. Either way, a parameter in
         // any member position can drive the size, so check every member.
         TypeData::Struct(fields) | TypeData::Variant(fields) => fields
             .iter()
-            .find_map(|(_, tp)| layout_param(db, sf, *tp, params, seen_names)),
+            .find_map(|(_, tp)| layout_param(db, loader, *tp, params, seen_names)),
         TypeData::Tuple(tps) => tps
             .iter()
-            .find_map(|tp| layout_param(db, sf, *tp, params, seen_names)),
+            .find_map(|tp| layout_param(db, loader, *tp, params, seen_names)),
         // `[N; T]` is `N` elements of `T`: its size scales with the element.
-        TypeData::Array(_, tp) => layout_param(db, sf, tp, params, seen_names),
+        TypeData::Array(_, tp) => layout_param(db, loader, tp, params, seen_names),
         // An instantiation's layout is its substituted definition's, so a
         // phantom parameter (one the definition ignores) disappears here.
-        TypeData::App(id, _) => {
+        TypeData::NamedApp(id, _) => {
             if seen_names.contains(&id) {
                 return None;
             }
             seen_names.push(id);
-            let r = match expand_type(db, sf, tp) {
-                Some(exp) => layout_param(db, sf, exp, params, seen_names),
+            let r = match expand_type(db, loader, tp) {
+                Some(exp) => layout_param(db, loader, exp, params, seen_names),
                 // Cyclic or invalid: `check_type` already reported it.
                 None => None,
             };
@@ -542,29 +532,35 @@ pub fn layout_param<'a>(
 ///
 /// Returns `None` if the chain passes through a name that does not resolve,
 /// a generic name whose instantiation has the wrong arity, or a cycle.
-pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Option<TypeId<'a>> {
-    let mut seen: Vec<Ident<'a>> = vec![];
+pub fn expand_type<'a>(
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    tp: TypeId<'a>,
+) -> Option<TypeId<'a>> {
+    let mut seen: Vec<DefId<'a>> = vec![];
     let mut tp = tp;
     loop {
         match tp.data(db) {
-            TypeData::Var(id) => {
+            TypeData::Named(id) => {
                 if seen.contains(&id) {
                     return None;
                 }
                 seen.push(id);
-                tp = named_type_tp(db, sf, id)?;
+                let def = resolve::type_def_by_id(db, loader, id)?;
+                tp = resolve::resolved_type_def_tp(db, loader, def);
             }
-            TypeData::App(id, args) => {
+            TypeData::NamedApp(id, args) => {
                 if seen.contains(&id) {
                     return None;
                 }
                 seen.push(id);
-                let def = named_type_def(db, sf, id)?;
+                let def = resolve::type_def_by_id(db, loader, id)?;
                 let def_params = def.params(db);
                 if def_params.len() != args.len() {
                     return None;
                 }
-                tp = Subst::new(def_params, args).mk(db, def.tp(db));
+                tp = Subst::new(def_params, args)
+                    .mk(db, resolve::resolved_type_def_tp(db, loader, def));
             }
             _ => return Some(tp),
         }
@@ -585,56 +581,73 @@ pub fn expand_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> Opti
 /// independent branches is fine.
 pub fn check_type<'a>(
     db: &'a dyn Database,
-    sf: Source,
+    loader: ModuleLoader,
+    source: Source,
     span: Span,
     tp: TypeId<'a>,
-    seen: &mut Vec<Ident<'a>>,
+    seen: &mut Vec<DefId<'a>>,
     params: &[Ident<'a>],
 ) {
     match tp.data(db) {
-        TypeData::Var(id) => {
-            // A type parameter of the enclosing generic definition is
-            // bound; there is no definition to resolve it to.
-            if params.contains(&id) {
-                return;
+        TypeData::Param(id) => {
+            if !params.contains(&id) {
+                Diagnostic::unbound_type_param(db, span, id, source).accumulate(db);
             }
+        }
+        TypeData::Named(id) => {
             if seen.contains(&id) {
-                Diagnostic::cyclic_type(db, span, id, sf).accumulate(db);
+                Diagnostic::cyclic_type(db, span, id.qualified, source).accumulate(db);
                 return;
             }
-            match named_type_def(db, sf, id) {
-                None => Diagnostic::unknown_type(db, span, id, sf).accumulate(db),
+            match resolve::type_def_by_id(db, loader, id) {
+                None => Diagnostic::unknown_type(db, span, id.qualified, source).accumulate(db),
                 Some(def) => {
                     let arity = def.params(db).len();
                     if arity > 0 {
                         // A generic type used without its type arguments.
-                        Diagnostic::unapplied_type(db, span, id, arity, sf).accumulate(db);
+                        Diagnostic::unapplied_type(db, span, id.qualified, arity, source)
+                            .accumulate(db);
                         return;
                     }
                     seen.push(id);
-                    check_type(db, sf, span, def.tp(db), seen, params);
+                    check_type(
+                        db,
+                        loader,
+                        source,
+                        span,
+                        resolve::resolved_type_def_tp(db, loader, def),
+                        seen,
+                        params,
+                    );
                     seen.pop();
                 }
             }
         }
-        TypeData::App(id, args) => {
+        TypeData::NamedApp(id, args) => {
             if seen.contains(&id) {
-                Diagnostic::cyclic_type(db, span, id, sf).accumulate(db);
+                Diagnostic::cyclic_type(db, span, id.qualified, source).accumulate(db);
                 return;
             }
-            match named_type_def(db, sf, id) {
-                None => Diagnostic::unknown_type(db, span, id, sf).accumulate(db),
+            match resolve::type_def_by_id(db, loader, id) {
+                None => Diagnostic::unknown_type(db, span, id.qualified, source).accumulate(db),
                 Some(def) => {
                     let def_params = def.params(db);
                     if def_params.len() != args.len() {
-                        Diagnostic::wrong_type_args(db, span, id, def_params.len(), args.len(), sf)
-                            .accumulate(db);
+                        Diagnostic::wrong_type_args(
+                            db,
+                            span,
+                            id.qualified,
+                            def_params.len(),
+                            args.len(),
+                            source,
+                        )
+                        .accumulate(db);
                         return;
                     }
                     // Validate the type arguments as written at the use
                     // site.
                     for arg in &args {
-                        check_type(db, sf, span, *arg, seen, params);
+                        check_type(db, loader, source, span, *arg, seen, params);
                     }
                     // Then check the definition itself for cycles: walk its
                     // raw right-hand side with the name on the path and the
@@ -645,22 +658,30 @@ pub fn check_type<'a>(
                     seen.push(id);
                     let mut bound = params.to_vec();
                     bound.extend(def_params.iter().copied());
-                    check_type(db, sf, span, def.tp(db), seen, &bound);
+                    check_type(
+                        db,
+                        loader,
+                        source,
+                        span,
+                        resolve::resolved_type_def_tp(db, loader, def),
+                        seen,
+                        &bound,
+                    );
                     seen.pop();
                 }
             }
         }
         TypeData::Struct(fields) | TypeData::Variant(fields) => {
             for (_, tp) in &fields {
-                check_type(db, sf, span, *tp, seen, params);
+                check_type(db, loader, source, span, *tp, seen, params);
             }
         }
         TypeData::Slice(tp, _) | TypeData::Array(_, tp) | TypeData::Ref(tp, _) => {
-            check_type(db, sf, span, tp, seen, params);
+            check_type(db, loader, source, span, tp, seen, params);
         }
         TypeData::Tuple(tps) => {
             for tp in tps {
-                check_type(db, sf, span, tp, seen, params);
+                check_type(db, loader, source, span, tp, seen, params);
             }
         }
         TypeData::Fn(sig) => {
@@ -670,29 +691,29 @@ pub fn check_type<'a>(
             let mut seen_params: Vec<Ident<'a>> = vec![];
             for p in &sig.params {
                 if seen_params.contains(p) {
-                    Diagnostic::duplicate_type_param(db, span, *p, sf).accumulate(db);
+                    Diagnostic::duplicate_type_param(db, span, *p, source).accumulate(db);
                 }
                 seen_params.push(*p);
                 bound.push(*p);
             }
             for tp in &sig.args {
-                check_type(db, sf, span, *tp, seen, &bound);
+                check_type(db, loader, source, span, *tp, seen, &bound);
             }
-            check_type(db, sf, span, sig.ret, seen, &bound);
+            check_type(db, loader, source, span, sig.ret, seen, &bound);
             // Generic functions are type-erased, so a `fn[T](...)` type's
             // parameters obey the same rule as a generic function
             // definition's: they may only appear in size-independent
             // positions. Report each offending parameter once.
             let mut erased: Vec<Ident<'a>> = vec![];
             for tp in sig.args.iter().chain(std::iter::once(&sig.ret)) {
-                if let Some(param) = layout_param(db, sf, *tp, &sig.params, &mut vec![])
+                if let Some(param) = layout_param(db, loader, *tp, &sig.params, &mut vec![])
                     && !erased.contains(&param)
                 {
                     erased.push(param);
                 }
             }
             for param in erased {
-                Diagnostic::erased_type_param(db, span, param, sf).accumulate(db);
+                Diagnostic::erased_type_param(db, span, param, source).accumulate(db);
             }
         }
         _ => (),
@@ -704,10 +725,10 @@ pub fn check_type<'a>(
 /// definition is an anonymous struct.
 pub fn struct_fields<'a>(
     db: &'a dyn Database,
-    sf: Source,
-    tv: Ident<'a>,
+    loader: ModuleLoader,
+    id: DefId<'a>,
 ) -> Option<HashMap<Ident<'a>, (usize, TypeId<'a>)>> {
-    let tp = expand_type(db, sf, TypeData::Var(tv).wrap(db))?;
+    let tp = expand_type(db, loader, TypeData::Named(id).wrap(db))?;
     match tp.data(db) {
         TypeData::Struct(fields) => Some(
             fields
@@ -748,13 +769,20 @@ pub fn unnamed_param_name<'db>(db: &'db dyn Database, index: usize) -> Ident<'db
     Ident::new(db, format!("$param{index}"))
 }
 
+/// A resolved variable reference: a local binding or a top-level item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, salsa::SalsaValue)]
+pub enum VarRef<'db> {
+    Local(Ident<'db>),
+    Global(DefId<'db>),
+}
+
 /// Where an implicit argument resolved to (issue #45): a variable in scope,
 /// or a chain of field projections from one (e.g. `x.y.z`).
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub enum ImplicitKind<'db> {
-    Var(Ident<'db>),
+    Var(VarRef<'db>),
     Field {
-        base: Ident<'db>,
+        base: VarRef<'db>,
         /// The field projections from `base`, outermost first. Each step
         /// pairs the struct type the field is projected from with the field
         /// name, so the lowerer can compute the byte offset of every step.
@@ -786,6 +814,9 @@ pub struct InferenceResult<'db> {
     /// For every call expression, its arguments in parameter order, with
     /// implicit arguments resolved (issue #45).
     pub call_args: HashMap<ExprId<'db>, Vec<ResolvedCallArg<'db>>>,
+    /// For every variable expression, the local binding or top-level item it
+    /// resolved to, so the lowerer never re-resolves names.
+    pub resolved_vars: HashMap<ExprId<'db>, VarRef<'db>>,
 }
 
 /// The mutable state of a single type-checking pass over one scope tree.
@@ -797,9 +828,12 @@ pub struct Env<'a> {
     scopes: Vec<HashMap<Ident<'a>, VarBinding<'a>>>,
     unif_table: InPlaceUnificationTable<InferVar<'a>>,
     source: Source,
+    loader: ModuleLoader,
+    module: ModuleId,
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
     /// Resolved call arguments, in parameter order (issue #45).
     call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
+    resolved_vars: HashMap<ExprId<'a>, VarRef<'a>>,
     db: &'a dyn Database,
     /// The type parameters of the generic function being checked, if any.
     /// Empty for ordinary functions: the erasure gate in [`Env::infer_expr`]
@@ -970,17 +1004,6 @@ impl Diagnostic {
                 .to_string(),
         );
         diag
-    }
-
-    /// Reported when a variable is used that is not in scope and not a known
-    /// top-level item.
-    pub fn unbound_var(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!("unbound variable: {}", name.text(db)),
-        )
     }
 
     /// Reported when a type expression or struct literal names something
@@ -1371,7 +1394,7 @@ impl Diagnostic {
 #[derive(Default)]
 struct OccursPath<'a> {
     vars: HashSet<InferVar<'a>>,
-    names: HashSet<Ident<'a>>,
+    names: HashSet<DefId<'a>>,
 }
 
 impl<'a> OccursPath<'a> {
@@ -1386,7 +1409,7 @@ impl<'a> OccursPath<'a> {
     }
 
     /// The path with one more expanded definition or instantiation.
-    fn with_name(&self, id: Ident<'a>) -> Self {
+    fn with_name(&self, id: DefId<'a>) -> Self {
         let mut names = self.names.clone();
         names.insert(id);
         Self {
@@ -1403,14 +1426,22 @@ struct ImplicitCandidate<'a> {
 }
 
 impl<'a> Env<'a> {
-    pub fn new(db: &'a dyn Database, source: Source) -> Self {
+    pub fn new(
+        db: &'a dyn Database,
+        loader: ModuleLoader,
+        module: ModuleId,
+        source: Source,
+    ) -> Self {
         let scopes = vec![HashMap::new()];
         Self {
             scopes,
             source,
+            loader,
+            module,
             unif_table: InPlaceUnificationTable::new(),
             type_map: HashMap::new(),
             call_args: HashMap::new(),
+            resolved_vars: HashMap::new(),
             db,
             type_params: vec![],
         }
@@ -1466,7 +1497,7 @@ impl<'a> Env<'a> {
         // their definition (undefined or cyclic names were already reported
         // by `check_type`, and satisfy nothing).
         let effective = match ty.data(self.db) {
-            TypeData::Var(_) | TypeData::App(..) => expand_type(self.db, self.source, ty),
+            TypeData::Named(_) | TypeData::NamedApp(..) => expand_type(self.db, self.loader, ty),
             _ => Some(ty),
         }
         .map(|tp| tp.data(self.db));
@@ -1510,16 +1541,16 @@ impl<'a> Env<'a> {
                     _ => false,
                 }
             }
-            TypeData::Var(id) => {
+            TypeData::Named(id) => {
                 if path.names.contains(&id) {
                     return false;
                 }
-                match expand_type(self.db, self.source, ty) {
+                match expand_type(self.db, self.loader, ty) {
                     Some(exp) => self.occurs_in(var, exp, &path.with_name(id)),
                     None => false,
                 }
             }
-            TypeData::App(id, args) => {
+            TypeData::NamedApp(id, args) => {
                 if path.names.contains(&id) {
                     return false;
                 }
@@ -1528,7 +1559,7 @@ impl<'a> Env<'a> {
                 // parameter), so check them before expanding.
                 let next = path.with_name(id);
                 args.iter().any(|tp| self.occurs_in(var, *tp, &next))
-                    || match expand_type(self.db, self.source, ty) {
+                    || match expand_type(self.db, self.loader, ty) {
                         Some(exp) => self.occurs_in(var, exp, &next),
                         None => false,
                     }
@@ -1582,12 +1613,17 @@ impl<'a> Env<'a> {
             (TypeData::Infer(var), _) => self.bind_var(var, into),
             (_, TypeData::Infer(var)) => self.bind_var(var, from),
 
+            // A type parameter is nominal: it is only ever the same type as
+            // itself.
+            (TypeData::Param(id1), TypeData::Param(id2)) => id1 == id2,
+            (TypeData::Param(_), _) => false,
+
             // A named type is nominal: it is only ever the same type as
             // itself, and it never coerces *into* another type — that would
             // be a downcast (a pointer used as an integer, one pointer as
             // another, a named struct as an anonymous one).
-            (TypeData::Var(id1), TypeData::Var(id2)) => id1 == id2,
-            (TypeData::Var(_), _) => false,
+            (TypeData::Named(id1), TypeData::Named(id2)) => id1 == id2,
+            (TypeData::Named(_), _) => false,
 
             // A generic instantiation is nominal like a named type: a
             // different constructor never matches, and it never coerces *into*
@@ -1599,7 +1635,7 @@ impl<'a> Env<'a> {
             // still bound in both directions, so a call can infer its type
             // arguments from the argument types (`stack[i32]` against
             // `stack[T]` binds `T := i32`).
-            (TypeData::App(id1, args1), TypeData::App(id2, args2)) => {
+            (TypeData::NamedApp(id1, args1), TypeData::NamedApp(id2, args2)) => {
                 if id1 != id2 || args1.len() != args2.len() {
                     return false;
                 }
@@ -1610,13 +1646,13 @@ impl<'a> Env<'a> {
                 }
                 true
             }
-            (TypeData::App(..), _) => false,
+            (TypeData::NamedApp(..), _) => false,
 
             // Coercion *into* a named type is one-way: anything matching its
             // definition coerces in — an integer into `type ptr = u64`, an
             // anonymous struct into a named struct type. Crossing back out
             // requires an explicit `as` cast.
-            (_, TypeData::Var(_)) => match expand_type(db, self.source, into) {
+            (_, TypeData::Named(_)) => match expand_type(db, self.loader, into) {
                 // Anonymous structs match field-wise, again one way: each
                 // field coerces into the declared field type of the named
                 // struct.
@@ -1645,7 +1681,7 @@ impl<'a> Env<'a> {
             // Coercion *into* a generic instantiation is one-way too: an
             // anonymous struct coerces into `Option[i64]` field by field,
             // and anything matching the instantiated definition coerces in.
-            (_, TypeData::App(..)) => match expand_type(db, self.source, into) {
+            (_, TypeData::NamedApp(..)) => match expand_type(db, self.loader, into) {
                 Some(def) => {
                     let from_data = from.data(db);
                     let def_data = def.data(db);
@@ -1826,32 +1862,36 @@ impl<'a> Env<'a> {
     /// The implementation of [`Env::resolve`], with `bound` naming type
     /// parameters that are in scope and must not be expanded through a type
     /// definition of the same name.
-    fn resolve_bound(&mut self, tp: TypeId<'a>, bound: &[Ident<'a>]) -> TypeId<'a> {
-        let mut seen: Vec<Ident<'a>> = vec![];
+    fn resolve_bound(&mut self, tp: TypeId<'a>, _bound: &[Ident<'a>]) -> TypeId<'a> {
+        let mut seen: Vec<DefId<'a>> = vec![];
         let mut tp: TypeId<'a> = tp;
         loop {
             let resolved = self.resolve_infer(tp);
             match resolved.data(self.db) {
-                TypeData::Var(id) => {
-                    if bound.contains(&id) || seen.contains(&id) {
-                        return resolved;
-                    }
-                    seen.push(id);
-                    match named_type_tp(self.db, self.source, id) {
-                        Some(def) => tp = def,
-                        None => return resolved,
-                    }
-                }
-                TypeData::App(id, args) => {
+                TypeData::Param(_) => return resolved,
+                TypeData::Named(id) => {
                     if seen.contains(&id) {
                         return resolved;
                     }
                     seen.push(id);
-                    match named_type_def(self.db, self.source, id) {
+                    match resolve::type_def_by_id(self.db, self.loader, id) {
+                        Some(def) => tp = resolve::resolved_type_def_tp(self.db, self.loader, def),
+                        None => return resolved,
+                    }
+                }
+                TypeData::NamedApp(id, args) => {
+                    if seen.contains(&id) {
+                        return resolved;
+                    }
+                    seen.push(id);
+                    match resolve::type_def_by_id(self.db, self.loader, id) {
                         Some(def) if def.params(self.db).len() == args.len() => {
                             let def_params = def.params(self.db);
                             let subst = Subst::new(def_params, args);
-                            tp = subst.mk(self.db, def.tp(self.db));
+                            tp = subst.mk(
+                                self.db,
+                                resolve::resolved_type_def_tp(self.db, self.loader, def),
+                            );
                         }
                         // Unknown, cyclic, or wrong arity; `check_type`
                         // already reported it.
@@ -1943,10 +1983,13 @@ impl<'a> Env<'a> {
                 self.pop_bindings(saved);
                 result
             }
-            ExprData::Var(x) => match self.get_var(x) {
-                Some(VarBinding { tp, is_mut }) => (tp, is_mut),
-                None => {
-                    Diagnostic::unbound_var(db, e.span(db), x, self.source).accumulate(db);
+            ExprData::Var(path) => match self.resolve_var(&path) {
+                Ok((binding, var_ref)) => {
+                    self.resolved_vars.insert(e, var_ref);
+                    (binding.tp, binding.is_mut)
+                }
+                Err(failure) => {
+                    Diagnostic::resolve_error(db, e.span(db), &failure, self.source).accumulate(db);
                     (TypeData::Error.wrap(db), true)
                 }
             },
@@ -1961,22 +2004,28 @@ impl<'a> Env<'a> {
                         return (TypeData::Error.wrap(db), true);
                     }
                 };
+                let resolved_type_args: Vec<TypeId> = type_args
+                    .into_iter()
+                    .map(|tp| {
+                        resolve::resolve_type(db, self.loader, self.module, tp, &self.type_params)
+                    })
+                    .collect();
                 // Instantiate the signature: an unapplied call gets one
                 // fresh inference variable per parameter — the arguments
                 // determine them, and the ones they leave are erased to
                 // `Irrelevant` when their types are zonked — while an
                 // applied call substitutes its type arguments as they are.
-                let subst = if type_args.is_empty() {
+                let subst = if resolved_type_args.is_empty() {
                     Subst::with_fresh(self, sig.params.clone())
                 } else {
                     // Arity first: validating a wrong-arity call's type
                     // arguments would only compound the diagnostics.
-                    if sig.params.len() != type_args.len() {
+                    if sig.params.len() != resolved_type_args.len() {
                         Diagnostic::fn_type_args(
                             db,
                             fn_expr.span(db),
                             sig.params.len(),
-                            type_args.len(),
+                            resolved_type_args.len(),
                             self.source,
                         )
                         .accumulate(db);
@@ -1986,9 +2035,10 @@ impl<'a> Env<'a> {
                     // arity, and acyclicity. They may name the caller's own
                     // type parameters — a generic function may forward its
                     // parameters to another.
-                    for tp in &type_args {
+                    for tp in &resolved_type_args {
                         check_type(
                             db,
+                            self.loader,
                             self.source,
                             fn_expr.span(db),
                             *tp,
@@ -1996,7 +2046,7 @@ impl<'a> Env<'a> {
                             &self.type_params,
                         );
                     }
-                    Subst::new(sig.params.clone(), type_args)
+                    Subst::new(sig.params.clone(), resolved_type_args)
                 };
                 let ret_tp = subst.mk(db, sig.ret);
                 let param_tps: Vec<TypeId> = sig.args.iter().map(|tp| subst.mk(db, *tp)).collect();
@@ -2192,21 +2242,44 @@ impl<'a> Env<'a> {
                 self.infer_expr(e2)
             }
             ExprData::Struct(name, mut items) => match name {
-                Some(name) => {
+                Some(path) => {
+                    let item = match resolve::resolve_item(
+                        db,
+                        self.loader,
+                        self.module,
+                        &path,
+                        Namespace::Type,
+                    ) {
+                        Ok(ResolvedItem::Type(item)) => item,
+                        Ok(ResolvedItem::Value(_)) => {
+                            Diagnostic::unknown_type_path(db, e.span(db), &path, self.source)
+                                .accumulate(db);
+                            return (TypeData::Error.wrap(db), false);
+                        }
+                        Err(failure) => {
+                            Diagnostic::resolve_error(db, e.span(db), &failure, self.source)
+                                .accumulate(db);
+                            return (TypeData::Error.wrap(db), false);
+                        }
+                    };
                     // A generic type must be applied to its type arguments;
                     // a bare name is not a type on its own. (Instantiation
                     // syntax in struct literals — `Option[i64] .{ ... }` —
                     // is not parsed yet; anonymous literals coerce into
                     // instantiations instead.)
-                    let arity = named_type_def(db, self.source, name)
-                        .map(|def| def.params(db).len())
-                        .unwrap_or(0);
+                    let arity = item.def.params(db).len();
                     if arity > 0 {
-                        Diagnostic::unapplied_type(db, e.span(db), name, arity, self.source)
-                            .accumulate(db);
+                        Diagnostic::unapplied_type(
+                            db,
+                            e.span(db),
+                            item.id.qualified,
+                            arity,
+                            self.source,
+                        )
+                        .accumulate(db);
                         (TypeData::Error.wrap(db), false)
                     } else {
-                        let tp = match struct_fields(db, self.source, name) {
+                        let tp = match struct_fields(db, self.loader, item.id) {
                             Some(fields) => {
                                 for (field, tp) in fields {
                                     let mut iter = items.extract_if(.., |(name, _)| *name == field);
@@ -2239,7 +2312,7 @@ impl<'a> Env<'a> {
                                     Diagnostic::unknown_field(db, e.span(db), *field, self.source)
                                         .accumulate(db);
                                 }
-                                TypeData::Var(name).wrap(db)
+                                TypeData::Named(item.id).wrap(db)
                             }
                             None => {
                                 // Issue #36: the name may name a variant type,
@@ -2247,7 +2320,7 @@ impl<'a> Env<'a> {
                                 // up-cast building a variant value. Otherwise
                                 // the name is unbound, or names a type that is
                                 // not a struct.
-                                let variant_tp = TypeData::Var(name).wrap(db);
+                                let variant_tp = TypeData::Named(item.id).wrap(db);
                                 if matches!(self.resolve(variant_tp).data(db), TypeData::Variant(_))
                                 {
                                     if self.check_variant_selection(e, &items, variant_tp) {
@@ -2255,13 +2328,14 @@ impl<'a> Env<'a> {
                                     } else {
                                         TypeData::Error.wrap(db)
                                     }
-                                } else if named_type_tp(db, self.source, name).is_some() {
-                                    Diagnostic::not_a_struct(db, e.span(db), name, self.source)
-                                        .accumulate(db);
-                                    TypeData::Error.wrap(db)
                                 } else {
-                                    Diagnostic::unknown_type(db, e.span(db), name, self.source)
-                                        .accumulate(db);
+                                    Diagnostic::not_a_struct(
+                                        db,
+                                        e.span(db),
+                                        item.id.qualified,
+                                        self.source,
+                                    )
+                                    .accumulate(db);
                                     TypeData::Error.wrap(db)
                                 }
                             }
@@ -2290,8 +2364,8 @@ impl<'a> Env<'a> {
                 let (tp, is_mut) = self.infer_expr(expr);
                 match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
-                    TypeData::Var(tv) => {
-                        if let Some(tp) = struct_fields(db, self.source, tv)
+                    TypeData::Named(id) => {
+                        if let Some(tp) = struct_fields(db, self.loader, id)
                             .and_then(|fields| fields.get(&ident).copied())
                         {
                             (tp.1, is_mut)
@@ -2380,13 +2454,16 @@ impl<'a> Env<'a> {
                 (TypeData::Range.wrap(db), false)
             }
             ExprData::Cast(expr, tp) => {
+                let to_tp =
+                    resolve::resolve_type(db, self.loader, self.module, tp, &self.type_params);
                 // Validate the source-level target type (unknown names are
                 // reported here rather than surfacing as bad casts later).
                 check_type(
                     db,
+                    self.loader,
                     self.source,
                     e.span(db),
-                    tp,
+                    to_tp,
                     &mut vec![],
                     &self.type_params,
                 );
@@ -2395,11 +2472,11 @@ impl<'a> Env<'a> {
                 // diagnostic below reports the types as the user wrote
                 // them, so aliases keep their names.
                 let from = self.resolve(from_tp);
-                let to = self.resolve(tp);
+                let to = self.resolve(to_tp);
                 let result = match (from.data(db), to.data(db)) {
                     (TypeData::Error, _) | (_, TypeData::Error) => TypeData::Error.wrap(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
-                    (TypeData::Primitive(_), TypeData::Primitive(_)) => tp,
+                    (TypeData::Primitive(_), TypeData::Primitive(_)) => to_tp,
                     // Arrays smart-cast to slices, and slices to slices of
                     // the same element type.
                     (TypeData::Array(_, elem_from), TypeData::Slice(elem_to, _))
@@ -2407,10 +2484,10 @@ impl<'a> Env<'a> {
                         if self.coerce_into(elem_from, elem_to)
                             && self.coerce_into(elem_to, elem_from) =>
                     {
-                        tp
+                        to_tp
                     }
                     // One-element pointers convert to any other pointer type.
-                    (TypeData::Ref(..), TypeData::Ref(..)) => tp,
+                    (TypeData::Ref(..), TypeData::Ref(..)) => to_tp,
                     // A reference to a whole array casts to a slice of its
                     // elements: keep the pointer and take the length from the
                     // array type.
@@ -2420,11 +2497,17 @@ impl<'a> Env<'a> {
                                 if self.coerce_into(elem_from, elem_to)
                                     && self.coerce_into(elem_to, elem_from) =>
                             {
-                                tp
+                                to_tp
                             }
                             _ => {
-                                Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
-                                    .accumulate(db);
+                                Diagnostic::invalid_cast(
+                                    db,
+                                    e.span(db),
+                                    from_tp,
+                                    to_tp,
+                                    self.source,
+                                )
+                                .accumulate(db);
                                 TypeData::Error.wrap(db)
                             }
                         }
@@ -2432,14 +2515,14 @@ impl<'a> Env<'a> {
                     // An unresolved literal (numeric or float inference
                     // variable) can be cast to any primitive; it picks its
                     // default type later.
-                    (TypeData::Infer(_), TypeData::Primitive(_)) => tp,
+                    (TypeData::Infer(_), TypeData::Primitive(_)) => to_tp,
                     // The target cannot be an inference variable: `as`
                     // targets are always concrete types from the source.
                     (_, TypeData::Infer(_)) => {
                         unreachable!("cast targets are never inference variables")
                     }
                     _ => {
-                        Diagnostic::invalid_cast(db, e.span(db), from_tp, tp, self.source)
+                        Diagnostic::invalid_cast(db, e.span(db), from_tp, to_tp, self.source)
                             .accumulate(db);
                         TypeData::Error.wrap(db)
                     }
@@ -2525,7 +2608,7 @@ impl<'a> Env<'a> {
         // is compiled once, with the parameter's size erased — so report it
         // and poison the type instead of handing the lowerer a `Var(T)`.
         if !self.type_params.is_empty()
-            && let Some(param) = layout_param(db, self.source, tp, &self.type_params, &mut vec![])
+            && let Some(param) = layout_param(db, self.loader, tp, &self.type_params, &mut vec![])
         {
             Diagnostic::erased_type_param(db, e.span(db), param, self.source).accumulate(db);
             let tp = TypeData::Error.wrap(db);
@@ -2664,15 +2747,20 @@ impl<'a> Env<'a> {
     /// signatures may carry implicit parameter names so function values can
     /// work too.
     fn callee_implicit_names(&self, fn_expr: ExprId<'a>) -> Vec<Option<Ident<'a>>> {
-        let ExprData::Var(x) = fn_expr.data(self.db) else {
+        let ExprData::Var(path) = fn_expr.data(self.db) else {
             return vec![];
         };
         // A local binding shadows the top-level function.
-        if self.scopes.iter().any(|scope| scope.contains_key(&x)) {
+        if path.segments.len() == 1
+            && self
+                .scopes
+                .iter()
+                .any(|scope| scope.contains_key(&path.segments[0]))
+        {
             return vec![];
         }
-        match resolve::get_item(self.db, self.source, x) {
-            Some(Item::Function { def, .. }) => def
+        match resolve::resolve_item(self.db, self.loader, self.module, &path, Namespace::Value) {
+            Ok(ResolvedItem::Value(ValueItem::Function { def, .. })) => def
                 .args(self.db)
                 .into_iter()
                 .map(|p| match p.pat.data(self.db) {
@@ -2705,11 +2793,16 @@ impl<'a> Env<'a> {
         // Snapshot the visible bindings so the search can call `&mut self`
         // helpers without holding a borrow of `self.scopes`. The global
         // environment is just the outermost scope.
-        let mut scopes: Vec<Vec<(Ident<'a>, VarBinding<'a>)>> = self
+        let mut scopes: Vec<Vec<(VarRef<'a>, VarBinding<'a>)>> = self
             .scopes
             .iter()
             .rev()
-            .map(|scope| scope.iter().map(|(k, v)| (*k, v.clone())).collect())
+            .map(|scope| {
+                scope
+                    .iter()
+                    .map(|(k, v)| (VarRef::Local(*k), v.clone()))
+                    .collect()
+            })
             .collect();
         scopes.push(self.global_bindings());
 
@@ -2747,13 +2840,13 @@ impl<'a> Env<'a> {
     /// including fields of struct-typed bindings (recursively).
     fn collect_candidates(
         &mut self,
-        bindings: &[(Ident<'a>, VarBinding<'a>)],
+        bindings: &[(VarRef<'a>, VarBinding<'a>)],
         expected: TypeId<'a>,
     ) -> Vec<ImplicitCandidate<'a>> {
         let mut out = vec![];
-        for (name, binding) in bindings {
+        for (base, binding) in bindings {
             let mut seen = vec![];
-            self.collect_candidates_from(*name, binding.tp, &[], expected, &mut seen, &mut out);
+            self.collect_candidates_from(*base, binding.tp, &[], expected, &mut seen, &mut out);
         }
         out
     }
@@ -2763,7 +2856,7 @@ impl<'a> Env<'a> {
     /// struct types.
     fn collect_candidates_from(
         &mut self,
-        base: Ident<'a>,
+        base: VarRef<'a>,
         tp: TypeId<'a>,
         path: &[(TypeId<'a>, Ident<'a>)],
         expected: TypeId<'a>,
@@ -2825,10 +2918,9 @@ impl<'a> Env<'a> {
         })
     }
 
-    /// A human-readable name for a candidate, used in ambiguity diagnostics.
-    fn candidate_name(&self, kind: &ImplicitKind<'a>) -> String {
-        match kind {
-            ImplicitKind::Var(x) => {
+    fn var_ref_name(&self, base: VarRef<'a>) -> String {
+        match base {
+            VarRef::Local(x) => {
                 let text = x.text(self.db);
                 if text.starts_with('$') {
                     "_".to_string()
@@ -2836,8 +2928,16 @@ impl<'a> Env<'a> {
                     text.clone()
                 }
             }
+            VarRef::Global(id) => id.qualified.text(self.db).clone(),
+        }
+    }
+
+    /// A human-readable name for a candidate, used in ambiguity diagnostics.
+    fn candidate_name(&self, kind: &ImplicitKind<'a>) -> String {
+        match kind {
+            ImplicitKind::Var(base) => self.var_ref_name(*base),
             ImplicitKind::Field { base, path } => {
-                let mut name = base.text(self.db).clone();
+                let mut name = self.var_ref_name(*base);
                 for (_, field) in path {
                     name.push('.');
                     name.push_str(field.text(self.db));
@@ -2847,32 +2947,36 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// The top-level functions and statics visible in this file, as implicit
-    /// candidates for the global environment.
-    fn global_bindings(&self) -> Vec<(Ident<'a>, VarBinding<'a>)> {
+    /// The top-level functions and statics visible in this module, as
+    /// implicit candidates for the global environment.
+    fn global_bindings(&self) -> Vec<(VarRef<'a>, VarBinding<'a>)> {
         let mut out = vec![];
-        for (name, item) in &resolve::get_defs(self.db, self.source).items {
-            match item {
-                Item::Function { def, .. } => {
-                    let sig = parse_fn_signature(self.db, *def).clone();
-                    out.push((
-                        *name,
-                        VarBinding {
-                            tp: TypeData::Fn(sig).wrap(self.db),
-                            is_mut: false,
-                        },
-                    ));
+        let resolved = resolve::resolved_modules(self.db, self.loader);
+        let scope = &resolved.scopes[self.module.0 as usize];
+        for items in scope.visible_values.values() {
+            for item in items {
+                match item {
+                    ValueItem::Function { def, id, .. } => {
+                        let sig = resolve::resolved_fn_sig(self.db, self.loader, *def);
+                        out.push((
+                            VarRef::Global(*id),
+                            VarBinding {
+                                tp: TypeData::Fn(sig).wrap(self.db),
+                                is_mut: false,
+                            },
+                        ));
+                    }
+                    ValueItem::Static { is_mut, tp, id, .. } => {
+                        let tp = resolve::resolve_type(self.db, self.loader, self.module, *tp, &[]);
+                        out.push((
+                            VarRef::Global(*id),
+                            VarBinding {
+                                tp,
+                                is_mut: *is_mut,
+                            },
+                        ));
+                    }
                 }
-                Item::Static { is_mut, tp } => {
-                    out.push((
-                        *name,
-                        VarBinding {
-                            tp: *tp,
-                            is_mut: *is_mut,
-                        },
-                    ));
-                }
-                Item::Type { .. } => (),
             }
         }
         out
@@ -2883,28 +2987,45 @@ impl<'a> Env<'a> {
         self.scopes.last_mut().unwrap().insert(arg, binding);
     }
 
-    /// Looks up a variable, first in the lexical scopes (innermost first),
-    /// then among top-level items (functions and statics).
-    pub fn get_var(&self, x: Ident<'a>) -> Option<VarBinding<'a>> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(&x))
-            .cloned()
-            .or_else(|| match resolve::get_item(self.db, self.source, x) {
-                Some(Item::Function { def, .. }) => {
-                    let sig = parse_fn_signature(self.db, *def);
-                    Some(VarBinding {
-                        tp: TypeData::Fn(sig.clone()).wrap(self.db),
+    /// Resolves a variable path: a single-segment name first checks the
+    /// lexical scopes (innermost first), then falls back to module-level
+    /// values; a qualified path always resolves at module level.
+    fn resolve_var(
+        &self,
+        path: &Path<'a>,
+    ) -> Result<(VarBinding<'a>, VarRef<'a>), resolve::ResolveFailure> {
+        if path.segments.len() == 1 {
+            let x = path.segments[0];
+            if let Some(binding) = self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&x))
+                .cloned()
+            {
+                return Ok((binding, VarRef::Local(x)));
+            }
+        }
+        match resolve::resolve_item(self.db, self.loader, self.module, path, Namespace::Value)? {
+            ResolvedItem::Value(ValueItem::Function { def, id, .. }) => {
+                let sig = resolve::resolved_fn_sig(self.db, self.loader, def);
+                Ok((
+                    VarBinding {
+                        tp: TypeData::Fn(sig).wrap(self.db),
                         is_mut: false,
-                    })
-                }
-                Some(Item::Static { is_mut, tp }) => Some(VarBinding {
-                    tp: *tp,
-                    is_mut: *is_mut,
-                }),
-                _ => None,
-            })
+                    },
+                    VarRef::Global(id),
+                ))
+            }
+            ResolvedItem::Value(ValueItem::Static { is_mut, tp, id, .. }) => {
+                let tp = resolve::resolve_type(self.db, self.loader, self.module, tp, &[]);
+                Ok((VarBinding { tp, is_mut }, VarRef::Global(id)))
+            }
+            ResolvedItem::Type(_) => Err(resolve::ResolveFailure::WrongNamespace {
+                name: path.display(self.db),
+                expected: "value",
+            }),
+        }
     }
 
     /// Type-checks a pattern against `tp` and returns the variable bindings
@@ -2977,6 +3098,7 @@ impl<'a> Env<'a> {
         InferenceResult {
             type_map,
             call_args,
+            resolved_vars: self.resolved_vars.clone(),
         }
     }
 
@@ -3008,12 +3130,14 @@ impl<'a> Env<'a> {
                 InferValue::Unbound => TypeData::Primitive(bytecode::Type::Irrelevant).wrap(db),
             },
             // A bound type parameter is not a named type to expand; keep it.
-            TypeData::Var(id) if bound.contains(&id) => tp,
+            TypeData::Param(id) if bound.contains(&id) => tp,
             // `resolve` has already expanded every resolvable alias and
-            // instantiation; the remaining `Var`s and `App`s are unresolvable
-            // or cyclic. `check_type` has reported them, and the driver
-            // aborts before lowering, so `Error` never reaches codegen.
-            TypeData::Var(_) | TypeData::App(..) => TypeData::Error.wrap(db),
+            // instantiation; the remaining `Named`s and `NamedApp`s are
+            // unresolvable or cyclic. `check_type` has reported them, and the
+            // driver aborts before lowering, so `Error` never reaches codegen.
+            TypeData::Param(_) | TypeData::Named(_) | TypeData::NamedApp(..) => {
+                TypeData::Error.wrap(db)
+            }
             TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
                 // The fn type's own parameters are bound inside its signature.

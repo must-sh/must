@@ -29,12 +29,12 @@ Error: generic type `Option` requires 1 type argument: write `Option[_]`
     │    ──┬─  
     │      ╰─── generic type `Option` requires 1 type argument: write `Option[_]`
 ────╯
-Error: unknown type: T
-    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:15:4 ]
+Error: unknown type `T`
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:15:28 ]
     │
  15 │ fn unbound_param(o: Option[T]) -> i64 { 0 }
-    │    ──────┬──────  
-    │          ╰──────── unknown type: T
+    │                            ┬  
+    │                            ╰── unknown type `T`
 ────╯
 Error: type mismatch: expected Option[u8], found Option[i64]
     ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:22:15 ]

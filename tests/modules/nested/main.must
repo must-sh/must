@@ -1,0 +1,6 @@
+import a
+import a::b
+
+fn main() -> i64 {
+    a::x() + b::y() + x() + y()
+}

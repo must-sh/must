@@ -1,0 +1,3 @@
+import crate::a
+
+pub fn fb() -> i64 { 1 }

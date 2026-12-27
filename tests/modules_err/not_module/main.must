@@ -1,0 +1,3 @@
+import math::add
+
+fn main() -> i64 { 0 }

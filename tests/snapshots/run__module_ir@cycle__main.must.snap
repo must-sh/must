@@ -1,0 +1,34 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/modules/cycle/main.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "a::fa":
+  sig: fn() -> i64
+  var $0: i64
+  block 0:
+    call "b::fb"
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "b::fb":
+  sig: fn() -> i64
+  var $0: i64
+  block 0:
+    push 1 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  block 0:
+    call "a::fa"
+    set $0 +0
+    get $0 +0 i64
+    ret
+
+--- COMPILER STDERR ---

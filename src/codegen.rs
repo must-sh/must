@@ -199,15 +199,15 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     }
 
     for (name, f) in &funcs {
-        lowerer.declare_fn(name.clone(), &f.sig, Linkage::Export);
+        lowerer.declare_fn(name.clone(), &f.sig, map_linkage(f.linkage));
     }
 
     for (name, sig) in &externs {
         lowerer.declare_fn(name.clone(), sig, Linkage::Import);
     }
 
-    for (name, (val, is_mut)) in &statics {
-        lowerer.define_global(name.clone(), *is_mut, val, Linkage::Export);
+    for (name, st) in &statics {
+        lowerer.define_global(name.clone(), st.is_mut, &st.value, map_linkage(st.linkage));
     }
 
     for (name, f) in funcs {
@@ -215,6 +215,13 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     }
 
     lowerer.finish()
+}
+
+fn map_linkage(linkage: bytecode::Linkage) -> Linkage {
+    match linkage {
+        bytecode::Linkage::Export => Linkage::Export,
+        bytecode::Linkage::Local => Linkage::Local,
+    }
 }
 
 /// State for emitting one object file: the module under construction plus

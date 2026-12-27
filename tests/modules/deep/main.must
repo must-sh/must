@@ -1,0 +1,3 @@
+import a::b::deep
+
+fn main() -> i64 { w() }

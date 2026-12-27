@@ -5,12 +5,16 @@
 //! file with Cranelift. Compilation aborts with exit code 1 if any diagnostic
 //! was produced.
 
-use std::{fs::read_to_string, path::PathBuf, process::exit};
+use std::{
+    fs::read_to_string,
+    path::{Path, PathBuf},
+    process::exit,
+};
 
 use clap::Parser;
 use salsa::DatabaseImpl;
 
-use crate::{diagnostic::Diagnostic, input::Source};
+use crate::diagnostic::Diagnostic;
 
 mod ast;
 mod bytecode;
@@ -21,6 +25,7 @@ mod driver;
 mod eval;
 mod input;
 mod lowerer;
+mod module;
 mod resolve;
 mod tp;
 
@@ -86,9 +91,9 @@ fn check_and_compile(db: &DatabaseImpl, filename: &str, color: bool) -> bytecode
             exit(1);
         }
     };
-    let sf = Source::new(db, text, filename.into());
-    driver::type_check(db, sf);
-    let diags = driver::type_check::accumulated::<Diagnostic>(db, sf);
+    let loader = module::build_loader(db, Path::new(filename), text);
+    driver::type_check(db, loader);
+    let diags = driver::type_check::accumulated::<Diagnostic>(db, loader);
     for diag in &diags {
         let file_name = diag.source.file_name(db).to_str().unwrap();
         diag.as_ariadne_report(file_name, color)
@@ -99,5 +104,5 @@ fn check_and_compile(db: &DatabaseImpl, filename: &str, color: bool) -> bytecode
         eprintln!("error: aborting due to {} error(s)", diags.len());
         exit(1);
     }
-    driver::compile(db, sf)
+    driver::compile(db, loader)
 }

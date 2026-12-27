@@ -4,11 +4,15 @@
 //! memoized and cheap to share across compiler phases. Every expression and
 //! pattern carries a [`Span`] (a byte range in its source file) used for
 //! diagnostics. The parser is generated from `src/parser.lalrpop`.
+//!
+//! Type expressions are *syntactic*: they name types by [`Path`] (e.g.
+//! `alloc::BumpCtx` or `T`) and are resolved to semantic [`crate::tp::TypeId`]s
+//! by [`crate::resolve::resolve_type`] in the module where they were written.
 
 use crate::{
+    bytecode,
     common::{Binop, Unop},
     input::Source,
-    tp::TypeId,
 };
 
 /// A byte range `[start_byte, end_byte)` within a single source file.
@@ -27,21 +31,60 @@ pub struct File<'db> {
     pub defs: Vec<Def<'db>>,
 }
 
+/// A qualified name written in source, e.g. `a::b::Name`.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct Path<'db> {
+    pub segments: Vec<Ident<'db>>,
+}
+
+impl<'db> Path<'db> {
+    pub fn new(segments: Vec<Ident<'db>>) -> Self {
+        Self { segments }
+    }
+
+    pub fn single(ident: Ident<'db>) -> Self {
+        Self {
+            segments: vec![ident],
+        }
+    }
+
+    pub fn last(&self) -> Option<Ident<'db>> {
+        self.segments.last().copied()
+    }
+
+    /// Renders the path as written, for diagnostics.
+    pub fn display(&self, db: &dyn salsa::Database) -> String {
+        self.segments
+            .iter()
+            .map(|s| s.text(db).clone())
+            .collect::<Vec<_>>()
+            .join("::")
+    }
+}
+
 /// A top-level definition.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub enum Def<'db> {
-    /// `fn name(args) -> ret { body }` (also `extern fn`).
-    Fn(FnDef<'db>),
-    /// `type Name = <type_expr>` — a named type definition.
-    Type(TypeDef<'db>),
-    /// `import "path"` — pulls another file's definitions into scope.
-    Import(StrLit<'db>),
-    /// `static [mut] name: type = value`.
+    /// `[pub] fn name(args) -> ret { body }` (also `extern fn`).
+    Fn { def: FnDef<'db>, is_pub: bool },
+    /// `[pub] type Name = <type_expr>` — a named type definition.
+    Type { def: TypeDef<'db>, is_pub: bool },
+    /// `[pub] import path [as alias]` — loads a module and brings its public
+    /// items into scope.
+    Import {
+        path: Path<'db>,
+        alias: Option<Ident<'db>>,
+        is_pub: bool,
+        span: Span<'db>,
+    },
+    /// `[pub] static [mut] name: type = value`.
     Static {
         name: Ident<'db>,
+        is_pub: bool,
         is_mut: bool,
-        tp: TypeId<'db>,
+        tp: TypeExprId<'db>,
         value: ExprId<'db>,
+        span: Span<'db>,
     },
 }
 
@@ -64,7 +107,7 @@ pub struct TypeDef<'db> {
     #[returns(clone)]
     pub span: Span<'db>,
     #[returns(clone)]
-    pub tp: TypeId<'db>,
+    pub tp: TypeExprId<'db>,
     #[returns(clone)]
     pub sf: Source,
 }
@@ -77,7 +120,7 @@ pub struct TypeDef<'db> {
 #[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
 pub struct FnParam<'db> {
     pub pat: PatternId<'db>,
-    pub tp: TypeId<'db>,
+    pub tp: TypeExprId<'db>,
     pub implicit: bool,
 }
 
@@ -102,6 +145,7 @@ pub struct CallArg<'db> {
 pub struct FnDef<'db> {
     #[returns(clone)]
     pub is_ext: bool,
+    #[returns(clone)]
     pub name: Ident<'db>,
     /// The type parameters of `fn name[T, U](...)`, in declaration order.
     #[returns(clone)]
@@ -111,11 +155,55 @@ pub struct FnDef<'db> {
     #[returns(clone)]
     pub args: Vec<FnParam<'db>>,
     #[returns(clone)]
-    pub ret: Option<TypeId<'db>>,
+    pub ret: Option<TypeExprId<'db>>,
     #[returns(clone)]
     pub body: Option<ExprId<'db>>,
     #[returns(clone)]
     pub sf: Source,
+}
+
+/// An interned syntactic type expression.
+#[salsa::interned(debug)]
+pub struct TypeExprId<'db> {
+    #[returns(clone)]
+    pub data: TypeExprData<'db>,
+    #[returns(clone)]
+    pub span: Span<'db>,
+}
+
+/// The data carried by a [`TypeExprId`].
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub enum TypeExprData<'db> {
+    /// A built-in type (`i64`, `bool`, ...).
+    Primitive(bytecode::Type),
+    /// A named type or type parameter, e.g. `Foo`, `a::Foo`, `T`.
+    Name(Path<'db>),
+    /// A generic type application, e.g. `Option[i64]`, `a::Vec[T]`.
+    App(Path<'db>, Vec<TypeExprId<'db>>),
+    /// A struct type `.{ field: type, ... }`.
+    Struct(Vec<(Ident<'db>, TypeExprId<'db>)>),
+    /// A variant type `.{ alt: type | alt: type | ... }`.
+    Variant(Vec<(Ident<'db>, TypeExprId<'db>)>),
+    /// A tuple type; the unit type `()` is `Tuple(vec![])`.
+    Tuple(Vec<TypeExprId<'db>>),
+    /// `[]T` or `[]mut T`.
+    Slice(TypeExprId<'db>, bool),
+    /// `&T` or `&mut T`.
+    Ref(TypeExprId<'db>, bool),
+    /// A fixed-size array `[N; T]`.
+    Array(usize, TypeExprId<'db>),
+    /// A function type, optionally generic: `fn[T, U](args) -> ret`.
+    Fn(FnTypeExpr<'db>),
+    /// Placeholder produced after a parse error.
+    Error,
+}
+
+/// The syntactic signature of a `fn(...) -> ...` type.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+pub struct FnTypeExpr<'db> {
+    pub params: Vec<Ident<'db>>,
+    pub args: Vec<(TypeExprId<'db>, bool)>,
+    pub ret: TypeExprId<'db>,
 }
 
 /// An interned expression node.
@@ -141,14 +229,15 @@ pub enum ExprData<'db> {
     Unop(Unop, ExprId<'db>),
     /// `let pat = e1 in e2`.
     Let(PatternId<'db>, ExprId<'db>, ExprId<'db>),
-    Var(Ident<'db>),
+    /// A variable or module-qualified item reference.
+    Var(Path<'db>),
     /// `callee(args)`, or — when `type_args` is non-empty — a call passing
     /// type arguments: `callee::[i64](args)`. The parser produces this from
     /// the `::` type-application syntax; an empty `type_args` is an ordinary
     /// call. Type arguments only make sense on generic function calls,
     /// which the type checker enforces. Arguments may be positional or
     /// explicit implicit arguments (`~name = expr`, issue #45).
-    FnCall(ExprId<'db>, Vec<TypeId<'db>>, Vec<CallArg<'db>>),
+    FnCall(ExprId<'db>, Vec<TypeExprId<'db>>, Vec<CallArg<'db>>),
     If(ExprId<'db>, ExprId<'db>, Option<ExprId<'db>>),
     While(ExprId<'db>, ExprId<'db>),
     Assign(ExprId<'db>, ExprId<'db>),
@@ -173,7 +262,7 @@ pub enum ExprData<'db> {
     /// `Name .{ field = expr, ... }` or anonymous `.{ field = expr, ... }`.
     /// The `Option` name makes the literal's type either the named type or
     /// an anonymous struct built from the fields.
-    Struct(Option<Ident<'db>>, Vec<(Ident<'db>, ExprId<'db>)>),
+    Struct(Option<Path<'db>>, Vec<(Ident<'db>, ExprId<'db>)>),
     Field(ExprId<'db>, Ident<'db>),
 
     Array(Vec<ExprId<'db>>),
@@ -183,7 +272,7 @@ pub enum ExprData<'db> {
     Range(ExprId<'db>, ExprId<'db>),
 
     /// `expr as type`.
-    Cast(ExprId<'db>, TypeId<'db>),
+    Cast(ExprId<'db>, TypeExprId<'db>),
 
     /// `match scrutinee { .{ tag = pat } -> body ... }` — an exhaustive
     /// pattern match on a variant value (issue #36). Each arm pairs a
@@ -229,8 +318,7 @@ pub struct Ident {
     pub text: String,
 }
 
-/// An interned string-literal payload (used for literals, import paths, and
-/// raw float text).
+/// An interned string-literal payload (used for literals and raw float text).
 #[salsa::interned(debug)]
 pub struct StrLit {
     #[returns(ref)]

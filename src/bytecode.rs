@@ -15,7 +15,7 @@ use salsa::Database;
 use crate::{
     common::{Binop, Unop},
     eval,
-    input::Source,
+    module::ModuleLoader,
     tp::FnSig,
 };
 
@@ -149,13 +149,23 @@ impl Display for Terminator {
     }
 }
 
+/// How a symbol is emitted in the object file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linkage {
+    /// Visible to the linker and other objects.
+    Export,
+    /// Object-local (e.g. a binary crate's submodule functions).
+    Local,
+}
+
 /// A lowered function: its basic blocks (block 0 is the entry block), the
-/// layouts of its stack slots, and its calling signature.
+/// layouts of its stack slots, its calling signature, and its linkage.
 #[derive(Debug, Clone)]
 pub struct Func {
     pub blocks: Vec<Block>,
     pub variables: Vec<Layout>,
     pub sig: FuncSig,
+    pub linkage: Linkage,
 }
 
 /// Primitive machine types.
@@ -334,15 +344,6 @@ impl Layout {
         }
     }
 
-    /// Layout of the unit type `()`.
-    pub(crate) fn unit() -> Layout {
-        Self {
-            size: 0,
-            align: 0,
-            fields: Fields::Struct { fields: vec![] },
-        }
-    }
-
     /// If this layout is a primitive, returns its [`Type`].
     pub(crate) fn as_primitive(&self) -> Option<Type> {
         match self.fields {
@@ -493,9 +494,13 @@ pub struct FuncSig {
 
 impl FuncSig {
     /// Lowers a type-level signature ([`crate::tp::FnSig`]) into layouts.
-    pub fn from_ast_sig(db: &dyn Database, sig: FnSig, sf: Source) -> Self {
-        let args = sig.args.into_iter().map(|tp| tp.layout(db, sf)).collect();
-        let ret = sig.ret.layout(db, sf);
+    pub fn from_ast_sig(db: &dyn Database, loader: ModuleLoader, sig: FnSig) -> Self {
+        let args = sig
+            .args
+            .into_iter()
+            .map(|tp| tp.layout(db, loader))
+            .collect();
+        let ret = sig.ret.layout(db, loader);
         Self { args, ret }
     }
 }
@@ -514,13 +519,21 @@ impl Display for Func {
     }
 }
 
+/// A statically initialized global: its value, mutability, and linkage.
+#[derive(Debug, Clone)]
+pub struct Static {
+    pub value: eval::Value,
+    pub is_mut: bool,
+    pub linkage: Linkage,
+}
+
 /// A whole lowered program: defined functions, imported (extern) signatures,
-/// and statically evaluated globals with their mutability.
+/// and statically evaluated globals.
 #[derive(Debug, Clone)]
 pub struct Prog {
     pub funcs: HashMap<String, Func>,
     pub externs: HashMap<String, FuncSig>,
-    pub statics: HashMap<String, (eval::Value, bool)>,
+    pub statics: HashMap<String, Static>,
 }
 
 impl Display for Prog {
@@ -542,11 +555,11 @@ impl Display for Prog {
 
         let mut statics: Vec<_> = self.statics.iter().collect();
         statics.sort_by_key(|(name, _)| *name);
-        for (name, (val, is_mut)) in statics {
-            if *is_mut {
-                writeln!(f, "static mut {name:?} = {val}")?;
+        for (name, st) in statics {
+            if st.is_mut {
+                writeln!(f, "static mut {name:?} = {}", st.value)?;
             } else {
-                writeln!(f, "static {name:?} = {val}")?;
+                writeln!(f, "static {name:?} = {}", st.value)?;
             }
         }
 

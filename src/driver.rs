@@ -1,74 +1,92 @@
-//! Compiler driver: walks the parsed module tree, type-checks every
-//! definition, and lowers the checked program to [`bytecode::Prog`].
+//! Compiler driver: walks the module tree, type-checks every definition,
+//! and lowers the checked program to [`bytecode::Prog`].
 //!
-//! Imports are followed depth-first: [`type_check`] recurses into imported
-//! files, and [`compile`] flattens all modules' definitions into one program
-//! (function names are global).
+//! Modules are discovered and loaded before type checking by
+//! [`crate::module::build_loader`]. Each module is type-checked once; the
+//! lowerer then walks the same module tree and emits one flat program keyed
+//! by symbol name.
 
-use std::{collections::HashMap, fs::read_to_string};
+use std::collections::HashMap;
 
 use salsa::{Accumulator, Database};
 
 use crate::{
     ast, bytecode,
     diagnostic::Diagnostic,
-    eval,
-    input::{self, Source},
-    lowerer, resolve, tp,
+    eval, input, lowerer,
+    module::{DefId, ModuleId, ModuleLoader},
+    resolve, tp,
 };
 
-/// Type-checks a source file and everything it imports.
+/// Type-checks every module reachable from the root.
 ///
 /// Salsa-tracked, so re-running it on an unchanged module tree is free.
 #[salsa::tracked]
-pub fn type_check(db: &dyn Database, sf: input::Source) {
-    let mut sources = vec![sf];
-    while let Some(sf) = sources.pop() {
-        let ast = input::parse_file(db, sf);
+pub fn type_check(db: &dyn Database, loader: ModuleLoader) {
+    for err in &resolve::resolved_modules(db, loader).errors {
+        Diagnostic::error(db, err.source, err.span, err.message.clone()).accumulate(db);
+    }
 
-        for def in ast.defs(db) {
+    for i in 0..loader.module_count(db) {
+        let module = ModuleId(i as u32);
+        let source = loader.source(db, module);
+        let file = input::parse_file(db, source);
+
+        for def in file.defs(db) {
             match def {
-                ast::Def::Fn(func) => {
+                ast::Def::Fn { def, .. } => {
                     // Report duplicate type parameters, mirroring the check
                     // for type definitions.
-                    let params = func.params(db);
+                    let params = def.params(db);
                     let mut seen: Vec<ast::Ident> = vec![];
                     for p in &params {
                         if seen.contains(p) {
-                            Diagnostic::duplicate_type_param(db, func.span(db), *p, sf)
+                            Diagnostic::duplicate_type_param(db, def.span(db), *p, source)
                                 .accumulate(db);
                         }
                         seen.push(*p);
                     }
-                    type_check_func(db, func);
+                    type_check_func(db, loader, def);
                 }
-                ast::Def::Type(tp_def) => {
+                ast::Def::Type { def, .. } => {
                     // Report duplicate type parameters, then validate the
-                    // right-hand side: every named type in it must resolve
-                    // (or be one of the definition's own type parameters),
+                    // resolved right-hand side: every named type must resolve
                     // and the chain of definitions must be acyclic.
-                    let params = tp_def.params(db);
+                    let params = def.params(db);
                     let mut seen: Vec<ast::Ident> = vec![];
                     for p in &params {
                         if seen.contains(p) {
-                            Diagnostic::duplicate_type_param(db, tp_def.span(db), *p, sf)
+                            Diagnostic::duplicate_type_param(db, def.span(db), *p, source)
                                 .accumulate(db);
                         }
                         seen.push(*p);
                     }
-                    tp::check_type(db, sf, tp_def.span(db), tp_def.tp(db), &mut vec![], &params);
+                    let resolved = resolve::resolved_type_def_tp(db, loader, def);
+                    tp::check_type(
+                        db,
+                        loader,
+                        source,
+                        def.span(db),
+                        resolved,
+                        &mut vec![],
+                        &params,
+                    );
                 }
-                ast::Def::Import(name) => match get_child_sf(db, sf, name) {
-                    Ok(child) => {
-                        type_check(db, child);
-                    }
-                    Err(e) => {
-                        unreadable_import_error(db, sf, &name, &e).accumulate(db);
-                    }
-                },
-                ast::Def::Static { tp, value, .. } => {
-                    tp::check_type(db, sf, value.span(db), tp, &mut vec![], &[]);
-                    type_check_expr(db, sf, value, tp);
+                ast::Def::Import { .. } => {}
+                ast::Def::Static {
+                    tp: tp_expr, value, ..
+                } => {
+                    let resolved = resolve::resolve_type(db, loader, module, tp_expr, &[]);
+                    tp::check_type(
+                        db,
+                        loader,
+                        source,
+                        value.span(db),
+                        resolved,
+                        &mut vec![],
+                        &[],
+                    );
+                    type_check_expr(db, loader, module, value, resolved);
                 }
             }
         }
@@ -80,9 +98,14 @@ pub fn type_check(db: &dyn Database, sf: input::Source) {
 #[salsa::tracked]
 pub fn type_check_func<'db>(
     db: &'db dyn Database,
+    loader: ModuleLoader,
     func: ast::FnDef<'db>,
 ) -> tp::InferenceResult<'db> {
-    let mut env: tp::Env = tp::Env::new(db, func.sf(db));
+    let source = func.sf(db);
+    let module = loader
+        .module_for_source(db, source)
+        .expect("function's module is loaded");
+    let mut env: tp::Env = tp::Env::new(db, loader, module, source);
     // Generic functions are type-erased: compiled once, with no
     // per-instantiation code generation. Two consequences, both checked
     // here: the signature's type parameters are in scope (source-level
@@ -93,16 +116,17 @@ pub fn type_check_func<'db>(
     // values whose layout depends on one.
     let params = func.params(db);
     env.set_type_params(params.clone());
+    let sig = resolve::resolved_fn_sig(db, loader, func);
     // Every type parameter the signature forces into a layout-dependent
     // position, reported once each (a parameter used as both an argument
     // and the return type would otherwise be reported twice).
     let mut erased_params: Vec<ast::Ident> = vec![];
     for (index, param) in func.args(db).into_iter().enumerate() {
-        let tp = param.tp;
-        // Validate source-level type names in the signature; undefined or
-        // cyclic ones are reported here rather than crashing layout later.
-        tp::check_type(db, func.sf(db), func.span(db), tp, &mut vec![], &params);
-        if let Some(param) = tp::layout_param(db, func.sf(db), tp, &params, &mut vec![])
+        let tp = sig.args[index];
+        // Validate the resolved signature types; undefined or cyclic ones
+        // are reported here rather than crashing layout later.
+        tp::check_type(db, loader, source, func.span(db), tp, &mut vec![], &params);
+        if let Some(param) = tp::layout_param(db, loader, tp, &params, &mut vec![])
             && !erased_params.contains(&param)
         {
             erased_params.push(param);
@@ -115,15 +139,23 @@ pub fn type_check_func<'db>(
             env.bind_unnamed_param(index, tp);
         }
     }
-    let ret_tp = resolve::parse_fn_signature(db, func).ret;
-    tp::check_type(db, func.sf(db), func.span(db), ret_tp, &mut vec![], &params);
-    if let Some(param) = tp::layout_param(db, func.sf(db), ret_tp, &params, &mut vec![])
+    let ret_tp = sig.ret;
+    tp::check_type(
+        db,
+        loader,
+        source,
+        func.span(db),
+        ret_tp,
+        &mut vec![],
+        &params,
+    );
+    if let Some(param) = tp::layout_param(db, loader, ret_tp, &params, &mut vec![])
         && !erased_params.contains(&param)
     {
         erased_params.push(param);
     }
     for param in erased_params {
-        Diagnostic::erased_type_param(db, func.span(db), param, func.sf(db)).accumulate(db);
+        Diagnostic::erased_type_param(db, func.span(db), param, source).accumulate(db);
     }
     match func.body(db) {
         Some(body) => {
@@ -139,11 +171,13 @@ pub fn type_check_func<'db>(
 #[salsa::tracked]
 pub fn type_check_expr<'db>(
     db: &'db dyn Database,
-    sf: Source,
+    loader: ModuleLoader,
+    module: ModuleId,
     expr: ast::ExprId<'db>,
     tp: tp::TypeId<'db>,
 ) -> tp::InferenceResult<'db> {
-    let mut env: tp::Env = tp::Env::new(db, sf);
+    let source = loader.source(db, module);
+    let mut env: tp::Env = tp::Env::new(db, loader, module, source);
     env.check_expr(expr, tp, false);
     env.finish()
 }
@@ -151,47 +185,71 @@ pub fn type_check_expr<'db>(
 /// Lowers a whole module tree into a [`bytecode::Prog`].
 ///
 /// Must run after [`type_check`] has succeeded; expressions are lowered using
-/// the types recorded there. Definitions from imported modules are merged
-/// into the same flat namespace.
-pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
+/// the types recorded there. Each module's functions and statics are emitted
+/// under their symbol names: root-module items keep their written names,
+/// child-module items are `module::name`, and `extern` functions keep their
+/// written C names.
+pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
     let mut funcs: HashMap<String, bytecode::Func> = HashMap::new();
     let mut externs: HashMap<String, bytecode::FuncSig> = HashMap::new();
     let mut statics = HashMap::new();
 
-    let mut sources = vec![sf];
+    for i in 0..loader.module_count(db) {
+        let module = ModuleId(i as u32);
+        let source = loader.source(db, module);
+        let file = input::parse_file(db, source);
+        let is_root = loader.path_ref(db, module).is_empty();
 
-    while let Some(sf) = sources.pop() {
-        let ast = input::parse_file(db, sf);
-        for def in ast.defs(db) {
+        for def in file.defs(db) {
             match def {
-                ast::Def::Fn(func) => match lowerer::Builder::new(db, func).compile() {
-                    lowerer::LoweringResult::Function(compiled_func) => {
-                        let name = func.name(db).text(db).clone();
-                        funcs.insert(name, compiled_func);
-                    }
-                    lowerer::LoweringResult::Extern(sig) => {
-                        let name = func.name(db).text(db).clone();
-                        externs.insert(name, sig);
-                    }
-                },
-                ast::Def::Type(_) => (),
-                ast::Def::Import(ident) => {
-                    // An unreadable import would have been reported by
-                    // `type_check`, which always runs before lowering; just
-                    // skip it here.
-                    if let Ok(child) = get_child_sf(db, sf, ident) {
-                        sources.push(child);
+                ast::Def::Fn { def, .. } => {
+                    let name = def.name(db);
+                    let id = DefId::new(db, loader, module, name);
+                    let symbol = if def.is_ext(db) {
+                        name.text(db).clone()
+                    } else {
+                        id.qualified.text(db).clone()
+                    };
+                    let linkage = if def.is_ext(db) || is_root {
+                        bytecode::Linkage::Export
+                    } else {
+                        bytecode::Linkage::Local
+                    };
+                    match lowerer::Builder::new(db, loader, def).compile() {
+                        lowerer::LoweringResult::Function(mut compiled_func) => {
+                            compiled_func.linkage = linkage;
+                            funcs.insert(symbol, compiled_func);
+                        }
+                        lowerer::LoweringResult::Extern(sig) => {
+                            externs.insert(symbol, sig);
+                        }
                     }
                 }
+                ast::Def::Type { .. } => (),
+                ast::Def::Import { .. } => (),
                 ast::Def::Static {
                     name,
                     is_mut,
                     tp: _,
                     value,
+                    ..
                 } => {
+                    let id = DefId::new(db, loader, module, name);
+                    let symbol = id.qualified.text(db).clone();
                     let v = eval::eval_expr(db, value);
-                    let name = name.text(db).clone();
-                    statics.insert(name, (v, is_mut));
+                    let linkage = if is_root {
+                        bytecode::Linkage::Export
+                    } else {
+                        bytecode::Linkage::Local
+                    };
+                    statics.insert(
+                        symbol,
+                        bytecode::Static {
+                            value: v,
+                            is_mut,
+                            linkage,
+                        },
+                    );
                 }
             }
         }
@@ -202,40 +260,4 @@ pub fn compile(db: &dyn Database, sf: input::Source) -> bytecode::Prog {
         externs,
         statics,
     }
-}
-
-/// Resolves an `import` declaration to the child source file it names,
-/// relative to the importing file's directory.
-///
-/// Returns [`Err`] if the file cannot be read; callers report the error via
-/// [`unreadable_import_error`].
-pub fn get_child_sf(
-    db: &(dyn Database + 'static),
-    sf: input::Source,
-    name: ast::StrLit<'_>,
-) -> Result<input::Source, std::io::Error> {
-    let mut path = sf.file_name(db).clone();
-    path.pop();
-    path.push(name.text(db).clone());
-    let text = read_to_string(&path)?;
-
-    Ok(input::Source::new(db, text, path))
-}
-
-/// Builds the diagnostic reported when an imported file cannot be read.
-///
-/// Import declarations carry no span of their own, so the error is pointed at
-/// the start of the importing file.
-pub(crate) fn unreadable_import_error(
-    db: &dyn Database,
-    sf: input::Source,
-    name: &ast::StrLit<'_>,
-    err: &std::io::Error,
-) -> Diagnostic {
-    Diagnostic::error(
-        db,
-        sf,
-        ast::Span::new(db, 0, 0),
-        format!("couldn't read imported file `{}`: {err}", name.text(db)),
-    )
 }

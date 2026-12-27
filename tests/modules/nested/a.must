@@ -1,0 +1,3 @@
+pub import b
+
+pub fn x() -> i64 { 1 }

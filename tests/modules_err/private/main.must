@@ -1,0 +1,3 @@
+import math
+
+fn main() -> i64 { math::secret() }

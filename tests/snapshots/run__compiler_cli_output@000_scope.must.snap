@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: unbound variable: z
+Error: unknown value `z`
    ╭─[ [PROJECT_ROOT]/tests/err/000_scope.must:4:17 ]
    │
  4 │     let mut y = z in
    │                 ┬  
-   │                 ╰── unbound variable: z
+   │                 ╰── unknown value `z`
 ───╯
 error: aborting due to 1 error(s)

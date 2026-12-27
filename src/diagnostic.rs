@@ -8,8 +8,13 @@ use std::{fmt::Display, ops::Range};
 
 use ariadne::Config;
 use lalrpop_util::ParseError;
+use salsa::Database;
 
-use crate::{ast::Span, input};
+use crate::{
+    ast::{Ident, Path, Span},
+    input,
+    resolve::ResolveFailure,
+};
 
 /// How severe a diagnostic is. Only errors are currently produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +80,64 @@ impl Diagnostic {
         );
         builder.with_notes(&self.notes);
         builder.finish()
+    }
+
+    /// Reported when a module defines the same name twice in one namespace.
+    pub fn duplicate_definition(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        _previous: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("duplicate definition of `{}` in this module", name.text(db)),
+        )
+    }
+
+    /// Reported when a type expression names something that is not a type.
+    pub fn unknown_type_path(
+        db: &dyn Database,
+        span: Span,
+        path: &Path,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("unknown type: {}", path.display(db)),
+        )
+    }
+
+    /// Reported when a path fails to resolve (unknown/private/ambiguous
+    /// module or item, wrong namespace, ...).
+    pub fn resolve_error(
+        db: &dyn Database,
+        span: Span,
+        failure: &ResolveFailure,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(db, source, span, failure.message())
+    }
+
+    /// Reported when a type parameter is used outside the definition that
+    /// binds it.
+    pub fn unbound_type_param(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("unbound type parameter: {}", name.text(db)),
+        )
     }
 
     /// Converts a `lalrpop` parse error into a diagnostic with a useful

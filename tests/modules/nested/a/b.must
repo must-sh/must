@@ -1,0 +1,3 @@
+import super::c
+
+pub fn y() -> i64 { c::z() }
