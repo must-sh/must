@@ -3486,6 +3486,9 @@ impl<'a> Env<'a> {
             let globals = self.build_global_bindings();
             self.global_bindings_cache = globals;
         }
+        // `collect_candidates` takes `&mut self`, so move the cached Vec out
+        // for the call and put it back afterwards instead of cloning it on
+        // every implicit lookup.
         let globals = std::mem::take(&mut self.global_bindings_cache);
         let candidates = self.collect_candidates(&globals);
         self.global_bindings_cache = globals;
