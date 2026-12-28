@@ -1,6 +1,6 @@
 [package]
 name = "mustc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Dominik Muc <me@dominikmuc.com>"]
 description = "A compiler for the Must programming language."
