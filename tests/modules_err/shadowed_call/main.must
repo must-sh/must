@@ -1,0 +1,6 @@
+fn foo(v: i32) -> i32 { v }
+
+fn main() -> i32 {
+    let foo = "abc" in
+    foo(1)
+}

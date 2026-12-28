@@ -1,0 +1,8 @@
+static x: i32 = 42
+
+fn foo(v: i32) -> i32 { v }
+
+fn main() -> i32 {
+    let x = "abc" in
+    foo(x)
+}

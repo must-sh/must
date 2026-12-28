@@ -1,0 +1,20 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/modules_err/shadowed_call/main.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: this expression is not a function and cannot be called
+   ╭─[ [PROJECT_ROOT]/tests/modules_err/shadowed_call/main.must:5:5 ]
+   │
+ 5 │     foo(1)
+   │     ─┬─  
+   │      ╰─── this expression is not a function and cannot be called
+   │ 
+   │ Note: `crate::foo` is available but shadowed by a local binding (type fn(i32) -> i32)
+───╯
+error: aborting due to 1 error(s)

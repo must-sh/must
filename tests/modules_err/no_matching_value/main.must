@@ -1,0 +1,6 @@
+module vec
+module set
+
+fn take_u8(x: u8) -> u8 { x }
+
+fn main() -> u8 { take_u8(size) }

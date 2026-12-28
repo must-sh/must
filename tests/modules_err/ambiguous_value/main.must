@@ -1,0 +1,7 @@
+module vec
+module set
+
+fn main() -> i64 {
+    let y = size in
+    y
+}

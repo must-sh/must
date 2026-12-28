@@ -842,6 +842,12 @@ pub struct Env<'a> {
     /// When set, diagnostics are dropped instead of accumulated. Used while
     /// trial-checking type-directed name resolution candidates.
     suppress_diagnostics: bool,
+    /// Lazily built list of crate-accessible top-level values, reused across
+    /// implicit resolutions within one function.
+    global_bindings_cache: Option<Vec<(VarRef<'a>, VarBinding<'a>)>>,
+    /// Notes about a shadowed top-level callee, attached to type mismatches
+    /// inside the call's arguments.
+    shadowed_callee_notes: Vec<String>,
 }
 
 impl Diagnostic {
@@ -1327,6 +1333,50 @@ impl Diagnostic {
         diag
     }
 
+    /// Reported when an unqualified value name has several accessible
+    /// candidates that all match the expected type (or no expected type is
+    /// known).
+    pub fn ambiguous_value(
+        db: &dyn Database,
+        span: Span,
+        name: String,
+        candidates: &[(String, String)],
+        source: Source,
+    ) -> Self {
+        let mut diag = Diagnostic::error(db, source, span, format!("ambiguous value `{name}`"));
+        diag.notes = candidates
+            .iter()
+            .map(|(qualified, tp)| format!("candidate `{qualified}`: {tp}"))
+            .collect();
+        diag
+    }
+
+    /// Reported when an unqualified value name has several accessible
+    /// candidates but none of them matches the expected type.
+    pub fn no_matching_value(
+        db: &dyn Database,
+        span: Span,
+        name: String,
+        expected: TypeId,
+        candidates: &[(String, String)],
+        source: Source,
+    ) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            format!(
+                "no value `{name}` matches expected type {}",
+                expected.to_string(db)
+            ),
+        );
+        diag.notes = candidates
+            .iter()
+            .map(|(qualified, tp)| format!("candidate `{qualified}`: {tp}"))
+            .collect();
+        diag
+    }
+
     /// Reported when assigning to an immutable binding.
     pub fn cannot_assign(db: &dyn Database, span: Span, source: Source) -> Self {
         Diagnostic::error(
@@ -1477,10 +1527,25 @@ impl<'a> OccursPath<'a> {
     }
 }
 
-/// A value in scope that could satisfy an implicit parameter (issue #45).
-struct ImplicitCandidate<'a> {
+/// A value candidate considered by type-directed resolution: a local or
+/// top-level binding, or a field projected from one (implicit resolution).
+#[derive(Clone)]
+struct ValueCandidate<'a> {
     kind: ImplicitKind<'a>,
     tp: TypeId<'a>,
+}
+
+/// How a candidate is tested during resolution.
+enum TrialMode<'m, 'a> {
+    /// The candidate's type must coerce into `expected`.
+    Coerce { expected: TypeId<'a> },
+    /// The candidate must be callable with these arguments and produce a
+    /// value coercible into `expected`.
+    Call {
+        type_args: &'m [TypeId<'a>],
+        args: &'m [CallArg<'a>],
+        expected: Option<TypeId<'a>>,
+    },
 }
 
 /// A top-level value resolved as the callee of a call.
@@ -1511,6 +1576,8 @@ impl<'a> Env<'a> {
             db,
             type_params: vec![],
             suppress_diagnostics: false,
+            global_bindings_cache: None,
+            shadowed_callee_notes: vec![],
         }
     }
 
@@ -2069,20 +2136,12 @@ impl<'a> Env<'a> {
                 self.pop_bindings(saved);
                 result
             }
-            ExprData::Var(path) => match self.resolve_var(&path) {
-                Ok((binding, var_ref)) => {
+            ExprData::Var(path) => match self.resolve_value_use(e, &path, expected) {
+                Some((binding, var_ref)) => {
                     self.resolved_vars.insert(e, var_ref);
                     (binding.tp, binding.is_mut)
                 }
-                Err(failure) => {
-                    self.emit(Diagnostic::resolve_error(
-                        db,
-                        e.span(db),
-                        &failure,
-                        self.source,
-                    ));
-                    (TypeData::Error.wrap(db), true)
-                }
+                None => (TypeData::Error.wrap(db), true),
             },
             ExprData::FnCall(fn_expr, type_args, args) => {
                 self.infer_call(e, fn_expr, type_args, args, expected)
@@ -2713,13 +2772,24 @@ impl<'a> Env<'a> {
             let (tp_inferred, mut_inferred) = self.infer_expr_expected(e, Some(tp));
             let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
             if !ok {
-                self.emit(Diagnostic::type_mismatch(
+                let mut diag = Diagnostic::type_mismatch(
                     self.db,
                     e.span(self.db),
                     tp,
                     tp_inferred,
                     self.source,
-                ));
+                );
+                // If a local binding shadowed a top-level value of the same
+                // name, point the user at the explicit path.
+                if let ExprData::Var(path) = e.data(self.db)
+                    && path.segments.len() == 1
+                    && matches!(self.resolved_vars.get(&e), Some(VarRef::Local(_)))
+                {
+                    diag.notes.extend(self.shadowed_notes(path.segments[0]));
+                }
+                diag.notes
+                    .extend(self.shadowed_callee_notes.iter().cloned());
+                self.emit(diag);
             }
             ok
         }
@@ -2782,7 +2852,7 @@ impl<'a> Env<'a> {
         expected: Option<TypeId<'a>>,
     ) -> (TypeId<'a>, bool) {
         let db = self.db;
-        let callee_path = match fn_expr.data(db) {
+        let (callee_path, local_callee_notes) = match fn_expr.data(db) {
             ExprData::Var(path) => {
                 // A local binding shadows any top-level value.
                 let shadowed = path.segments.len() == 1
@@ -2791,9 +2861,13 @@ impl<'a> Env<'a> {
                         .iter()
                         .rev()
                         .any(|scope| scope.contains_key(&path.segments[0]));
-                if shadowed { None } else { Some(path) }
+                if shadowed {
+                    (None, self.shadowed_notes(path.segments[0]))
+                } else {
+                    (Some(path), vec![])
+                }
             }
-            _ => None,
+            _ => (None, vec![]),
         };
         let (sig, implicit_names) = if let Some(path) = callee_path {
             match self.resolve_callee(&path, &type_args, &args, expected, fn_expr.span(db)) {
@@ -2810,11 +2884,9 @@ impl<'a> Env<'a> {
                 TypeData::Fn(sig) => sig,
                 TypeData::Error => return (TypeData::Error.wrap(db), true),
                 _ => {
-                    self.emit(Diagnostic::not_a_function(
-                        db,
-                        fn_expr.span(db),
-                        self.source,
-                    ));
+                    let mut diag = Diagnostic::not_a_function(db, fn_expr.span(db), self.source);
+                    diag.notes.extend(local_callee_notes.clone());
+                    self.emit(diag);
                     return (TypeData::Error.wrap(db), true);
                 }
             };
@@ -2870,6 +2942,11 @@ impl<'a> Env<'a> {
         };
         let ret_tp = subst.mk(db, sig.ret);
         let param_tps: Vec<TypeId> = sig.args.iter().map(|tp| subst.mk(db, *tp)).collect();
+
+        // If the callee is a local binding shadowing a top-level value, attach
+        // that hint to any type mismatch inside the arguments.
+        let saved_callee_notes =
+            std::mem::replace(&mut self.shadowed_callee_notes, local_callee_notes);
 
         // Match the written arguments against the parameters.
         // Positional arguments fill the non-implicit parameters in order;
@@ -2981,12 +3058,13 @@ impl<'a> Env<'a> {
             }
         }
         self.call_args.insert(e, resolved_args);
+        self.shadowed_callee_notes = saved_callee_notes;
         (ret_tp, false)
     }
 
     /// Resolves the callee of a call. A qualified path resolves directly; an
     /// unqualified name gathers every accessible top-level value with that
-    /// name and picks by type when there is more than one callable candidate.
+    /// name and picks by type when there is more than one candidate.
     fn resolve_callee(
         &mut self,
         path: &Path<'a>,
@@ -3017,8 +3095,9 @@ impl<'a> Env<'a> {
                         return None;
                     }
                 };
-            return match self.value_item_sig(&item) {
-                Some(sig) => Some(self.make_callee(item, sig)),
+            let candidate = self.value_candidate(&item);
+            return match self.callee_from_candidate(candidate) {
+                Some(callee) => Some(callee),
                 None => {
                     self.emit(Diagnostic::not_a_function(db, span, self.source));
                     None
@@ -3040,19 +3119,15 @@ impl<'a> Env<'a> {
             self.emit(Diagnostic::resolve_error(db, span, &failure, self.source));
             return None;
         }
-        let mut callables: Vec<(ValueItem<'a>, FnSig<'a>)> = vec![];
-        for item in items {
-            if let Some(sig) = self.value_item_sig(&item) {
-                callables.push((item, sig));
-            }
-        }
-        if callables.is_empty() {
-            self.emit(Diagnostic::not_a_function(db, span, self.source));
-            return None;
-        }
-        if callables.len() == 1 {
-            let (item, sig) = callables.pop().unwrap();
-            return Some(self.make_callee(item, sig));
+        if items.len() == 1 {
+            let candidate = self.value_candidate(&items[0]);
+            return match self.callee_from_candidate(candidate) {
+                Some(callee) => Some(callee),
+                None => {
+                    self.emit(Diagnostic::not_a_function(db, span, self.source));
+                    None
+                }
+            };
         }
 
         // Type-directed name resolution: keep the candidates whose signature
@@ -3061,46 +3136,39 @@ impl<'a> Env<'a> {
             .iter()
             .map(|tp| resolve::resolve_type(db, self.loader, self.module, *tp, &self.type_params))
             .collect();
-        let mut matches: Vec<(ValueItem<'a>, FnSig<'a>)> = vec![];
-        for (item, sig) in &callables {
-            if self.trial_callee(item, sig, &resolved_type_args, args, expected) {
-                matches.push((item.clone(), sig.clone()));
-            }
-        }
-        let describe = |items: &[(ValueItem<'a>, FnSig<'a>)]| -> Vec<(String, String)> {
-            items
-                .iter()
-                .map(|(item, sig)| {
-                    (
-                        item.id().display(db),
-                        TypeData::Fn(sig.clone()).wrap(db).to_string(db),
-                    )
-                })
-                .collect()
+        let candidates: Vec<ValueCandidate<'a>> = items
+            .iter()
+            .map(|item| self.value_candidate(item))
+            .collect();
+        let mode = TrialMode::Call {
+            type_args: &resolved_type_args,
+            args,
+            expected,
         };
+        let matches = self.matching_candidates(candidates.clone(), &mode);
         match matches.len() {
             1 => {
-                let (item, sig) = matches.pop().unwrap();
-                Some(self.make_callee(item, sig))
+                let candidate = matches.into_iter().next().unwrap();
+                self.callee_from_candidate(candidate)
             }
             0 => {
-                let candidates = describe(&callables);
+                let described = self.describe_candidates(&candidates);
                 self.emit(Diagnostic::no_matching_function(
                     db,
                     span,
                     name.text(db).clone(),
-                    &candidates,
+                    &described,
                     self.source,
                 ));
                 None
             }
             _ => {
-                let candidates = describe(&matches);
+                let described = self.describe_candidates(&matches);
                 self.emit(Diagnostic::ambiguous_call(
                     db,
                     span,
                     name.text(db).clone(),
-                    &candidates,
+                    &described,
                     self.source,
                 ));
                 None
@@ -3108,88 +3176,307 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// The signature of a value item when it is callable (a function, or a
-    /// static whose type is a function type).
-    fn value_item_sig(&mut self, item: &ValueItem<'a>) -> Option<FnSig<'a>> {
-        let tp = resolve::value_tp(self.db, self.loader, item.id());
-        match self.resolve(tp).data(self.db) {
-            TypeData::Fn(sig) => Some(sig),
-            _ => None,
-        }
-    }
-
-    fn make_callee(&self, item: ValueItem<'a>, sig: FnSig<'a>) -> ResolvedCallee<'a> {
-        let fn_tp = TypeData::Fn(sig.clone()).wrap(self.db);
-        ResolvedCallee {
-            sig,
-            fn_tp,
-            implicit_names: self.implicit_names_for(&item),
-            var_ref: VarRef::Global(item.id()),
-        }
-    }
-
-    /// The parameter names of a top-level value, used to match explicit
-    /// implicit arguments (`~name = expr`, issue #45). Unnamed implicit
-    /// parameters (`~_: T`) appear as `None`.
-    fn implicit_names_for(&self, item: &ValueItem<'a>) -> Vec<Option<Ident<'a>>> {
-        match item {
-            ValueItem::Function { def, .. } => def
-                .args(self.db)
-                .into_iter()
-                .map(|p| match p.pat.data(self.db) {
-                    PatternData::Var(name, _) => Some(name),
-                    _ => None,
-                })
-                .collect(),
-            ValueItem::Static { .. } => vec![],
-        }
-    }
-
-    /// Checks whether `sig` can accept the call's arguments and produce a
-    /// value coercible to `expected`, without committing any inference
-    /// bindings or diagnostics.
-    fn trial_callee(
+    /// Resolves a value path used as an expression. A local binding with the
+    /// name always wins; otherwise unqualified names are resolved by
+    /// type-directed name resolution across the crate.
+    fn resolve_value_use(
         &mut self,
-        item: &ValueItem<'a>,
-        sig: &FnSig<'a>,
-        type_args: &[TypeId<'a>],
-        args: &[CallArg<'a>],
+        e: ExprId<'a>,
+        path: &Path<'a>,
         expected: Option<TypeId<'a>>,
-    ) -> bool {
-        if type_args.len() > sig.params.len() {
-            return false;
+    ) -> Option<(VarBinding<'a>, VarRef<'a>)> {
+        let db = self.db;
+        if path.segments.len() == 1 {
+            let name = path.segments[0];
+            // A local binding always shadows top-level values of the same name.
+            if let Some(binding) = self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&name))
+                .cloned()
+            {
+                return Some((binding, VarRef::Local(name)));
+            }
+            let items = resolve::accessible_values_named(db, self.loader, self.module, name);
+            if items.is_empty() {
+                let failure = match resolve::resolve_item(
+                    db,
+                    self.loader,
+                    self.module,
+                    path,
+                    Namespace::Value,
+                ) {
+                    Err(failure) => failure,
+                    Ok(_) => unreachable!("no accessible values with this name"),
+                };
+                self.emit(Diagnostic::resolve_error(
+                    db,
+                    e.span(db),
+                    &failure,
+                    self.source,
+                ));
+                return None;
+            }
+            if items.len() == 1 {
+                return Some(self.value_binding(&items[0]));
+            }
+            let candidates: Vec<ValueCandidate<'a>> = items
+                .iter()
+                .map(|item| self.value_candidate(item))
+                .collect();
+            let matches = match expected {
+                Some(expected) => {
+                    self.matching_candidates(candidates.clone(), &TrialMode::Coerce { expected })
+                }
+                None => candidates.clone(),
+            };
+            match matches.len() {
+                1 => {
+                    let candidate = matches.into_iter().next().unwrap();
+                    let var_ref = match candidate.kind {
+                        ImplicitKind::Var(var_ref) => var_ref,
+                        ImplicitKind::Field { .. } => unreachable!("value candidates are bindings"),
+                    };
+                    let is_mut = match var_ref {
+                        VarRef::Global(id) => matches!(
+                            resolve::value_by_id(db, self.loader, id),
+                            Some(ValueItem::Static { is_mut: true, .. })
+                        ),
+                        VarRef::Local(_) => false,
+                    };
+                    Some((
+                        VarBinding {
+                            tp: candidate.tp,
+                            is_mut,
+                        },
+                        var_ref,
+                    ))
+                }
+                0 => {
+                    let described = self.describe_candidates(&candidates);
+                    let expected = expected.unwrap();
+                    self.emit(Diagnostic::no_matching_value(
+                        db,
+                        e.span(db),
+                        name.text(db).clone(),
+                        expected,
+                        &described,
+                        self.source,
+                    ));
+                    None
+                }
+                _ => {
+                    let described = self.describe_candidates(&matches);
+                    self.emit(Diagnostic::ambiguous_value(
+                        db,
+                        e.span(db),
+                        name.text(db).clone(),
+                        &described,
+                        self.source,
+                    ));
+                    None
+                }
+            }
+        } else {
+            match resolve::resolve_item(db, self.loader, self.module, path, Namespace::Value) {
+                Ok(ResolvedItem::Value(item)) => Some(self.value_binding(&item)),
+                Ok(ResolvedItem::Type(_)) => {
+                    self.emit(Diagnostic::resolve_error(
+                        db,
+                        e.span(db),
+                        &resolve::ResolveFailure::WrongNamespace {
+                            name: path.display(db),
+                            expected: "value",
+                        },
+                        self.source,
+                    ));
+                    None
+                }
+                Err(failure) => {
+                    self.emit(Diagnostic::resolve_error(
+                        db,
+                        e.span(db),
+                        &failure,
+                        self.source,
+                    ));
+                    None
+                }
+            }
         }
-        let snapshot = self.unif_table.snapshot();
-        let type_map = self.type_map.clone();
-        let call_args = self.call_args.clone();
-        let resolved_vars = self.resolved_vars.clone();
-        let previous = self.suppress_diagnostics;
-        self.suppress_diagnostics = true;
-        let ok = self.trial_callee_inner(item, sig, type_args, args, expected);
-        self.suppress_diagnostics = previous;
-        self.unif_table.rollback_to(snapshot);
-        self.type_map = type_map;
-        self.call_args = call_args;
-        self.resolved_vars = resolved_vars;
-        ok
     }
 
-    fn trial_callee_inner(
+    /// The binding and reference for a top-level value item.
+    fn value_binding(&self, item: &ValueItem<'a>) -> (VarBinding<'a>, VarRef<'a>) {
+        let id = item.id();
+        let is_mut = matches!(item, ValueItem::Static { is_mut: true, .. });
+        let tp = resolve::value_tp(self.db, self.loader, id);
+        (VarBinding { tp, is_mut }, VarRef::Global(id))
+    }
+
+    /// Notes describing top-level values with `name` that are shadowed by a
+    /// local binding, suggesting an explicit `crate::` path.
+    fn shadowed_notes(&self, name: Ident<'a>) -> Vec<String> {
+        let items = resolve::accessible_values_named(self.db, self.loader, self.module, name);
+        items
+            .iter()
+            .map(|item| {
+                let id = item.id();
+                let tp = resolve::value_tp(self.db, self.loader, id);
+                format!(
+                    "`crate::{}` is available but shadowed by a local binding (type {})",
+                    id.display(self.db),
+                    tp.to_string(self.db)
+                )
+            })
+            .collect()
+    }
+
+    /// Builds a resolution candidate for a top-level value item.
+    fn value_candidate(&self, item: &ValueItem<'a>) -> ValueCandidate<'a> {
+        let id = item.id();
+        ValueCandidate {
+            kind: ImplicitKind::Var(VarRef::Global(id)),
+            tp: resolve::value_tp(self.db, self.loader, id),
+        }
+    }
+
+    /// Converts a candidate into a call target, or `None` when its type is
+    /// not a function type.
+    fn callee_from_candidate(
         &mut self,
-        item: &ValueItem<'a>,
-        sig: &FnSig<'a>,
+        candidate: ValueCandidate<'a>,
+    ) -> Option<ResolvedCallee<'a>> {
+        let sig = match self.resolve(candidate.tp).data(self.db) {
+            TypeData::Fn(sig) => sig,
+            _ => return None,
+        };
+        let implicit_names = self.candidate_implicit_names(&candidate);
+        let var_ref = match candidate.kind {
+            ImplicitKind::Var(var_ref) => var_ref,
+            ImplicitKind::Field { .. } => unreachable!("call candidates are bindings"),
+        };
+        Some(ResolvedCallee {
+            fn_tp: TypeData::Fn(sig.clone()).wrap(self.db),
+            sig,
+            implicit_names,
+            var_ref,
+        })
+    }
+
+    /// The parameter names of a candidate, used to match explicit implicit
+    /// arguments (`~name = expr`, issue #45). Only top-level functions carry
+    /// parameter names; locals and statics have none.
+    fn candidate_implicit_names(&self, candidate: &ValueCandidate<'a>) -> Vec<Option<Ident<'a>>> {
+        match &candidate.kind {
+            ImplicitKind::Var(VarRef::Global(id)) => {
+                match resolve::value_by_id(self.db, self.loader, *id) {
+                    Some(ValueItem::Function { def, .. }) => def
+                        .args(self.db)
+                        .into_iter()
+                        .map(|p| match p.pat.data(self.db) {
+                            PatternData::Var(name, _) => Some(name),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => vec![],
+                }
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Formats candidates for diagnostics: qualified name and type.
+    fn describe_candidates(&self, candidates: &[ValueCandidate<'a>]) -> Vec<(String, String)> {
+        candidates
+            .iter()
+            .map(|candidate| {
+                let name = match candidate.kind {
+                    ImplicitKind::Var(VarRef::Global(id)) => id.display(self.db),
+                    ImplicitKind::Var(VarRef::Local(x)) => x.text(self.db).clone(),
+                    ImplicitKind::Field { .. } => self.candidate_name(&candidate.kind),
+                };
+                (name, candidate.tp.to_string(self.db))
+            })
+            .collect()
+    }
+
+    /// Returns the candidates that satisfy `mode`, without committing any
+    /// inference bindings or diagnostics.
+    fn matching_candidates<'m>(
+        &mut self,
+        candidates: Vec<ValueCandidate<'a>>,
+        mode: &TrialMode<'m, 'a>,
+    ) -> Vec<ValueCandidate<'a>> {
+        let mut out = vec![];
+        for candidate in candidates {
+            if self.trial_candidate(&candidate, mode) {
+                out.push(candidate);
+            }
+        }
+        out
+    }
+
+    /// Tests one candidate against `mode` with a snapshot of the inference
+    /// state, rolling back afterwards.
+    fn trial_candidate<'m>(
+        &mut self,
+        candidate: &ValueCandidate<'a>,
+        mode: &TrialMode<'m, 'a>,
+    ) -> bool {
+        match mode {
+            TrialMode::Coerce { expected } => {
+                let snapshot = self.unif_table.snapshot();
+                let ok = self.coerce_into(candidate.tp, *expected);
+                self.unif_table.rollback_to(snapshot);
+                ok
+            }
+            TrialMode::Call {
+                type_args,
+                args,
+                expected,
+            } => {
+                let snapshot = self.unif_table.snapshot();
+                let type_map = self.type_map.clone();
+                let call_args = self.call_args.clone();
+                let resolved_vars = self.resolved_vars.clone();
+                let previous = self.suppress_diagnostics;
+                self.suppress_diagnostics = true;
+                let ok = self.trial_call(candidate, type_args, args, *expected);
+                self.suppress_diagnostics = previous;
+                self.unif_table.rollback_to(snapshot);
+                self.type_map = type_map;
+                self.call_args = call_args;
+                self.resolved_vars = resolved_vars;
+                ok
+            }
+        }
+    }
+
+    /// Checks whether `candidate` is callable with the given arguments and
+    /// produces a value coercible to `expected`.
+    fn trial_call(
+        &mut self,
+        candidate: &ValueCandidate<'a>,
         type_args: &[TypeId<'a>],
         args: &[CallArg<'a>],
         expected: Option<TypeId<'a>>,
     ) -> bool {
         let db = self.db;
+        let sig = match self.resolve(candidate.tp).data(db) {
+            TypeData::Fn(sig) => sig,
+            _ => return false,
+        };
+        if type_args.len() > sig.params.len() {
+            return false;
+        }
         let mut subst_args: Vec<TypeId<'a>> = type_args.to_vec();
         while subst_args.len() < sig.params.len() {
             subst_args.push(self.new_unbound_var());
         }
         let subst = Subst::new(sig.params.clone(), subst_args);
         let param_tps: Vec<TypeId<'a>> = sig.args.iter().map(|tp| subst.mk(db, *tp)).collect();
-        let implicit_names = self.implicit_names_for(item);
+        let implicit_names = self.candidate_implicit_names(candidate);
         let mut provided = vec![false; param_tps.len()];
         let mut positional_index = 0;
         for arg in args {
@@ -3259,9 +3546,8 @@ impl<'a> Env<'a> {
             return None;
         }
         // Snapshot the visible bindings so the search can call `&mut self`
-        // helpers without holding a borrow of `self.scopes`. The global
-        // environment is just the outermost scope.
-        let mut scopes: Vec<Vec<(VarRef<'a>, VarBinding<'a>)>> = self
+        // helpers without holding a borrow of `self.scopes`.
+        let scopes: Vec<Vec<(VarRef<'a>, VarBinding<'a>)>> = self
             .scopes
             .iter()
             .rev()
@@ -3272,31 +3558,25 @@ impl<'a> Env<'a> {
                     .collect()
             })
             .collect();
-        scopes.push(self.global_bindings());
 
         for scope in scopes {
-            let candidates = self.collect_candidates(&scope, expected);
-            match candidates.len() {
-                0 => continue,
-                1 => {
-                    return self.commit_candidate(candidates.into_iter().next().unwrap(), expected);
-                }
-                _ => {
-                    let mut names: Vec<String> = candidates
-                        .iter()
-                        .map(|c| self.candidate_name(&c.kind))
-                        .collect();
-                    names.sort();
-                    self.emit(Diagnostic::ambiguous_implicit_value(
-                        self.db,
-                        span,
-                        expected,
-                        &names,
-                        self.source,
-                    ));
-                    return None;
-                }
+            let candidates = self.collect_candidates(&scope);
+            if let Some(result) = self.resolve_implicit_group(candidates, expected, span) {
+                return result;
             }
+        }
+
+        // The global environment is the outermost scope. Its bindings are
+        // cached per function so repeated implicit lookups do not rebuild
+        // them.
+        let globals = match self.global_bindings_cache.take() {
+            Some(globals) => globals,
+            None => self.build_global_bindings(),
+        };
+        let candidates = self.collect_candidates(&globals);
+        self.global_bindings_cache = Some(globals);
+        if let Some(result) = self.resolve_implicit_group(candidates, expected, span) {
+            return result;
         }
         self.emit(Diagnostic::no_implicit_value(
             self.db,
@@ -3308,48 +3588,75 @@ impl<'a> Env<'a> {
         None
     }
 
-    /// Collects the values in `bindings` that can satisfy `expected`,
-    /// including fields of struct-typed bindings (recursively).
+    /// Tries to resolve an implicit from one candidate group. Returns
+    /// `Some(Some(arg))` on success, `Some(None)` on ambiguity (diagnostic
+    /// emitted), and `None` when the group has no match.
+    fn resolve_implicit_group(
+        &mut self,
+        candidates: Vec<ValueCandidate<'a>>,
+        expected: TypeId<'a>,
+        span: Span,
+    ) -> Option<Option<ResolvedCallArg<'a>>> {
+        let mode = TrialMode::Coerce { expected };
+        let matches = self.matching_candidates(candidates, &mode);
+        match matches.len() {
+            0 => None,
+            1 => Some(self.commit_candidate(matches.into_iter().next().unwrap(), expected)),
+            _ => {
+                let mut names: Vec<String> = matches
+                    .iter()
+                    .map(|c| self.candidate_name(&c.kind))
+                    .collect();
+                names.sort();
+                self.emit(Diagnostic::ambiguous_implicit_value(
+                    self.db,
+                    span,
+                    expected,
+                    &names,
+                    self.source,
+                ));
+                Some(None)
+            }
+        }
+    }
+
+    /// Collects the values in `bindings`, including fields of struct-typed
+    /// bindings (recursively).
     fn collect_candidates(
         &mut self,
         bindings: &[(VarRef<'a>, VarBinding<'a>)],
-        expected: TypeId<'a>,
-    ) -> Vec<ImplicitCandidate<'a>> {
+    ) -> Vec<ValueCandidate<'a>> {
         let mut out = vec![];
         for (base, binding) in bindings {
             let mut seen = vec![];
-            self.collect_candidates_from(*base, binding.tp, &[], expected, &mut seen, &mut out);
+            self.collect_candidates_from(*base, binding.tp, &[], &mut seen, &mut out);
         }
         out
     }
 
     /// Recursively collects `tp` (bound to `base` through `path`) and its
-    /// struct fields as implicit candidates. `seen` guards against cyclic
-    /// struct types.
+    /// struct fields as candidates. `seen` guards against cyclic struct types.
     fn collect_candidates_from(
         &mut self,
         base: VarRef<'a>,
         tp: TypeId<'a>,
         path: &[(TypeId<'a>, Ident<'a>)],
-        expected: TypeId<'a>,
         seen: &mut Vec<TypeId<'a>>,
-        out: &mut Vec<ImplicitCandidate<'a>>,
+        out: &mut Vec<ValueCandidate<'a>>,
     ) {
         let resolved = self.resolve(tp);
         if matches!(resolved.data(self.db), TypeData::Error) {
             return;
         }
-        if self.can_coerce(tp, expected) {
-            let kind = if path.is_empty() {
-                ImplicitKind::Var(base)
-            } else {
-                ImplicitKind::Field {
-                    base,
-                    path: path.to_vec(),
-                }
-            };
-            out.push(ImplicitCandidate { kind, tp });
-        }
+        let kind = if path.is_empty() {
+            ImplicitKind::Var(base)
+        } else {
+            ImplicitKind::Field {
+                base,
+                path: path.to_vec(),
+            }
+        };
+        out.push(ValueCandidate { kind, tp });
         let TypeData::Struct(fields) = resolved.data(self.db) else {
             return;
         };
@@ -3360,25 +3667,16 @@ impl<'a> Env<'a> {
         for (field_name, field_tp) in fields {
             let mut next_path = path.to_vec();
             next_path.push((resolved, field_name));
-            self.collect_candidates_from(base, field_tp, &next_path, expected, seen, out);
+            self.collect_candidates_from(base, field_tp, &next_path, seen, out);
         }
         seen.pop();
-    }
-
-    /// Tests whether `from` coerces into `into` without committing any
-    /// inference-variable bindings.
-    fn can_coerce(&mut self, from: TypeId<'a>, into: TypeId<'a>) -> bool {
-        let snapshot = self.unif_table.snapshot();
-        let ok = self.coerce_into(from, into);
-        self.unif_table.rollback_to(snapshot);
-        ok
     }
 
     /// Commits a chosen implicit candidate, unifying its type with the
     /// parameter type.
     fn commit_candidate(
         &mut self,
-        candidate: ImplicitCandidate<'a>,
+        candidate: ValueCandidate<'a>,
         expected: TypeId<'a>,
     ) -> Option<ResolvedCallArg<'a>> {
         if !self.coerce_into(candidate.tp, expected) {
@@ -3419,9 +3717,9 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// The top-level functions and statics accessible from this module, as
-    /// implicit candidates for the global environment.
-    fn global_bindings(&self) -> Vec<(VarRef<'a>, VarBinding<'a>)> {
+    /// Builds the list of crate-accessible top-level values, used as the
+    /// outermost implicit scope.
+    fn build_global_bindings(&self) -> Vec<(VarRef<'a>, VarBinding<'a>)> {
         let mut out = vec![];
         for item in resolve::accessible_values(self.db, self.loader, self.module) {
             let id = item.id();
@@ -3440,39 +3738,6 @@ impl<'a> Env<'a> {
     /// Adds a single variable binding to the innermost scope.
     pub(crate) fn add_var(&mut self, arg: Ident<'a>, binding: VarBinding<'a>) {
         self.scopes.last_mut().unwrap().insert(arg, binding);
-    }
-
-    /// Resolves a variable path: a single-segment name first checks the
-    /// lexical scopes (innermost first), then falls back to module-level
-    /// values; a qualified path always resolves at module level.
-    fn resolve_var(
-        &self,
-        path: &Path<'a>,
-    ) -> Result<(VarBinding<'a>, VarRef<'a>), resolve::ResolveFailure> {
-        if path.segments.len() == 1 {
-            let x = path.segments[0];
-            if let Some(binding) = self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(&x))
-                .cloned()
-            {
-                return Ok((binding, VarRef::Local(x)));
-            }
-        }
-        match resolve::resolve_item(self.db, self.loader, self.module, path, Namespace::Value)? {
-            ResolvedItem::Value(item) => {
-                let id = item.id();
-                let is_mut = matches!(item, ValueItem::Static { is_mut: true, .. });
-                let tp = resolve::value_tp(self.db, self.loader, id);
-                Ok((VarBinding { tp, is_mut }, VarRef::Global(id)))
-            }
-            ResolvedItem::Type(_) => Err(resolve::ResolveFailure::WrongNamespace {
-                name: path.display(self.db),
-                expected: "value",
-            }),
-        }
     }
 
     /// Type-checks a pattern against `tp` and returns the variable bindings

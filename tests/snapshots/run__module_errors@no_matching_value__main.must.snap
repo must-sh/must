@@ -1,0 +1,22 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/modules_err/no_matching_value/main.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: no value `size` matches expected type u8
+   ╭─[ [PROJECT_ROOT]/tests/modules_err/no_matching_value/main.must:6:27 ]
+   │
+ 6 │ fn main() -> u8 { take_u8(size) }
+   │                           ──┬─  
+   │                             ╰─── no value `size` matches expected type u8
+   │ 
+   │ Note 1: candidate `vec::size`: i64
+   │ 
+   │ Note 2: candidate `set::size`: bool
+───╯
+error: aborting due to 1 error(s)

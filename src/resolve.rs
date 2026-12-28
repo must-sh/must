@@ -383,6 +383,33 @@ fn lookup_item_in_module<'db>(
     })
 }
 
+/// All top-level definitions in the crate, indexed by name. Built once per
+/// crate and memoized by salsa, so name lookups are O(1) instead of scanning
+/// every module.
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub struct CrateIndex<'db> {
+    pub values: HashMap<Ident<'db>, Vec<ValueItem<'db>>>,
+    pub types: HashMap<Ident<'db>, Vec<TypeItem<'db>>>,
+}
+
+/// Builds the crate-wide name index.
+#[salsa::tracked(returns(ref))]
+pub fn crate_index<'db>(db: &'db dyn Database, loader: ModuleLoader) -> CrateIndex<'db> {
+    let mut values: HashMap<Ident<'db>, Vec<ValueItem<'db>>> = HashMap::new();
+    let mut types: HashMap<Ident<'db>, Vec<TypeItem<'db>>> = HashMap::new();
+    for i in 0..loader.module_count(db) {
+        let m = ModuleId(i as u32);
+        let defs = module_defs(db, loader, m);
+        for (name, item) in &defs.values {
+            values.entry(*name).or_default().push(item.clone());
+        }
+        for (name, item) in &defs.types {
+            types.entry(*name).or_default().push(item.clone());
+        }
+    }
+    CrateIndex { values, types }
+}
+
 /// Every accessible item named `name` in namespace `ns`, across the crate.
 fn accessible_items_named<'db>(
     db: &'db dyn Database,
@@ -391,23 +418,24 @@ fn accessible_items_named<'db>(
     name: Ident<'db>,
     ns: Namespace,
 ) -> Vec<ResolvedItem<'db>> {
+    let index = crate_index(db, loader);
     let mut out = vec![];
-    for i in 0..loader.module_count(db) {
-        let m = ModuleId(i as u32);
-        let defs = module_defs(db, loader, m);
-        match ns {
-            Namespace::Type => {
-                if let Some(item) = defs.types.get(&name)
-                    && is_accessible(db, loader, module, m, item.is_pub)
-                {
-                    out.push(ResolvedItem::Type(item.clone()));
+    match ns {
+        Namespace::Type => {
+            if let Some(items) = index.types.get(&name) {
+                for item in items {
+                    if is_accessible(db, loader, module, item.id.module, item.is_pub) {
+                        out.push(ResolvedItem::Type(item.clone()));
+                    }
                 }
             }
-            Namespace::Value => {
-                if let Some(item) = defs.values.get(&name)
-                    && is_accessible(db, loader, module, m, item.is_pub())
-                {
-                    out.push(ResolvedItem::Value(item.clone()));
+        }
+        Namespace::Value => {
+            if let Some(items) = index.values.get(&name) {
+                for item in items {
+                    if is_accessible(db, loader, module, item.id().module, item.is_pub()) {
+                        out.push(ResolvedItem::Value(item.clone()));
+                    }
                 }
             }
         }
@@ -433,7 +461,9 @@ pub fn accessible_values_named<'db>(
 }
 
 /// Every accessible value in the crate, for implicit resolution. Sorted by
-/// module order and name so candidate selection is deterministic.
+/// module order and name so candidate selection is deterministic. Memoized
+/// per module so repeated implicit lookups do not rebuild the list.
+#[salsa::tracked(returns(ref))]
 pub fn accessible_values<'db>(
     db: &'db dyn Database,
     loader: ModuleLoader,
