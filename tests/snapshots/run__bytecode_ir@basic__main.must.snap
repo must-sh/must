@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules/basic/main.must
+expression: "run_bytecode_ir(binary_path, path)"
+input_file: tests/ok/basic/main.must
 ---
 COMPILER EXIT CODE: 0
 

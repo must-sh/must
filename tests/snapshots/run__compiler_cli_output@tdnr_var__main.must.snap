@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
 expression: sanitize_output(&combined_output)
-input_file: tests/modules/tdnr/main.must
+input_file: tests/ok/tdnr_var/main.must
 ---
 COMPILER EXIT CODE: 0
 
@@ -10,6 +10,6 @@ COMPILER EXIT CODE: 0
 --- COMPILER STDERR ---
 
 
-BINARY EXIT CODE: 32
+BINARY EXIT CODE: 21
 
 --- BINARY STDOUT ---

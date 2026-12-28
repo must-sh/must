@@ -1,32 +1,44 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules/deep/main.must
+expression: "run_bytecode_ir(binary_path, path)"
+input_file: tests/ok/cycle/main.must
 ---
 COMPILER EXIT CODE: 0
 
 --- COMPILER STDOUT ---
-fn "a::b::deep::w":
+fn "a::fa":
   sig: fn() -> i64
   var $0: i64
   block 0:
-    call "a::c::z"
+    call "b::fb"
     set $0 +0
     get $0 +0 i64
     ret
-fn "a::c::z":
+fn "b::fb":
   sig: fn() -> i64
   var $0: i64
+  var $1: bool
   block 0:
-    push 7 i64
+    push false
+    set $1 +0
+    get $1 +0 bool
+    br blk1 blk2
+  block 1:
+    call "a::fa"
     set $0 +0
+    jmp blk3
+  block 2:
+    push 1 i64
+    set $0 +0
+    jmp blk3
+  block 3:
     get $0 +0 i64
     ret
 fn "main":
   sig: fn() -> i64
   var $0: i64
   block 0:
-    call "a::b::deep::w"
+    call "a::fa"
     set $0 +0
     get $0 +0 i64
     ret

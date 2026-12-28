@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules_err/private/main.must
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/private/main.must
 ---
 COMPILER EXIT CODE: 1
 
@@ -9,7 +9,7 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: value `secret` is private
-   ╭─[ [PROJECT_ROOT]/tests/modules_err/private/main.must:3:20 ]
+   ╭─[ [PROJECT_ROOT]/tests/err/private/main.must:3:20 ]
    │
  3 │ fn main() -> i64 { math::secret() }
    │                    ──────┬─────  

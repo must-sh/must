@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules_err/shadowed_call/main.must
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/030_shadowed_call.must
 ---
 COMPILER EXIT CODE: 1
 
@@ -9,7 +9,7 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: this expression is not a function and cannot be called
-   ╭─[ [PROJECT_ROOT]/tests/modules_err/shadowed_call/main.must:5:5 ]
+   ╭─[ [PROJECT_ROOT]/tests/err/030_shadowed_call.must:5:5 ]
    │
  5 │     foo(1)
    │     ─┬─  

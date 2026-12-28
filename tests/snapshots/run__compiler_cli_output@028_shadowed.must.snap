@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules_err/shadowed/main.must
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/028_shadowed.must
 ---
 COMPILER EXIT CODE: 1
 
@@ -9,7 +9,7 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: type mismatch: expected i32, found [4]u8
-   ╭─[ [PROJECT_ROOT]/tests/modules_err/shadowed/main.must:7:9 ]
+   ╭─[ [PROJECT_ROOT]/tests/err/028_shadowed.must:7:9 ]
    │
  7 │     foo(x)
    │         ┬  

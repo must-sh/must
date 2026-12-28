@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
-input_file: tests/modules_err/not_module/main.must
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/not_module/main.must
 ---
 COMPILER EXIT CODE: 1
 
@@ -9,7 +9,7 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: `add` is not a module
-   ╭─[ [PROJECT_ROOT]/tests/modules_err/not_module/main.must:3:20 ]
+   ╭─[ [PROJECT_ROOT]/tests/err/not_module/main.must:3:20 ]
    │
  3 │ fn main() -> i64 { math::add::nope() }
    │                    ───────┬───────  
