@@ -812,10 +812,22 @@ impl<'a> Builder<'a> {
         self.current_block = id;
     }
 
+    /// Resets the builder so it can lower another function, reusing its
+    /// allocations.
+    fn reset(&mut self) {
+        self.blocks.clear();
+        self.blocks.push(Block::empty());
+        self.current_block = 0;
+        self.variable_map.clear();
+        self.variables.clear();
+    }
+
     /// Lowers the function's parameters and body, producing either a
     /// [`LoweringResult::Function`] or, for bodyless `extern` declarations,
-    /// a [`LoweringResult::Extern`].
-    pub fn compile(mut self, func: &'a hir::FnDef<'a>) -> LoweringResult {
+    /// a [`LoweringResult::Extern`]. The builder is reset afterwards and can
+    /// be reused for another function.
+    pub fn compile(&mut self, func: &'a hir::FnDef<'a>) -> LoweringResult {
+        self.reset();
         let mut args = vec![];
 
         let ret_tp = func.ret;
@@ -828,7 +840,7 @@ impl<'a> Builder<'a> {
                 bytecode::Abi::Unit => (),
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
-                    tmp.store(&mut self);
+                    tmp.store(self);
                     self.lower_pat(&param.pat, tmp);
                     if unnamed {
                         let name = tp::unnamed_param_name(self.db, index);
@@ -861,7 +873,7 @@ impl<'a> Builder<'a> {
                     self.lower_into_tmp(body);
                 }
                 bytecode::Abi::Scalar(tp) => {
-                    self.lower_into_tmp(body).load(&mut self, tp);
+                    self.lower_into_tmp(body).load(self, tp);
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
@@ -870,8 +882,8 @@ impl<'a> Builder<'a> {
             };
 
             LoweringResult::Function(Func {
-                blocks: self.blocks,
-                variables: self.variables,
+                blocks: std::mem::take(&mut self.blocks),
+                variables: std::mem::take(&mut self.variables),
                 sig,
                 linkage: bytecode::Linkage::Export,
             })

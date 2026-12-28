@@ -52,6 +52,11 @@ fn resolve_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) 
 /// Evaluates a `static` initializer of declared type `tp` to a constant
 /// value.
 ///
+/// `tp` is the declared type rather than `e.tp`: a static's initializer may be
+/// an anonymous struct literal coerced into a named struct, and casts
+/// reinterpret their operand as the target type. The type therefore flows
+/// down through the expression instead of being read from each HIR node.
+///
 /// # Panics
 ///
 /// Panics on any expression form that is not yet supported.

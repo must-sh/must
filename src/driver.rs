@@ -241,6 +241,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
     let mut funcs: HashMap<String, bytecode::Func> = HashMap::new();
     let mut externs: HashMap<String, bytecode::FuncSig> = HashMap::new();
     let mut statics = HashMap::new();
+    let mut lowerer = lowerer::Builder::new(db, loader);
 
     for i in 0..loader.module_count(db) {
         let module = ModuleId(i as u32);
@@ -264,7 +265,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                     } else {
                         bytecode::Linkage::Local
                     };
-                    match lowerer::Builder::new(db, loader).compile(hir_fn) {
+                    match lowerer.compile(hir_fn) {
                         lowerer::LoweringResult::Function(mut compiled_func) => {
                             compiled_func.linkage = linkage;
                             funcs.insert(symbol, compiled_func);

@@ -16,7 +16,6 @@
 use crate::{
     ast::{Ident, Span, StrLit},
     common::{Binop, Unop},
-    module::ModuleId,
     tp::{TypeId, VarRef},
 };
 
@@ -173,24 +172,4 @@ pub struct TypeDef<'db> {
     pub tp: TypeId<'db>,
     pub is_pub: bool,
     pub span: Span<'db>,
-}
-
-/// A top-level item in a typed module.
-#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
-pub enum Item<'db> {
-    Fn(FnDef<'db>),
-    Static(StaticDef<'db>),
-    Type(TypeDef<'db>),
-    Module {
-        name: Ident<'db>,
-        is_pub: bool,
-        span: Span<'db>,
-    },
-}
-
-/// A typed module: its identity and top-level items.
-#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
-pub struct Module<'db> {
-    pub module: ModuleId,
-    pub items: Vec<Item<'db>>,
 }

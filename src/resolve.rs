@@ -583,11 +583,11 @@ pub fn resolve_type<'db>(
                 Ok(ResolvedItem::Type(item)) => TypeData::Named(item.id).wrap(db),
                 Ok(ResolvedItem::Value(_)) => {
                     Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
-                    TypeData::Error.wrap(db)
+                    TypeData::error(db)
                 }
                 Err(failure) => {
                     Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
-                    TypeData::Error.wrap(db)
+                    TypeData::error(db)
                 }
             }
         }
@@ -600,11 +600,11 @@ pub fn resolve_type<'db>(
                 Ok(ResolvedItem::Type(item)) => TypeData::NamedApp(item.id, resolved_args).wrap(db),
                 Ok(ResolvedItem::Value(_)) => {
                     Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
-                    TypeData::Error.wrap(db)
+                    TypeData::error(db)
                 }
                 Err(failure) => {
                     Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
-                    TypeData::Error.wrap(db)
+                    TypeData::error(db)
                 }
             }
         }
@@ -654,7 +654,7 @@ pub fn resolve_type<'db>(
             })
             .wrap(db)
         }
-        ast::TypeExprData::Error => TypeData::Error.wrap(db),
+        ast::TypeExprData::Error => TypeData::error(db),
     }
 }
 
@@ -690,7 +690,7 @@ pub fn resolved_fn_sig<'db>(
     }
     let ret = match func.ret(db) {
         Some(tp) => resolve_type(db, loader, module, tp, &params),
-        None => TypeData::Tuple(vec![]).wrap(db),
+        None => TypeData::unit(db),
     };
     FnSig {
         args,
@@ -732,6 +732,6 @@ pub fn value_tp<'db>(db: &'db dyn Database, loader: ModuleLoader, id: DefId<'db>
             TypeData::Fn(resolved_fn_sig(db, loader, def)).wrap(db)
         }
         Some(ValueItem::Static { tp, .. }) => resolve_type(db, loader, id.module, tp, &[]),
-        None => TypeData::Error.wrap(db),
+        None => TypeData::error(db),
     }
 }

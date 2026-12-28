@@ -40,7 +40,7 @@ use salsa::{Accumulator, Database};
 
 use crate::{
     ast::{CallArg, ExprData, ExprId, Ident, Path, PatternData, PatternId, Span, TypeExprId},
-    bytecode::{self, Type::UInt8},
+    bytecode,
     diagnostic::Diagnostic,
     hir,
     input::Source,
@@ -205,6 +205,31 @@ impl<'db> TypeData<'db> {
     /// Interns this type node and returns it as a [`TypeId`].
     pub fn wrap(self, db: &'db dyn Database) -> TypeId<'db> {
         TypeId::new(db, self)
+    }
+
+    /// The poison type produced by earlier errors.
+    pub fn error(db: &'db dyn Database) -> TypeId<'db> {
+        TypeData::Error.wrap(db)
+    }
+
+    /// The `bool` type.
+    pub fn bool(db: &'db dyn Database) -> TypeId<'db> {
+        TypeData::Primitive(bytecode::Type::Bool).wrap(db)
+    }
+
+    /// The `u8` type.
+    pub fn u8(db: &'db dyn Database) -> TypeId<'db> {
+        TypeData::Primitive(bytecode::Type::UInt8).wrap(db)
+    }
+
+    /// The `u64` type.
+    pub fn u64(db: &'db dyn Database) -> TypeId<'db> {
+        TypeData::Primitive(bytecode::Type::UInt64).wrap(db)
+    }
+
+    /// The unit type `()`.
+    pub fn unit(db: &'db dyn Database) -> TypeId<'db> {
+        TypeData::Tuple(vec![]).wrap(db)
     }
 
     /// Renders this type as a human-readable string, for diagnostics.
@@ -809,7 +834,7 @@ impl<'a> Checked<'a> {
     /// A poisoned result for an expression whose type is already erroneous.
     /// `Error` coerces into every type, so the check counts as successful.
     pub fn error(db: &'a dyn Database, span: Span<'a>) -> Self {
-        let tp = TypeData::Error.wrap(db);
+        let tp = TypeData::error(db);
         Self {
             tp,
             is_mut: false,
@@ -820,6 +845,23 @@ impl<'a> Checked<'a> {
                 span,
             },
         }
+    }
+
+    /// A poisoned result for an expression that failed to match its expected
+    /// type (e.g. an invalid variant selection). The type is `Error` so later
+    /// checks do not cascade, but `ok` is false so TDNR trial checking rejects
+    /// the candidate.
+    pub fn mismatch(db: &'a dyn Database, span: Span<'a>) -> Self {
+        let mut checked = Self::error(db, span);
+        checked.ok = false;
+        checked
+    }
+
+    /// Replaces the HIR expression while preserving the inferred type,
+    /// mutability, and coercion status.
+    pub fn map_expr(mut self, f: impl FnOnce(hir::Expr<'a>) -> hir::Expr<'a>) -> Self {
+        self.expr = f(self.expr);
+        self
     }
 }
 
@@ -2090,30 +2132,16 @@ impl<'a> Env<'a> {
                     },
                 };
             }
-            let tp = TypeData::Error.wrap(db);
-            return Checked {
-                tp,
-                is_mut: false,
-                ok: false,
-                expr: hir::Expr {
-                    kind: hir::ExprKind::Error,
-                    tp,
-                    span,
-                },
-            };
+            return Checked::mismatch(db, span);
         }
         let (tp, is_mut, kind) = match e.data(db) {
             ExprData::Int(n) => (self.new_numeric_var(), false, hir::ExprKind::Int(n)),
             ExprData::Float(s) => (self.new_float_var(), false, hir::ExprKind::Float(s)),
-            ExprData::Char(c) => (
-                TypeData::Primitive(UInt8).wrap(db),
-                false,
-                hir::ExprKind::Char(c),
-            ),
+            ExprData::Char(c) => (TypeData::u8(db), false, hir::ExprKind::Char(c)),
             ExprData::Str(s) => {
                 let n = s.text(db).len();
                 (
-                    TypeData::Array(n + 1, TypeData::Primitive(UInt8).wrap(db)).wrap(db),
+                    TypeData::Array(n + 1, TypeData::u8(db)).wrap(db),
                     false,
                     hir::ExprKind::Str(s),
                 )
@@ -2138,12 +2166,12 @@ impl<'a> Env<'a> {
                         let a = self.infer_expr(expr, Some(tp));
                         let b = self.infer_expr(expr1, Some(tp));
                         (
-                            TypeData::Primitive(bytecode::Type::Bool).wrap(db),
+                            TypeData::bool(db),
                             hir::ExprKind::Binop(op, Box::new(a.expr), Box::new(b.expr)),
                         )
                     }
                     And | Or => {
-                        let bool_tp = TypeData::Primitive(bytecode::Type::Bool).wrap(db);
+                        let bool_tp = TypeData::bool(db);
                         let a = self.infer_expr(expr, Some(bool_tp));
                         let b = self.infer_expr(expr1, Some(bool_tp));
                         (
@@ -2163,7 +2191,7 @@ impl<'a> Env<'a> {
                         (tp, hir::ExprKind::Unop(op, Box::new(a.expr)))
                     }
                     Not => {
-                        let bool_tp = TypeData::Primitive(bytecode::Type::Bool).wrap(db);
+                        let bool_tp = TypeData::bool(db);
                         let a = self.infer_expr(expr, Some(bool_tp));
                         (bool_tp, hir::ExprKind::Unop(op, Box::new(a.expr)))
                     }
@@ -2180,45 +2208,31 @@ impl<'a> Env<'a> {
                 let saved = self.push_bindings(bindings);
                 let result = self.infer_expr(e2, expected);
                 self.pop_bindings(saved);
-                let Checked {
-                    tp,
-                    is_mut,
-                    ok,
-                    expr: body,
-                } = result;
-                let expr = hir::Expr {
+                let tp = result.tp;
+                return result.map_expr(|body| hir::Expr {
                     kind: hir::ExprKind::Let(hir_pat, Box::new(init.expr), Box::new(body)),
                     tp,
                     span,
-                };
-                return Checked {
-                    tp,
-                    is_mut,
-                    ok,
-                    expr,
-                };
+                });
             }
             ExprData::Var(path) => match self.resolve_value_use(e, &path, expected) {
                 Some((binding, var_ref)) => {
                     (binding.tp, binding.is_mut, hir::ExprKind::Var(var_ref))
                 }
-                None => (TypeData::Error.wrap(db), true, hir::ExprKind::Error),
+                None => (TypeData::error(db), true, hir::ExprKind::Error),
             },
             ExprData::FnCall(fn_expr, type_args, args) => {
                 self.infer_call(e, fn_expr, type_args, args, expected)
             }
-            ExprData::Error => (TypeData::Error.wrap(db), true, hir::ExprKind::Error),
+            ExprData::Error => (TypeData::error(db), true, hir::ExprKind::Error),
             ExprData::If(cond, th, el) => {
-                let cond = self.infer_expr(
-                    cond,
-                    Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
-                );
+                let cond = self.infer_expr(cond, Some(TypeData::bool(db)));
                 let th = self.infer_expr(th, None);
                 let tp = th.tp;
                 let el = match el {
                     Some(el) => Some(self.infer_expr(el, Some(tp))),
                     None => {
-                        if !self.coerce_into(tp, TypeData::Tuple(vec![]).wrap(db)) {
+                        if !self.coerce_into(tp, TypeData::unit(db)) {
                             self.emit(Diagnostic::missing_else_branch(db, span, tp, self.source))
                         }
                         None
@@ -2235,13 +2249,10 @@ impl<'a> Env<'a> {
                 )
             }
             ExprData::While(cond, body) => {
-                let cond = self.infer_expr(
-                    cond,
-                    Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
-                );
+                let cond = self.infer_expr(cond, Some(TypeData::bool(db)));
                 let body = self.infer_expr(body, None);
                 (
-                    TypeData::Tuple(vec![]).wrap(db),
+                    TypeData::unit(db),
                     false,
                     hir::ExprKind::While(Box::new(cond.expr), Box::new(body.expr)),
                 )
@@ -2253,7 +2264,7 @@ impl<'a> Env<'a> {
                 }
                 let rhs = self.infer_expr(e2, Some(lhs.tp));
                 (
-                    TypeData::Tuple(vec![]).wrap(db),
+                    TypeData::unit(db),
                     false,
                     hir::ExprKind::Assign(Box::new(lhs.expr), Box::new(rhs.expr)),
                 )
@@ -2267,7 +2278,7 @@ impl<'a> Env<'a> {
                 // single elements or fields (`&T`). Mutability is inherited
                 // from the place.
                 let result = match self.resolve(inner.tp).data(db) {
-                    TypeData::Error => TypeData::Error.wrap(db),
+                    TypeData::Error => TypeData::error(db),
                     _ => TypeData::Ref(inner.tp, inner.is_mut).wrap(db),
                 };
                 (
@@ -2281,10 +2292,10 @@ impl<'a> Env<'a> {
                 let inner = self.infer_expr(inner_expr, None);
                 let (tp, is_mut) = match self.resolve(inner.tp).data(db) {
                     TypeData::Ref(inner_tp, is_mut) => (inner_tp, is_mut),
-                    TypeData::Error => (TypeData::Error.wrap(db), true),
+                    TypeData::Error => (TypeData::error(db), true),
                     _ => {
                         self.emit(Diagnostic::cannot_dereference(db, inner_span, self.source));
-                        (TypeData::Error.wrap(db), true)
+                        (TypeData::error(db), true)
                     }
                 };
                 (tp, is_mut, hir::ExprKind::Deref(Box::new(inner.expr)))
@@ -2303,31 +2314,16 @@ impl<'a> Env<'a> {
                     hir::ExprKind::Tuple(hirs),
                 )
             }
-            ExprData::Bool(b) => (
-                TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                false,
-                hir::ExprKind::Bool(b),
-            ),
+            ExprData::Bool(b) => (TypeData::bool(db), false, hir::ExprKind::Bool(b)),
             ExprData::Seq(e1, e2) => {
                 let first = self.infer_expr(e1, None);
                 let result = self.infer_expr(e2, expected);
-                let Checked {
-                    tp,
-                    is_mut,
-                    ok,
-                    expr: second,
-                } = result;
-                let expr = hir::Expr {
+                let tp = result.tp;
+                return result.map_expr(|second| hir::Expr {
                     kind: hir::ExprKind::Seq(Box::new(first.expr), Box::new(second)),
                     tp,
                     span,
-                };
-                return Checked {
-                    tp,
-                    is_mut,
-                    ok,
-                    expr,
-                };
+                });
             }
             ExprData::Struct(name, mut items) => match name {
                 Some(path) => {
@@ -2362,7 +2358,7 @@ impl<'a> Env<'a> {
                             arity,
                             self.source,
                         ));
-                        (TypeData::Error.wrap(db), false, hir::ExprKind::Error)
+                        (TypeData::error(db), false, hir::ExprKind::Error)
                     } else {
                         let named_tp = TypeData::Named(item.id).wrap(db);
                         match struct_fields(db, self.loader, item.id) {
@@ -2413,7 +2409,7 @@ impl<'a> Env<'a> {
                                         let expr =
                                             field_hirs.remove(&name).unwrap_or_else(|| hir::Expr {
                                                 kind: hir::ExprKind::Error,
-                                                tp: TypeData::Error.wrap(db),
+                                                tp: TypeData::error(db),
                                                 span,
                                             });
                                         (name, expr)
@@ -2437,9 +2433,7 @@ impl<'a> Env<'a> {
                                                 payload: Box::new(payload),
                                             },
                                         ),
-                                        None => {
-                                            (TypeData::Error.wrap(db), false, hir::ExprKind::Error)
-                                        }
+                                        None => (TypeData::error(db), false, hir::ExprKind::Error),
                                     }
                                 } else {
                                     self.emit(Diagnostic::not_a_struct(
@@ -2448,7 +2442,7 @@ impl<'a> Env<'a> {
                                         item.id.qualified,
                                         self.source,
                                     ));
-                                    (TypeData::Error.wrap(db), false, hir::ExprKind::Error)
+                                    (TypeData::error(db), false, hir::ExprKind::Error)
                                 }
                             }
                         }
@@ -2479,7 +2473,7 @@ impl<'a> Env<'a> {
             ExprData::Field(expr, ident) => {
                 let base = self.infer_expr(expr, None);
                 let (tp, is_mut) = match self.resolve(base.tp).data(db) {
-                    TypeData::Error => (TypeData::Error.wrap(db), true),
+                    TypeData::Error => (TypeData::error(db), true),
                     TypeData::Named(id) => {
                         if let Some(tp) = struct_fields(db, self.loader, id)
                             .and_then(|fields| fields.get(&ident).copied())
@@ -2493,7 +2487,7 @@ impl<'a> Env<'a> {
                                 base.tp,
                                 self.source,
                             ));
-                            (TypeData::Error.wrap(db), true)
+                            (TypeData::error(db), true)
                         }
                     }
                     TypeData::Struct(fields) => {
@@ -2507,14 +2501,14 @@ impl<'a> Env<'a> {
                                 base.tp,
                                 self.source,
                             ));
-                            (TypeData::Error.wrap(db), true)
+                            (TypeData::error(db), true)
                         }
                     }
                     // Slices project their two components: `len` (the
                     // length) and `ptr` (the raw address, for passing to C
                     // functions — see issue #13).
                     TypeData::Slice(_, _) if matches!(ident.text(db).as_str(), "len" | "ptr") => {
-                        (TypeData::Primitive(bytecode::Type::UInt64).wrap(db), false)
+                        (TypeData::u64(db), false)
                     }
                     _ => {
                         self.emit(Diagnostic::no_field_on_type(
@@ -2524,7 +2518,7 @@ impl<'a> Env<'a> {
                             base.tp,
                             self.source,
                         ));
-                        (TypeData::Error.wrap(db), true)
+                        (TypeData::error(db), true)
                     }
                 };
                 (
@@ -2538,11 +2532,7 @@ impl<'a> Env<'a> {
             }
             ExprData::Array(exprs) => {
                 if exprs.is_empty() {
-                    (
-                        TypeData::Tuple(vec![]).wrap(db),
-                        false,
-                        hir::ExprKind::Array(vec![]),
-                    )
+                    (TypeData::unit(db), false, hir::ExprKind::Array(vec![]))
                 } else {
                     let n = exprs.len();
                     let mut iter = exprs.into_iter();
@@ -2576,17 +2566,17 @@ impl<'a> Env<'a> {
             ExprData::Index(e1, e2) => {
                 let base = self.infer_expr(e1, None);
                 let (elem_tp, is_mut, base_is_slice) = match self.resolve(base.tp).data(db) {
-                    TypeData::Error => (TypeData::Error.wrap(db), true, false),
+                    TypeData::Error => (TypeData::error(db), true, false),
                     TypeData::Slice(tp, is_mut) => (tp, is_mut, true),
                     TypeData::Array(_, tp) => (tp, base.is_mut, false),
                     _ => {
                         self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
-                        (TypeData::Error.wrap(db), true, false)
+                        (TypeData::error(db), true, false)
                     }
                 };
                 let idx = self.infer_expr(e2, None);
                 let (tp, is_mut) = match self.resolve(idx.tp).data(db) {
-                    TypeData::Error => (TypeData::Error.wrap(db), true),
+                    TypeData::Error => (TypeData::error(db), true),
                     TypeData::Range => {
                         // Offsetting a slice by a non-zero start needs the
                         // element size, which is erased for a generic element
@@ -2616,12 +2606,12 @@ impl<'a> Env<'a> {
                     }
                     TypeData::Primitive(bytecode::Type::UInt64) => (elem_tp, is_mut),
                     TypeData::Infer(var) => {
-                        self.bind_var(var, TypeData::Primitive(bytecode::Type::UInt64).wrap(db));
+                        self.bind_var(var, TypeData::u64(db));
                         (elem_tp, is_mut)
                     }
                     _ => {
                         self.emit(Diagnostic::cannot_index_with(db, e2.span(db), self.source));
-                        (TypeData::Error.wrap(db), true)
+                        (TypeData::error(db), true)
                     }
                 };
                 (
@@ -2631,14 +2621,8 @@ impl<'a> Env<'a> {
                 )
             }
             ExprData::Range(e1, e2) => {
-                let start = self.infer_expr(
-                    e1,
-                    Some(TypeData::Primitive(bytecode::Type::UInt64).wrap(db)),
-                );
-                let end = self.infer_expr(
-                    e2,
-                    Some(TypeData::Primitive(bytecode::Type::UInt64).wrap(db)),
-                );
+                let start = self.infer_expr(e1, Some(TypeData::u64(db)));
+                let end = self.infer_expr(e2, Some(TypeData::u64(db)));
                 (
                     TypeData::Range.wrap(db),
                     false,
@@ -2667,7 +2651,7 @@ impl<'a> Env<'a> {
                 let from = self.resolve(from_tp);
                 let to = self.resolve(to_tp);
                 let result = match (from.data(db), to.data(db)) {
-                    (TypeData::Error, _) | (_, TypeData::Error) => TypeData::Error.wrap(db),
+                    (TypeData::Error, _) | (_, TypeData::Error) => TypeData::error(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
                     (TypeData::Primitive(_), TypeData::Primitive(_)) => to_tp,
                     // Arrays smart-cast to slices, and slices to slices of
@@ -2700,7 +2684,7 @@ impl<'a> Env<'a> {
                                     to_tp,
                                     self.source,
                                 ));
-                                TypeData::Error.wrap(db)
+                                TypeData::error(db)
                             }
                         }
                     }
@@ -2710,7 +2694,7 @@ impl<'a> Env<'a> {
                     // matches.
                     (TypeData::Struct(fields), TypeData::Slice(elem_to, is_mut_to)) => {
                         let ptr_tp = TypeData::Ref(elem_to, is_mut_to).wrap(db);
-                        let len_tp = TypeData::Primitive(bytecode::Type::UInt64).wrap(db);
+                        let len_tp = TypeData::u64(db);
                         let ok = fields.len() == 2
                             && fields[0].0.text(db) == "ptr"
                             && fields[1].0.text(db) == "len"
@@ -2726,7 +2710,7 @@ impl<'a> Env<'a> {
                                 to_tp,
                                 self.source,
                             ));
-                            TypeData::Error.wrap(db)
+                            TypeData::error(db)
                         }
                     }
                     // An unresolved literal (numeric or float inference
@@ -2746,7 +2730,7 @@ impl<'a> Env<'a> {
                             to_tp,
                             self.source,
                         ));
-                        TypeData::Error.wrap(db)
+                        TypeData::error(db)
                     }
                 };
                 (
@@ -2874,7 +2858,7 @@ impl<'a> Env<'a> {
             && let Some(param) = layout_param(db, self.loader, tp, &self.type_params, &mut vec![])
         {
             self.emit(Diagnostic::erased_type_param(db, span, param, self.source));
-            let tp = TypeData::Error.wrap(db);
+            let tp = TypeData::error(db);
             return Checked {
                 tp,
                 is_mut,
@@ -3026,7 +3010,7 @@ impl<'a> Env<'a> {
                 };
                 let candidate = match self.resolve_value(fn_expr.span(db), &path, &mode) {
                     Some(candidate) => candidate,
-                    None => return (TypeData::Error.wrap(db), false, hir::ExprKind::Error),
+                    None => return (TypeData::error(db), false, hir::ExprKind::Error),
                 };
                 let implicit_names = self.candidate_implicit_names(&candidate);
                 let var_ref = match candidate.kind {
@@ -3040,14 +3024,14 @@ impl<'a> Env<'a> {
                 let sig = match self.resolve(candidate.tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => {
-                        return (TypeData::Error.wrap(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error);
                     }
                     _ => {
                         let mut diag =
                             Diagnostic::not_a_function(db, fn_expr.span(db), self.source);
                         diag.notes.extend(local_notes.clone());
                         self.emit(diag);
-                        return (TypeData::Error.wrap(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error);
                     }
                 };
                 let callee_hir = hir::Expr {
@@ -3063,7 +3047,7 @@ impl<'a> Env<'a> {
                 let sig = match self.resolve(fn_tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => {
-                        return (TypeData::Error.wrap(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error);
                     }
                     _ => {
                         self.emit(Diagnostic::not_a_function(
@@ -3071,7 +3055,7 @@ impl<'a> Env<'a> {
                             fn_expr.span(db),
                             self.source,
                         ));
-                        return (TypeData::Error.wrap(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error);
                     }
                 };
                 // Function values carry no parameter names, so their implicit
@@ -3098,7 +3082,7 @@ impl<'a> Env<'a> {
                     resolved_type_args.len(),
                     self.source,
                 ));
-                return (TypeData::Error.wrap(db), false, hir::ExprKind::Error);
+                return (TypeData::error(db), false, hir::ExprKind::Error);
             }
             // The type arguments are types: validate their names,
             // arity, and acyclicity. They may name the caller's own
@@ -4166,9 +4150,7 @@ impl<'a> Env<'a> {
             // instantiation; the remaining `Named`s and `NamedApp`s are
             // unresolvable or cyclic. `check_type` has reported them, and the
             // driver aborts before lowering, so `Error` never reaches codegen.
-            TypeData::Param(_) | TypeData::Named(_) | TypeData::NamedApp(..) => {
-                TypeData::Error.wrap(db)
-            }
+            TypeData::Param(_) | TypeData::Named(_) | TypeData::NamedApp(..) => TypeData::error(db),
             TypeData::Error | TypeData::Primitive(_) | TypeData::Range => tp,
             TypeData::Fn(fn_sig) => {
                 // The fn type's own parameters are bound inside its signature.
