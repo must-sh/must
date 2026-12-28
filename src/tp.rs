@@ -830,6 +830,18 @@ pub struct Inferred<'a> {
     pub ok: bool,
 }
 
+impl<'a> Inferred<'a> {
+    /// A poisoned result for an expression whose type is already erroneous.
+    /// `Error` coerces into every type, so the check counts as successful.
+    pub fn error(db: &'a dyn Database) -> Self {
+        Self {
+            tp: TypeData::Error.wrap(db),
+            is_mut: false,
+            ok: true,
+        }
+    }
+}
+
 /// The mutable state of a single type-checking pass over one scope tree.
 ///
 /// Holds the lexical scopes, the inference union-find table, the
@@ -2095,13 +2107,12 @@ impl<'a> Env<'a> {
                     ok: true,
                 };
             }
-            let error = TypeData::Error.wrap(db);
-            self.type_map.insert(e, error);
-            return Inferred {
-                tp: error,
-                is_mut: false,
+            let result = Inferred {
                 ok: false,
+                ..Inferred::error(db)
             };
+            self.type_map.insert(e, result.tp);
+            return result;
         }
         let (tp, is_mut) = match e.data(db) {
             ExprData::Int(_) => (self.new_numeric_var(), false),
@@ -2277,11 +2288,7 @@ impl<'a> Env<'a> {
                                 &path,
                                 self.source,
                             ));
-                            return Inferred {
-                                tp: TypeData::Error.wrap(db),
-                                is_mut: false,
-                                ok: true,
-                            };
+                            return Inferred::error(db);
                         }
                         Err(failure) => {
                             self.emit(Diagnostic::resolve_error(
@@ -2290,11 +2297,7 @@ impl<'a> Env<'a> {
                                 &failure,
                                 self.source,
                             ));
-                            return Inferred {
-                                tp: TypeData::Error.wrap(db),
-                                is_mut: false,
-                                ok: true,
-                            };
+                            return Inferred::error(db);
                         }
                     };
                     // A generic type must be applied to its type arguments;
@@ -2648,11 +2651,7 @@ impl<'a> Env<'a> {
                 let alts = match self.resolve(scrut_tp).data(db) {
                     TypeData::Variant(alts) => alts.clone(),
                     TypeData::Error => {
-                        return Inferred {
-                            tp: TypeData::Error.wrap(db),
-                            is_mut: false,
-                            ok: true,
-                        };
+                        return Inferred::error(db);
                     }
                     _ => {
                         self.emit(Diagnostic::not_a_variant(
@@ -2661,11 +2660,7 @@ impl<'a> Env<'a> {
                             scrut_tp,
                             self.source,
                         ));
-                        return Inferred {
-                            tp: TypeData::Error.wrap(db),
-                            is_mut: false,
-                            ok: true,
-                        };
+                        return Inferred::error(db);
                     }
                 };
                 // Every arm produces the same type; a single shared inference
