@@ -44,11 +44,16 @@ must compile main.must --emit-ir bytecode
 must compile main.must --emit-ir cranelift
 ```
 
-Start the language server on stdin/stdout (work in progress):
+Start the language server on stdin/stdout:
 
 ```bash
 must lsp
 ```
+
+The server provides diagnostics, hover, go-to-definition, document symbols,
+completion, and inlay hints for implicit arguments. It finds the crate root
+for an open file by walking up the module tree (`module` declarations), so
+`super::` and `crate::` paths resolve relative to the real crate root.
 
 ---
 

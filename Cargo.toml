@@ -39,8 +39,11 @@ cranelift-module = "0.132.3"
 cranelift-object = "0.132.3"
 ena = "0.14.4"
 lalrpop-util = "0.23.2"
+lsp-server = "0.10.0"
+lsp-types = "0.97.0"
 salsa = "0.28.5"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0"
 toml = "1.2.1"
 
 [build-dependencies]

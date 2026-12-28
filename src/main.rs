@@ -58,19 +58,19 @@ enum Ir {
 
 fn main() {
     let cli = Cli::parse();
-    let db = DatabaseImpl::new();
+    let mut db = DatabaseImpl::new();
     let color = !cli.no_color;
 
     match cli.command {
         Command::Check { path } => {
-            let loader = load(&db, &path);
+            let loader = load(&mut db, &path);
             let diags = check(&db, loader);
             if report(&db, &diags, color) {
                 exit(1);
             }
         }
         Command::Compile { path, emit_ir } => {
-            let loader = load(&db, &path);
+            let loader = load(&mut db, &path);
             let diags = check(&db, loader);
             if report(&db, &diags, color) {
                 exit(1);
@@ -91,14 +91,16 @@ fn main() {
             }
         }
         Command::Lsp => {
-            eprintln!("error: `must lsp` is not implemented yet");
-            exit(1);
+            if let Err(e) = must::lsp::run() {
+                eprintln!("error: language server failed: {e}");
+                exit(1);
+            }
         }
     }
 }
 
 /// Reads `filename` and builds the module loader for its crate.
-fn load(db: &DatabaseImpl, filename: &str) -> ModuleLoader {
+fn load(db: &mut DatabaseImpl, filename: &str) -> ModuleLoader {
     let text = match read_to_string(filename) {
         Ok(text) => text,
         Err(e) => {

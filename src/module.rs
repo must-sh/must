@@ -18,10 +18,11 @@
 use std::{
     collections::HashMap,
     fs::read_to_string,
+    io,
     path::{Path as FsPath, PathBuf},
 };
 
-use salsa::Database;
+use salsa::{Database, Setter};
 
 use crate::{
     ast::{self, Ident},
@@ -169,6 +170,13 @@ impl ModuleLoader {
             .map(|i| ModuleId(i as u32))
     }
 
+    pub fn module_for_file(self, db: &dyn Database, file: &FsPath) -> Option<ModuleId> {
+        self.files(db)
+            .iter()
+            .position(|f| f == file)
+            .map(|i| ModuleId(i as u32))
+    }
+
     /// The `a::b` prefix of a module's qualified names (empty for the root).
     pub fn qualified_prefix(self, db: &dyn Database, module: ModuleId) -> String {
         self.paths(db)[module.0 as usize].join("::")
@@ -205,19 +213,101 @@ struct ModuleInfo {
     is_pub: bool,
 }
 
+/// A source of file contents for module discovery.
+///
+/// The CLI reads from disk ([`DiskFiles`]); the LSP overlays open editor
+/// buffers on top of disk so unsaved changes are visible to the loader.
+pub trait FileProvider {
+    /// Whether `path` exists (on disk or in an overlay).
+    fn exists(&self, path: &FsPath) -> bool;
+    /// Reads `path`'s contents.
+    fn read(&self, path: &FsPath) -> io::Result<String>;
+    /// Lists the `.must` files directly inside `dir`.
+    fn list_must_files(&self, dir: &FsPath) -> Vec<PathBuf>;
+}
+
+/// Reads files from the filesystem.
+pub struct DiskFiles;
+
+impl FileProvider for DiskFiles {
+    fn exists(&self, path: &FsPath) -> bool {
+        path.exists()
+    }
+
+    fn read(&self, path: &FsPath) -> io::Result<String> {
+        read_to_string(path)
+    }
+
+    fn list_must_files(&self, dir: &FsPath) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("must") && path.is_file() {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// A cache of salsa [`Source`] inputs keyed by file path, so repeated loader
+/// rebuilds (e.g. in the LSP) reuse parse results for unchanged files.
+#[derive(Default)]
+pub struct SourceCache {
+    sources: HashMap<PathBuf, Source>,
+}
+
+impl SourceCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the [`Source`] for `path`, creating it or updating its text if
+    /// it changed.
+    pub fn source(&mut self, db: &mut dyn Database, path: &FsPath, text: String) -> Source {
+        let path = path.to_path_buf();
+        if let Some(&source) = self.sources.get(&path) {
+            if source.text(&*db) != &text {
+                source.set_text(db).to(text);
+            }
+            source
+        } else {
+            let source = Source::new(db, text, path.clone());
+            self.sources.insert(path, source);
+            source
+        }
+    }
+}
+
 /// Discovers and reads every module declared by the crate root and its
 /// descendants, returning the frozen [`ModuleLoader`] input.
 ///
 /// Discovery walks `module` declarations: each child is looked up next to its
 /// parent (`<dir>/name.must` or `<dir>/name/mod.must`). Files that are not
 /// declared by any module are not part of the crate.
-pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) -> ModuleLoader {
+pub fn build_loader(db: &mut dyn Database, root_file: &FsPath, root_text: String) -> ModuleLoader {
+    let mut cache = SourceCache::new();
+    build_loader_with(db, root_file, root_text, &DiskFiles, &mut cache)
+}
+
+/// Like [`build_loader`], but reads module files through `fs` and reuses
+/// [`Source`] inputs from `cache`.
+pub fn build_loader_with(
+    db: &mut dyn Database,
+    root_file: &FsPath,
+    root_text: String,
+    fs: &dyn FileProvider,
+    cache: &mut SourceCache,
+) -> ModuleLoader {
     let root_file = root_file.to_path_buf();
     let root_dir = root_file
         .parent()
         .unwrap_or_else(|| FsPath::new("."))
         .to_path_buf();
-    let root_source = Source::new(db, root_text, root_file.clone());
+    let root_source = cache.source(db, &root_file, root_text);
     let root_name = root_file
         .file_stem()
         .and_then(|s| s.to_str())
@@ -241,15 +331,27 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
         let source = modules[i].source;
         let module_id = ModuleId(i as u32);
         let module_path = modules[i].path.clone();
-        let file = input::parse_file(db, source);
+        // Collect the module declarations first so the parse result (and its
+        // borrow of `db`) is dropped before we read child files and mutate
+        // the source cache.
+        let declarations: Vec<(String, bool, usize, usize)> = {
+            let file = input::parse_file(&*db, source);
+            let mut decls = Vec::new();
+            for def in file.defs(&*db) {
+                let ast::Def::Module { name, is_pub, span } = def else {
+                    continue;
+                };
+                decls.push((
+                    name.text(&*db).clone(),
+                    is_pub,
+                    span.start_byte(&*db),
+                    span.end_byte(&*db),
+                ));
+            }
+            decls
+        };
         let mut declared: Vec<String> = vec![];
-        for def in file.defs(db) {
-            let ast::Def::Module { name, is_pub, span } = def else {
-                continue;
-            };
-            let seg = name.text(db).clone();
-            let start_byte = span.start_byte(db);
-            let end_byte = span.end_byte(db);
+        for (seg, is_pub, start_byte, end_byte) in declarations {
             if is_path_keyword(&seg) {
                 errors.push(LoadError {
                     source,
@@ -276,7 +378,7 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
             }
             let file1 = dir.join(format!("{seg}.must"));
             let file2 = dir.join(format!("{seg}/mod.must"));
-            let (chosen, other) = match (file1.exists(), file2.exists()) {
+            let (chosen, other) = match (fs.exists(&file1), fs.exists(&file2)) {
                 (true, true) => (Some(file1.clone()), Some(file2.clone())),
                 (true, false) => (Some(file1.clone()), None),
                 (false, true) => (Some(file2.clone()), None),
@@ -325,7 +427,7 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
                 });
                 continue;
             }
-            let text = match read_to_string(&chosen) {
+            let text = match fs.read(&chosen) {
                 Ok(text) => text,
                 Err(e) => {
                     errors.push(LoadError {
@@ -340,7 +442,7 @@ pub fn build_loader(db: &dyn Database, root_file: &FsPath, root_text: String) ->
                     continue;
                 }
             };
-            let child_source = Source::new(db, text, chosen.clone());
+            let child_source = cache.source(db, &chosen, text);
             let mut child_path = module_path.clone();
             child_path.push(seg.clone());
             let id = ModuleId(modules.len() as u32);
