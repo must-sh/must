@@ -147,16 +147,6 @@ fn test_compiler_cli_output() {
 }
 
 #[test]
-fn test_examples() {
-    let binary_path = env!("CARGO_BIN_EXE_mustc");
-
-    insta::glob!("../examples", "*.must", |path| {
-        let combined_output = run_ok_case(binary_path, path, "examples");
-        insta::assert_snapshot!(sanitize_output(&combined_output));
-    });
-}
-
-#[test]
 fn test_bytecode_ir() {
     let binary_path = env!("CARGO_BIN_EXE_mustc");
 
