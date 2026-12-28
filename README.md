@@ -4,8 +4,8 @@
 
 A low-level, C-like systems programming language compiler built for speed, transparency, and explicit control.
 
-> ⚠️ **Status: Experimental / Early Alpha (v0.2.0)**
-> `mustc` is in active early development. Syntax rules, internal IR, and compiler flags are subject to breaking changes between releases. You may encounter missing error diagnostics, codegen edge cases, or compiler panics. Bug reports and contributions are welcome via [GitHub Issues](https://github.com/must-sh/must/issues)!
+> ⚠️ **Status: Experimental / Early Alpha (v0.3.0)**
+> `must` is in active early development. Syntax rules, internal IR, and compiler flags are subject to breaking changes between releases. You may encounter missing error diagnostics, codegen edge cases, or compiler panics. Bug reports and contributions are welcome via [GitHub Issues](https://github.com/must-sh/must/issues)!
 
 ---
 
@@ -13,27 +13,41 @@ A low-level, C-like systems programming language compiler built for speed, trans
 
 ### Installation
 
-Install the latest compiler release directly via Cargo:
+Install the latest release directly via Cargo:
 
 ```bash
-cargo install mustc
+cargo install must-cli
 ```
+
+This installs the `must` binary.
 
 ### Usage
 
 Compile a `must` source file into a native binary:
 
 ```bash
-mustc main.must
+must compile main.must
 cc main.o -o main # for linking with system libraries and startup code
 ./main
+```
+
+Type-check a source file without emitting code:
+
+```bash
+must check main.must
 ```
 
 Dump an intermediate representation instead of emitting an object file:
 
 ```bash
-mustc main.must --emit-ir bytecode
-mustc main.must --emit-ir cranelift
+must compile main.must --emit-ir bytecode
+must compile main.must --emit-ir cranelift
+```
+
+Start the language server on stdin/stdout (work in progress):
+
+```bash
+must lsp
 ```
 
 ---

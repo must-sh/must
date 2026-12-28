@@ -1,10 +1,10 @@
 [package]
-name = "mustc"
-version = "0.2.0"
+name = "must-cli"
+version = "0.3.0"
 edition = "2024"
 authors = ["Dominik Muc <me@dominikmuc.com>"]
-description = "A compiler for the Must programming language."
-documentation = "https://docs.rs/mustc"
+description = "The Must programming language toolchain."
+documentation = "https://docs.rs/must-cli"
 homepage = "https://github.com/must-sh/must"
 repository = "https://github.com/must-sh/must"
 readme = "README.md"
@@ -21,6 +21,14 @@ categories = [
     "command-line-utilities",
     "development-tools"
 ]
+
+[lib]
+name = "must"
+path = "src/lib.rs"
+
+[[bin]]
+name = "must"
+path = "src/main.rs"
 
 [dependencies]
 ariadne = "0.6.0"

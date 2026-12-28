@@ -11,8 +11,9 @@ fn sanitize_output(output: &str) -> String {
 }
 
 /// Runs the compiler on `path` with `--no-color` plus any extra arguments.
-fn run_compiler(binary_path: &str, path: &Path, extra_args: &[&str]) -> Output {
+fn run_compiler(binary_path: &str, subcommand: &str, path: &Path, extra_args: &[&str]) -> Output {
     Command::new(binary_path)
+        .arg(subcommand)
         .arg(path)
         .arg("--no-color")
         .args(extra_args)
@@ -41,7 +42,7 @@ fn temp_dir(test_name: &str, path: &Path) -> PathBuf {
 /// Compiles, links, and runs a passing program, returning the combined
 /// compiler/binary output for snapshotting.
 fn run_ok_case(binary_path: &str, path: &Path, test_name: &str) -> String {
-    let compiler_output = run_compiler(binary_path, path, &[]);
+    let compiler_output = run_compiler(binary_path, "compile", path, &[]);
     assert!(
         compiler_output.status.success(),
         "compiler failed for {}:\n{}",
@@ -92,7 +93,7 @@ BINARY EXIT CODE: {b_exit_code}\n
 /// Runs the compiler on a failing program, returning the combined compiler
 /// output for snapshotting.
 fn run_err_case(binary_path: &str, path: &Path) -> String {
-    let compiler_output = run_compiler(binary_path, path, &[]);
+    let compiler_output = run_compiler(binary_path, "compile", path, &[]);
     let _ = fs::remove_file(path.with_extension("o"));
 
     let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
@@ -109,7 +110,7 @@ fn run_err_case(binary_path: &str, path: &Path) -> String {
 
 /// Emits bytecode IR for `path` and returns the combined compiler output.
 fn run_bytecode_ir(binary_path: &str, path: &Path) -> String {
-    let compiler_output = run_compiler(binary_path, path, &["--emit-ir", "bytecode"]);
+    let compiler_output = run_compiler(binary_path, "compile", path, &["--emit-ir", "bytecode"]);
 
     let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
     let c_stderr = str::from_utf8(&compiler_output.stderr).unwrap_or("INVALID UTF-8");
@@ -125,7 +126,7 @@ fn run_bytecode_ir(binary_path: &str, path: &Path) -> String {
 
 #[test]
 fn test_compiler_cli_output() {
-    let binary_path = env!("CARGO_BIN_EXE_mustc");
+    let binary_path = env!("CARGO_BIN_EXE_must");
 
     insta::glob!("ok/*.must", |path| {
         let combined_output = run_ok_case(binary_path, path, "compiler_cli_output");
@@ -148,7 +149,7 @@ fn test_compiler_cli_output() {
 
 #[test]
 fn test_bytecode_ir() {
-    let binary_path = env!("CARGO_BIN_EXE_mustc");
+    let binary_path = env!("CARGO_BIN_EXE_must");
 
     insta::glob!("ok/*.must", |path| {
         insta::assert_snapshot!(run_bytecode_ir(binary_path, path));
@@ -156,5 +157,46 @@ fn test_bytecode_ir() {
 
     insta::glob!("ok/*/main.must", |path| {
         insta::assert_snapshot!(run_bytecode_ir(binary_path, path));
+    });
+}
+
+#[test]
+fn test_check_subcommand() {
+    let binary_path = env!("CARGO_BIN_EXE_must");
+
+    insta::glob!("ok/*.must", |path| {
+        let output = run_compiler(binary_path, "check", path, &[]);
+        assert!(
+            output.status.success(),
+            "check failed for {}:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    });
+
+    insta::glob!("ok/*/main.must", |path| {
+        let output = run_compiler(binary_path, "check", path, &[]);
+        assert!(
+            output.status.success(),
+            "check failed for {}:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    });
+
+    insta::glob!("err/*.must", |path| {
+        let output = run_compiler(binary_path, "check", path, &[]);
+        assert!(!output.status.success());
+        assert!(!output.stderr.is_empty());
+    });
+
+    insta::glob!("err/*/main.must", |path| {
+        let output = run_compiler(binary_path, "check", path, &[]);
+        assert!(!output.status.success());
+        assert!(!output.stderr.is_empty());
     });
 }
