@@ -1,10 +1,10 @@
 [package]
-name = "must-toolchain"
-version = "0.2.0"
+name = "must-cli"
+version = "0.3.0"
 edition = "2024"
 authors = ["Dominik Muc <me@dominikmuc.com>"]
 description = "The Must programming language toolchain."
-documentation = "https://docs.rs/must-toolchain"
+documentation = "https://docs.rs/must-cli"
 homepage = "https://github.com/must-sh/must"
 repository = "https://github.com/must-sh/must"
 readme = "README.md"

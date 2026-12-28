@@ -4,7 +4,7 @@
 
 A low-level, C-like systems programming language compiler built for speed, transparency, and explicit control.
 
-> ⚠️ **Status: Experimental / Early Alpha (v0.2.0)**
+> ⚠️ **Status: Experimental / Early Alpha (v0.3.0)**
 > `must` is in active early development. Syntax rules, internal IR, and compiler flags are subject to breaking changes between releases. You may encounter missing error diagnostics, codegen edge cases, or compiler panics. Bug reports and contributions are welcome via [GitHub Issues](https://github.com/must-sh/must/issues)!
 
 ---
@@ -13,10 +13,10 @@ A low-level, C-like systems programming language compiler built for speed, trans
 
 ### Installation
 
-Install the latest toolchain release directly via Cargo:
+Install the latest release directly via Cargo:
 
 ```bash
-cargo install must-toolchain
+cargo install must-cli
 ```
 
 This installs the `must` binary.

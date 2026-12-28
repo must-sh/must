@@ -21,11 +21,7 @@ use must::{
 };
 
 #[derive(clap::Parser)]
-#[command(
-    name = "must",
-    version,
-    about = "The Must programming language toolchain"
-)]
+#[command(name = "must", version, about = "The Must programming language CLI")]
 struct Cli {
     /// Disable colored diagnostics
     #[arg(long, global = true, default_value_t = false)]
