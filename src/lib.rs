@@ -1,8 +1,8 @@
 //! The Must programming language compiler library.
 //!
 //! Pipeline: read source -> parse (salsa-memoized) -> type-check (diagnostics
-//! accumulated via salsa) -> lower to bytecode IR -> emit a native object
-//! file with Cranelift.
+//! accumulated via salsa), producing typed HIR -> lower HIR to bytecode IR ->
+//! emit a native object file with Cranelift.
 //!
 //! The `must` binary is a thin CLI over this library; language tooling (such
 //! as the LSP server) can drive the same pipeline directly.
@@ -14,6 +14,7 @@ pub mod common;
 pub mod diagnostic;
 pub mod driver;
 pub mod eval;
+pub mod hir;
 pub mod input;
 pub mod lowerer;
 pub mod module;

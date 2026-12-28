@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use salsa::Database;
 
 use crate::{
-    ast::{ExprData, ExprId, Ident},
+    ast::Ident,
     bytecode::{Fields, Type as PrimType},
+    hir,
     module::ModuleLoader,
     tp::{self, TypeData, TypeId},
 };
@@ -48,7 +49,13 @@ fn resolve_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) 
     tp::expand_type(db, loader, tp).unwrap_or(tp)
 }
 
-/// Evaluates a `static` initializer of type `tp` to a constant value.
+/// Evaluates a `static` initializer of declared type `tp` to a constant
+/// value.
+///
+/// `tp` is the declared type rather than `e.tp`: a static's initializer may be
+/// an anonymous struct literal coerced into a named struct, and casts
+/// reinterpret their operand as the target type. The type therefore flows
+/// down through the expression instead of being read from each HIR node.
 ///
 /// # Panics
 ///
@@ -57,13 +64,24 @@ pub fn eval_expr<'a>(
     db: &'a dyn Database,
     loader: ModuleLoader,
     tp: TypeId<'a>,
-    e: ExprId<'a>,
+    e: &hir::Expr<'a>,
+) -> Value {
+    eval_expr_as(db, loader, e, tp)
+}
+
+/// Evaluates `e` as if it had type `tp`. Casts reinterpret their operand as
+/// the cast's target type, so the type flows down through them.
+fn eval_expr_as<'a>(
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    e: &hir::Expr<'a>,
+    tp: TypeId<'a>,
 ) -> Value {
     let layout = tp.layout(db, loader);
-    match e.data(db) {
-        ExprData::Int(n) => match layout.as_primitive() {
+    match &e.kind {
+        hir::ExprKind::Int(n) => match layout.as_primitive() {
             Some(prim) if prim.is_float() => {
-                let f = n as f64;
+                let f = *n as f64;
                 match prim {
                     PrimType::Float32 => Value::Bytes((f as f32).to_le_bytes().to_vec()),
                     PrimType::Float64 => Value::Bytes(f.to_le_bytes().to_vec()),
@@ -71,15 +89,15 @@ pub fn eval_expr<'a>(
                 }
             }
             // Keep 64-bit integers as numbers so the IR dump stays readable.
-            Some(prim) if prim.size() == 8 => Value::UInt(n),
+            Some(prim) if prim.size() == 8 => Value::UInt(*n),
             Some(prim) => {
                 let size = prim.size() as usize;
                 let le = n.to_le_bytes();
                 Value::Bytes(le[..size].to_vec())
             }
-            None => Value::UInt(n),
+            None => Value::UInt(*n),
         },
-        ExprData::Float(s) => {
+        hir::ExprKind::Float(s) => {
             let f: f64 = s.text(db).parse().unwrap();
             match layout.as_primitive() {
                 Some(PrimType::Float32) => Value::Bytes((f as f32).to_le_bytes().to_vec()),
@@ -87,14 +105,14 @@ pub fn eval_expr<'a>(
                 _ => todo!("float static initializer of non-float type"),
             }
         }
-        ExprData::Bool(b) => Value::Bytes(vec![b as u8]),
-        ExprData::Char(c) => Value::Bytes(vec![c]),
-        ExprData::Str(s) => {
+        hir::ExprKind::Bool(b) => Value::Bytes(vec![*b as u8]),
+        hir::ExprKind::Char(c) => Value::Bytes(vec![*c]),
+        hir::ExprKind::Str(s) => {
             let mut bytes = s.text(db).as_bytes().to_vec();
             bytes.push(0);
             Value::Bytes(bytes)
         }
-        ExprData::Tuple(exprs) => {
+        hir::ExprKind::Tuple(exprs) => {
             let mut buf = vec![0u8; layout.size()];
             if exprs.is_empty() {
                 return Value::Bytes(buf);
@@ -108,15 +126,15 @@ pub fn eval_expr<'a>(
                 Fields::Struct { fields } => fields,
                 _ => todo!(),
             };
-            for (i, expr) in exprs.into_iter().enumerate() {
-                let value = eval_expr(db, loader, tps[i], expr);
+            for (i, (expr, elem_tp)) in exprs.iter().zip(tps).enumerate() {
+                let value = eval_expr_as(db, loader, expr, elem_tp);
                 let bytes = value.as_bytes();
                 let off = offsets[i].0 as usize;
                 buf[off..off + bytes.len()].copy_from_slice(&bytes);
             }
             Value::Bytes(buf)
         }
-        ExprData::Array(exprs) => {
+        hir::ExprKind::Array(exprs) => {
             let mut buf = vec![0u8; layout.size()];
             let resolved = resolve_type(db, loader, tp);
             let elem_tp = match resolved.data(db) {
@@ -127,15 +145,15 @@ pub fn eval_expr<'a>(
                 Fields::Array { stride } => *stride,
                 _ => todo!(),
             };
-            for (i, expr) in exprs.into_iter().enumerate() {
-                let value = eval_expr(db, loader, elem_tp, expr);
+            for (i, expr) in exprs.iter().enumerate() {
+                let value = eval_expr_as(db, loader, expr, elem_tp);
                 let bytes = value.as_bytes();
                 let off = i * stride.size();
                 buf[off..off + bytes.len()].copy_from_slice(&bytes);
             }
             Value::Bytes(buf)
         }
-        ExprData::ArrayRepeat(expr, n) => {
+        hir::ExprKind::ArrayRepeat(expr, n) => {
             let mut buf = vec![0u8; layout.size()];
             let resolved = resolve_type(db, loader, tp);
             let elem_tp = match resolved.data(db) {
@@ -146,15 +164,15 @@ pub fn eval_expr<'a>(
                 Fields::Array { stride } => *stride,
                 _ => todo!(),
             };
-            let value = eval_expr(db, loader, elem_tp, expr);
+            let value = eval_expr_as(db, loader, expr, elem_tp);
             let bytes = value.as_bytes();
-            for i in 0..n {
+            for i in 0..*n {
                 let off = i * stride.size();
                 buf[off..off + bytes.len()].copy_from_slice(&bytes);
             }
             Value::Bytes(buf)
         }
-        ExprData::Struct(_, fields) => {
+        hir::ExprKind::Struct(fields) => {
             let mut buf = vec![0u8; layout.size()];
             let resolved = resolve_type(db, loader, tp);
             let decl_fields = match resolved.data(db) {
@@ -165,10 +183,11 @@ pub fn eval_expr<'a>(
                 Fields::Struct { fields } => fields,
                 _ => todo!(),
             };
-            let mut exprs: HashMap<Ident, ExprId> = fields.into_iter().collect();
+            let mut exprs: HashMap<Ident, &hir::Expr> =
+                fields.iter().map(|(name, expr)| (*name, expr)).collect();
             for (i, (field_name, field_tp)) in decl_fields.into_iter().enumerate() {
                 if let Some(expr) = exprs.remove(&field_name) {
-                    let value = eval_expr(db, loader, field_tp, expr);
+                    let value = eval_expr_as(db, loader, expr, field_tp);
                     let bytes = value.as_bytes();
                     let off = offsets[i].0 as usize;
                     buf[off..off + bytes.len()].copy_from_slice(&bytes);
@@ -176,22 +195,23 @@ pub fn eval_expr<'a>(
             }
             Value::Bytes(buf)
         }
-        ExprData::Cast(expr, _) => eval_expr(db, loader, tp, expr),
-        ExprData::Binop(..) => todo!(),
-        ExprData::Unop(..) => todo!(),
-        ExprData::Let(..) => todo!(),
-        ExprData::Var(_) => todo!(),
-        ExprData::FnCall(..) => todo!(),
-        ExprData::If(..) => todo!(),
-        ExprData::While(..) => todo!(),
-        ExprData::Assign(..) => todo!(),
-        ExprData::AddressOf(_) => todo!(),
-        ExprData::Deref(_) => todo!(),
-        ExprData::Seq(..) => todo!(),
-        ExprData::Field(..) => todo!(),
-        ExprData::Index(..) => todo!(),
-        ExprData::Range(..) => todo!(),
-        ExprData::Match(..) => todo!(),
-        ExprData::Error => todo!(),
+        hir::ExprKind::Cast { expr, .. } => eval_expr_as(db, loader, expr, tp),
+        hir::ExprKind::Binop(..) => todo!(),
+        hir::ExprKind::Unop(..) => todo!(),
+        hir::ExprKind::Let(..) => todo!(),
+        hir::ExprKind::Var(_) => todo!(),
+        hir::ExprKind::Call { .. } => todo!(),
+        hir::ExprKind::If(..) => todo!(),
+        hir::ExprKind::While(..) => todo!(),
+        hir::ExprKind::Assign(..) => todo!(),
+        hir::ExprKind::AddressOf(_) => todo!(),
+        hir::ExprKind::Deref(_) => todo!(),
+        hir::ExprKind::Seq(..) => todo!(),
+        hir::ExprKind::Field { .. } => todo!(),
+        hir::ExprKind::Index(..) => todo!(),
+        hir::ExprKind::Range(..) => todo!(),
+        hir::ExprKind::Match { .. } => todo!(),
+        hir::ExprKind::Variant { .. } => todo!(),
+        hir::ExprKind::Error => todo!(),
     }
 }
