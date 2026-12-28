@@ -1,8 +1,10 @@
 //! Name resolution across modules.
 //!
-//! Each module has three namespaces: types, values (functions and statics),
-//! and modules. A module's own definitions are collected by [`module_defs`];
-//! modules form a tree declared by `module` declarations in their parents.
+//! Each module has three independent namespaces: types, values (functions
+//! and statics), and modules. A name may be reused across namespaces — e.g. a
+//! type `t` and a function `t` can coexist in the same module. A module's own
+//! definitions are collected by [`module_defs`]; modules form a tree declared
+//! by `module` declarations in their parents.
 //!
 //! There are no imports. A path names a module relative to the current module
 //! (`self::`, `super::`, `crate::`, or a declared child module), and an item

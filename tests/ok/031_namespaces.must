@@ -1,0 +1,9 @@
+type t = i64
+
+fn t() -> t {
+    42
+}
+
+fn main() -> i64 {
+    t() as i64
+}
