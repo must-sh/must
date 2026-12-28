@@ -3154,8 +3154,9 @@ impl<'a> Env<'a> {
                     }
                     let checked = self.infer_expr(arg.expr, Some(param_tps[positional_index]));
                     provided[positional_index] = Some(hir::CallArg {
-                        value: hir::CallArgValue::Expr(checked.expr),
+                        expr: checked.expr,
                         tp: param_tps[positional_index],
+                        implicit: false,
                     });
                     positional_index += 1;
                 }
@@ -3207,8 +3208,9 @@ impl<'a> Env<'a> {
                     }
                     let checked = self.infer_expr(arg.expr, Some(param_tps[i]));
                     provided[i] = Some(hir::CallArg {
-                        value: hir::CallArgValue::Expr(checked.expr),
+                        expr: checked.expr,
                         tp: param_tps[i],
+                        implicit: false,
                     });
                 }
             }
@@ -3599,7 +3601,7 @@ impl<'a> Env<'a> {
     fn resolve_implicit(
         &mut self,
         expected: TypeId<'a>,
-        span: Span,
+        span: Span<'a>,
         param_name: Option<Ident<'a>>,
     ) -> Option<hir::CallArg<'a>> {
         if matches!(self.resolve(expected).data(self.db), TypeData::Error) {
@@ -3661,13 +3663,13 @@ impl<'a> Env<'a> {
         &mut self,
         candidates: Vec<ValueCandidate<'a>>,
         expected: TypeId<'a>,
-        span: Span,
+        span: Span<'a>,
     ) -> ImplicitGroupResult<'a> {
         let mode = TrialMode::Coerce { expected };
         let matches = self.matching_candidates(candidates, &mode);
         match matches.len() {
             0 => ImplicitGroupResult::NoMatch,
-            1 => match self.commit_candidate(matches.into_iter().next().unwrap(), expected) {
+            1 => match self.commit_candidate(matches.into_iter().next().unwrap(), expected, span) {
                 Some(arg) => ImplicitGroupResult::Found(arg),
                 None => ImplicitGroupResult::NoMatch,
             },
@@ -3754,19 +3756,67 @@ impl<'a> Env<'a> {
     }
 
     /// Commits a chosen implicit candidate, unifying its type with the
-    /// parameter type.
+    /// parameter type and materializing it as an ordinary HIR expression.
     fn commit_candidate(
         &mut self,
         candidate: ValueCandidate<'a>,
         expected: TypeId<'a>,
+        span: Span<'a>,
     ) -> Option<hir::CallArg<'a>> {
         if !self.coerce_into(candidate.tp, expected) {
             return None;
         }
+        let expr = self.implicit_expr(&candidate.kind, candidate.tp, span);
         Some(hir::CallArg {
-            value: hir::CallArgValue::Implicit(candidate.kind),
+            expr,
             tp: expected,
+            implicit: true,
         })
+    }
+
+    /// Builds the HIR expression for a resolved implicit value: a variable,
+    /// or a chain of field projections from one. The expression's span is the
+    /// call site, since the implicit argument is not written in source.
+    fn implicit_expr(
+        &self,
+        kind: &ImplicitKind<'a>,
+        tp: TypeId<'a>,
+        span: Span<'a>,
+    ) -> hir::Expr<'a> {
+        match kind {
+            ImplicitKind::Var(var_ref) => hir::Expr {
+                kind: hir::ExprKind::Var(*var_ref),
+                tp,
+                span,
+            },
+            ImplicitKind::Field { base, path } => {
+                // `path[0].0` is the resolved type of the base binding; each
+                // subsequent entry's container type is the previous field's
+                // resolved type, and the candidate's `tp` is the final
+                // field's type.
+                let mut expr = hir::Expr {
+                    kind: hir::ExprKind::Var(*base),
+                    tp: path[0].0,
+                    span,
+                };
+                for (i, (_, field)) in path.iter().enumerate() {
+                    let field_tp = if i + 1 < path.len() {
+                        path[i + 1].0
+                    } else {
+                        tp
+                    };
+                    expr = hir::Expr {
+                        kind: hir::ExprKind::Field {
+                            base: Box::new(expr),
+                            field: *field,
+                        },
+                        tp: field_tp,
+                        span,
+                    };
+                }
+                expr
+            }
+        }
     }
 
     fn var_ref_name(&self, base: VarRef<'a>) -> String {
@@ -4073,28 +4123,14 @@ impl<'a> Env<'a> {
         hir::Pattern { kind, tp, span }
     }
 
-    /// Zonks a typed call argument, including the container types of a
-    /// resolved implicit field projection.
+    /// Zonks a typed call argument.
     fn zonk_hir_call_arg(&mut self, arg: hir::CallArg<'a>) -> hir::CallArg<'a> {
-        let hir::CallArg { value, tp } = arg;
-        let tp = self.zonk(tp);
-        let value = match value {
-            hir::CallArgValue::Expr(e) => hir::CallArgValue::Expr(self.zonk_hir_expr(e)),
-            hir::CallArgValue::Implicit(kind) => {
-                let kind = match kind {
-                    ImplicitKind::Var(v) => ImplicitKind::Var(v),
-                    ImplicitKind::Field { base, path } => ImplicitKind::Field {
-                        base,
-                        path: path
-                            .into_iter()
-                            .map(|(tp, name)| (self.zonk(tp), name))
-                            .collect(),
-                    },
-                };
-                hir::CallArgValue::Implicit(kind)
-            }
-        };
-        hir::CallArg { value, tp }
+        let hir::CallArg { expr, tp, implicit } = arg;
+        hir::CallArg {
+            expr: self.zonk_hir_expr(expr),
+            tp: self.zonk(tp),
+            implicit,
+        }
     }
 
     /// Recursively replaces inference variables inside `tp` with concrete

@@ -17,7 +17,7 @@ use crate::{
     ast::{Ident, Span, StrLit},
     common::{Binop, Unop},
     module::ModuleId,
-    tp::{ImplicitKind, TypeId, VarRef},
+    tp::{TypeId, VarRef},
 };
 
 /// A typed expression.
@@ -93,20 +93,17 @@ pub struct MatchArm<'db> {
 }
 
 /// One argument of a call after implicit resolution, in parameter order.
+///
+/// Implicit arguments are resolved to ordinary expressions (a variable or a
+/// chain of field projections); `implicit` records that the argument was
+/// synthesized rather than written at the call site, for tooling such as
+/// inlay hints.
 #[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
 pub struct CallArg<'db> {
-    pub value: CallArgValue<'db>,
+    pub expr: Expr<'db>,
     /// The parameter type the argument is passed as.
     pub tp: TypeId<'db>,
-}
-
-/// Where a resolved call argument comes from.
-#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
-pub enum CallArgValue<'db> {
-    /// An expression written at the call site.
-    Expr(Expr<'db>),
-    /// An implicit value the type checker resolved from scope.
-    Implicit(ImplicitKind<'db>),
+    pub implicit: bool,
 }
 
 /// A typed pattern.

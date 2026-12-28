@@ -18,7 +18,7 @@ use crate::{
     hir,
     module::ModuleLoader,
     resolve::{self, ValueItem},
-    tp::{self, ImplicitKind, TypeData, TypeId, VarRef, struct_fields},
+    tp::{self, TypeData, TypeId, VarRef, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -706,47 +706,8 @@ impl<'a> Builder<'a> {
     fn lower_call_arg(&mut self, arg: &hir::CallArg<'a>) -> (Place, bytecode::Layout) {
         let layout = arg.tp.layout(self.db, self.loader);
         let place = self.new_tmp_var(arg.tp);
-        match &arg.value {
-            hir::CallArgValue::Expr(e) => self.lower(e, place),
-            hir::CallArgValue::Implicit(kind) => self.lower_implicit(kind, place, &layout),
-        }
+        self.lower(&arg.expr, place);
         (place, layout)
-    }
-
-    /// Loads an implicit value (a variable, a top-level function, or a field
-    /// projected from a variable) into `dest`, copying `layout` bytes.
-    fn lower_implicit(&mut self, kind: &ImplicitKind<'a>, dest: Place, layout: &bytecode::Layout) {
-        if matches!(layout.abi(), bytecode::Abi::Unit) {
-            return;
-        }
-        match kind {
-            ImplicitKind::Var(var_ref) => match var_ref {
-                VarRef::Local(x) => {
-                    let src = self.get_var(*x);
-                    src.copy_to(self, dest, layout);
-                }
-                VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, *id)
-                    .expect("implicit global was not resolved during type checking")
-                {
-                    ValueItem::Function { symbol, .. } => {
-                        self.push_inst(Inst::FnAddr(symbol));
-                        dest.store(self);
-                    }
-                    ValueItem::Static { .. } => {
-                        let src = self.place_for_var_ref(*var_ref);
-                        src.copy_to(self, dest, layout);
-                    }
-                },
-            },
-            ImplicitKind::Field { base, path } => {
-                let mut src = self.place_for_var_ref(*base);
-                for (container_tp, field) in path {
-                    let offset = self.get_offset(*container_tp, *field);
-                    src = src.add_offset(offset);
-                }
-                src.copy_to(self, dest, layout);
-            }
-        }
     }
 
     /// The byte offset of a field within values of type `tp`. Only struct
