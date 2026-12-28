@@ -165,7 +165,7 @@ pub fn type_check_func<'db>(
     }
     match func.body(db) {
         Some(body) => {
-            env.check_expr(body, ret_tp, false);
+            env.infer_expr(body, Some(ret_tp));
         }
         None => assert!(func.is_ext(db)),
     }
@@ -184,7 +184,7 @@ pub fn type_check_expr<'db>(
 ) -> tp::InferenceResult<'db> {
     let source = loader.source(db, module);
     let mut env: tp::Env = tp::Env::new(db, loader, module, source);
-    env.check_expr(expr, tp, false);
+    env.infer_expr(expr, Some(tp));
     env.finish()
 }
 

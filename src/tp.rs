@@ -5,19 +5,19 @@
 //! from the `ena` crate) and carry a *constraint* ([`InferValue`]) that records
 //! what kind of type they are allowed to be bound to (integer-ish, float, or
 //! anything). [`Env`] drives inference over the AST: [`Env::infer_expr`]
-//! synthesizes a type for each expression while [`Env::check_expr`] checks one
-//! against an expected type, emitting [`Diagnostic`]s through the salsa
+//! synthesizes a type for each expression and, when given an expected type,
+//! checks it against that type, emitting [`Diagnostic`]s through the salsa
 //! accumulator when they disagree. [`Env::zonk`] finally replaces every
 //! remaining inference variable with a concrete default type.
 //!
-//! Named types ([`TypeData::Var`], introduced by `type Name = ...`) are
+//! Named types ([`TypeData::Named`], introduced by `type Name = ...`) are
 //! *nominal*: a name denotes a type of its own, and coercion into it is
 //! one-way — a value of the underlying type coerces in (an integer becomes a
 //! pointer, an anonymous struct becomes a named struct), but a named value
 //! never coerces back out. Crossing the boundary requires an explicit `as`
 //! cast. See [`Env::coerce_into`] for the full rules.
 //!
-//! Generic types ([`TypeData::App`], introduced by `type Name[T, ...] = ...`,
+//! Generic types ([`TypeData::NamedApp`], introduced by `type Name[T, ...] = ...`,
 //! issue #8) are named types with type parameters. Use sites apply concrete
 //! arguments (`Option[i64]`), which substitute the parameters in the
 //! definition; each instantiation is nominal like a named type — an
@@ -817,6 +817,17 @@ pub struct InferenceResult<'db> {
     /// For every variable expression, the local binding or top-level item it
     /// resolved to, so the lowerer never re-resolves names.
     pub resolved_vars: HashMap<ExprId<'db>, VarRef<'db>>,
+}
+
+/// The result of inferring an expression, optionally against an expected
+/// type.
+#[derive(Debug, Clone, Copy)]
+pub struct Inferred<'a> {
+    pub tp: TypeId<'a>,
+    pub is_mut: bool,
+    /// Whether the expression coerced into the expected type; always true
+    /// when no expected type was supplied.
+    pub ok: bool,
 }
 
 /// The mutable state of a single type-checking pass over one scope tree.
@@ -2019,12 +2030,6 @@ impl<'a> Env<'a> {
     /// names that do not resolve or are cyclic (already diagnosed), are
     /// returned unchanged.
     pub fn resolve(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
-        self.resolve_bound(tp)
-    }
-
-    /// The implementation of [`Env::resolve`]: follows bound inference
-    /// variables and expands named types and instantiations.
-    fn resolve_bound(&mut self, tp: TypeId<'a>) -> TypeId<'a> {
         let mut seen: Vec<DefId<'a>> = vec![];
         let mut tp: TypeId<'a> = tp;
         loop {
@@ -2065,22 +2070,39 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Infers the type of `e`, recursing into subexpressions and accumulating
-    /// diagnostics for anything ill-typed. Returns the type together with
-    /// whether the expression is mutable (only relevant for assignment).
-    pub fn infer_expr(&mut self, e: ExprId<'a>) -> (TypeId<'a>, bool) {
-        self.infer_expr_expected(e, None)
-    }
-
-    /// Infers the type of `e` with an optional expected type from its
-    /// context. The expected type guides type-directed name resolution of
-    /// calls; the use site still coerces the result into it.
-    fn infer_expr_expected(
-        &mut self,
-        e: ExprId<'a>,
-        expected: Option<TypeId<'a>>,
-    ) -> (TypeId<'a>, bool) {
+    /// Infers the type of `e`. When `expected` is `Some(tp)`, also checks
+    /// that the inferred type coerces into `tp` and reports a mismatch.
+    pub fn infer_expr(&mut self, e: ExprId<'a>, expected: Option<TypeId<'a>>) -> Inferred<'a> {
         let db = self.db;
+        // Issue #36: an anonymous struct literal `.{ .. }` checked against a
+        // variant type is a variant value selecting the named alternative.
+        // The expected type is what disambiguates the two readings of
+        // `.{ .. }` (struct literal vs. variant value). A *named* literal
+        // `T .{ .. }` carries its own type and is handled below.
+        if let Some(expected) = expected
+            && matches!(e.data(db), ExprData::Struct(None, _))
+            && matches!(self.resolve(expected).data(db), TypeData::Variant(_))
+        {
+            let items = match e.data(db) {
+                ExprData::Struct(_, items) => items.clone(),
+                _ => unreachable!(),
+            };
+            if self.check_variant_selection(e, &items, expected) {
+                self.type_map.insert(e, expected);
+                return Inferred {
+                    tp: expected,
+                    is_mut: false,
+                    ok: true,
+                };
+            }
+            let error = TypeData::Error.wrap(db);
+            self.type_map.insert(e, error);
+            return Inferred {
+                tp: error,
+                is_mut: false,
+                ok: false,
+            };
+        }
         let (tp, is_mut) = match e.data(db) {
             ExprData::Int(_) => (self.new_numeric_var(), false),
             ExprData::Float(_) => (self.new_float_var(), false),
@@ -2097,8 +2119,8 @@ impl<'a> Env<'a> {
                 let tp = match op {
                     Add | Sub | Mul | Div | Mod => {
                         let tp = self.new_numeric_var();
-                        self.check_expr(expr, tp, false);
-                        self.check_expr(expr1, tp, false);
+                        self.infer_expr(expr, Some(tp));
+                        self.infer_expr(expr1, Some(tp));
                         tp
                     }
                     Eq | Lt | NEq | Gt | Le | Ge => {
@@ -2106,20 +2128,18 @@ impl<'a> Env<'a> {
                         // type, including `bool`, so the shared type variable
                         // must stay unconstrained.
                         let tp = self.new_unbound_var();
-                        self.check_expr(expr, tp, false);
-                        self.check_expr(expr1, tp, false);
+                        self.infer_expr(expr, Some(tp));
+                        self.infer_expr(expr1, Some(tp));
                         TypeData::Primitive(bytecode::Type::Bool).wrap(db)
                     }
                     And | Or => {
-                        self.check_expr(
+                        self.infer_expr(
                             expr,
-                            TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                            false,
+                            Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
                         );
-                        self.check_expr(
+                        self.infer_expr(
                             expr1,
-                            TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                            false,
+                            Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
                         );
                         TypeData::Primitive(bytecode::Type::Bool).wrap(db)
                     }
@@ -2131,14 +2151,13 @@ impl<'a> Env<'a> {
                 let tp = match op {
                     Neg => {
                         let tp = self.new_numeric_var();
-                        self.check_expr(expr, tp, false);
+                        self.infer_expr(expr, Some(tp));
                         tp
                     }
                     Not => {
-                        self.check_expr(
+                        self.infer_expr(
                             expr,
-                            TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                            false,
+                            Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
                         );
                         TypeData::Primitive(bytecode::Type::Bool).wrap(db)
                     }
@@ -2146,15 +2165,16 @@ impl<'a> Env<'a> {
                 (tp, false)
             }
             ExprData::Let(pat, e1, e2) => {
-                let (tp1, _) = self.infer_expr(e1);
+                let tp1 = self.infer_expr(e1, None).tp;
                 let bindings = self.check_pat(pat, tp1);
                 // Sequential `let`s in a block share one lexical scope, so
                 // implicit resolution sees all of them together (issue #45).
                 // Shadowed bindings are restored when the `let` ends.
                 let saved = self.push_bindings(bindings);
-                let result = self.infer_expr_expected(e2, expected);
+                let result = self.infer_expr(e2, expected);
                 self.pop_bindings(saved);
-                result
+                self.type_map.insert(e, result.tp);
+                return result;
             }
             ExprData::Var(path) => match self.resolve_value_use(e, &path, expected) {
                 Some((binding, var_ref)) => {
@@ -2168,14 +2188,13 @@ impl<'a> Env<'a> {
             }
             ExprData::Error => (TypeData::Error.wrap(db), true),
             ExprData::If(cond, th, el) => {
-                self.check_expr(
+                self.infer_expr(
                     cond,
-                    TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                    false,
+                    Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
                 );
-                let (tp, _) = self.infer_expr(th);
+                let tp = self.infer_expr(th, None).tp;
                 if let Some(el) = el {
-                    self.check_expr(el, tp, false);
+                    self.infer_expr(el, Some(tp));
                 } else if !self.coerce_into(tp, TypeData::Tuple(vec![]).wrap(db)) {
                     self.emit(Diagnostic::missing_else_branch(
                         db,
@@ -2187,24 +2206,23 @@ impl<'a> Env<'a> {
                 (tp, false)
             }
             ExprData::While(cond, body) => {
-                self.check_expr(
+                self.infer_expr(
                     cond,
-                    TypeData::Primitive(bytecode::Type::Bool).wrap(db),
-                    false,
+                    Some(TypeData::Primitive(bytecode::Type::Bool).wrap(db)),
                 );
-                self.infer_expr(body);
+                self.infer_expr(body, None);
                 (TypeData::Tuple(vec![]).wrap(db), false)
             }
             ExprData::Assign(e1, e2) => {
-                let (tp, is_mut) = self.infer_expr(e1);
+                let Inferred { tp, is_mut, .. } = self.infer_expr(e1, None);
                 if !is_mut {
                     self.emit(Diagnostic::cannot_assign(db, e1.span(db), self.source));
                 }
-                self.check_expr(e2, tp, false);
+                self.infer_expr(e2, Some(tp));
                 (TypeData::Tuple(vec![]).wrap(db), false)
             }
             ExprData::AddressOf(e) => {
-                let (tp, is_mut) = self.infer_expr(e);
+                let Inferred { tp, is_mut, .. } = self.infer_expr(e, None);
                 // `&e` takes the address of `e`, yielding `&T` / `&mut T`.
                 // This applies uniformly to slices (`&[]T` is a reference
                 // to the slice header, distinct from `[]T`), whole arrays
@@ -2218,7 +2236,7 @@ impl<'a> Env<'a> {
                 (result, false)
             }
             ExprData::Deref(e) => {
-                let (tp, _) = self.infer_expr(e);
+                let tp = self.infer_expr(e, None).tp;
                 match self.resolve(tp).data(db) {
                     TypeData::Ref(inner, is_mut) => (inner, is_mut),
                     TypeData::Error => (TypeData::Error.wrap(db), true),
@@ -2229,13 +2247,18 @@ impl<'a> Env<'a> {
                 }
             }
             ExprData::Tuple(exprs) => {
-                let tps = exprs.into_iter().map(|e| self.infer_expr(e).0).collect();
+                let tps = exprs
+                    .into_iter()
+                    .map(|e| self.infer_expr(e, None).tp)
+                    .collect();
                 (TypeData::Tuple(tps).wrap(db), false)
             }
             ExprData::Bool(_) => (TypeData::Primitive(bytecode::Type::Bool).wrap(db), false),
             ExprData::Seq(e1, e2) => {
-                self.infer_expr(e1);
-                self.infer_expr_expected(e2, expected)
+                self.infer_expr(e1, None);
+                let result = self.infer_expr(e2, expected);
+                self.type_map.insert(e, result.tp);
+                return result;
             }
             ExprData::Struct(name, mut items) => match name {
                 Some(path) => {
@@ -2254,7 +2277,11 @@ impl<'a> Env<'a> {
                                 &path,
                                 self.source,
                             ));
-                            return (TypeData::Error.wrap(db), false);
+                            return Inferred {
+                                tp: TypeData::Error.wrap(db),
+                                is_mut: false,
+                                ok: true,
+                            };
                         }
                         Err(failure) => {
                             self.emit(Diagnostic::resolve_error(
@@ -2263,7 +2290,11 @@ impl<'a> Env<'a> {
                                 &failure,
                                 self.source,
                             ));
-                            return (TypeData::Error.wrap(db), false);
+                            return Inferred {
+                                tp: TypeData::Error.wrap(db),
+                                is_mut: false,
+                                ok: true,
+                            };
                         }
                     };
                     // A generic type must be applied to its type arguments;
@@ -2288,7 +2319,7 @@ impl<'a> Env<'a> {
                                     let mut iter = items.extract_if(.., |(name, _)| *name == field);
                                     match (iter.next(), iter.next()) {
                                         (Some((_, expr)), None) => {
-                                            self.check_expr(expr, tp.1, false);
+                                            self.infer_expr(expr, Some(tp.1));
                                         }
                                         (Some(_), Some(_)) => {
                                             self.emit(Diagnostic::duplicate_field(
@@ -2362,14 +2393,14 @@ impl<'a> Env<'a> {
                             ));
                         }
                         seen.push(field);
-                        let (tp, _) = self.infer_expr(expr);
+                        let tp = self.infer_expr(expr, None).tp;
                         fields.push((field, tp));
                     }
                     (TypeData::Struct(fields).wrap(db), false)
                 }
             },
             ExprData::Field(expr, ident) => {
-                let (tp, is_mut) = self.infer_expr(expr);
+                let Inferred { tp, is_mut, .. } = self.infer_expr(expr, None);
                 match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Named(id) => {
@@ -2430,19 +2461,19 @@ impl<'a> Env<'a> {
                     // are checked against it. (`swap_remove(0)` would scramble
                     // the order and infer one element twice.)
                     let first_expr = iter.next().unwrap();
-                    let (tp, _) = self.infer_expr(first_expr);
+                    let tp = self.infer_expr(first_expr, None).tp;
                     for e in iter {
-                        self.check_expr(e, tp, false);
+                        self.infer_expr(e, Some(tp));
                     }
                     (TypeData::Array(n, tp).wrap(db), false)
                 }
             }
             ExprData::ArrayRepeat(elem, n) => {
-                let (tp, _) = self.infer_expr(elem);
+                let tp = self.infer_expr(elem, None).tp;
                 (TypeData::Array(n, tp).wrap(db), false)
             }
             ExprData::Index(e1, e2) => {
-                let (tp, is_mut) = self.infer_expr(e1);
+                let Inferred { tp, is_mut, .. } = self.infer_expr(e1, None);
                 let (elem_tp, is_mut, base_is_slice) = match self.resolve(tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true, false),
                     TypeData::Slice(tp, is_mut) => (tp, is_mut, true),
@@ -2452,7 +2483,7 @@ impl<'a> Env<'a> {
                         (TypeData::Error.wrap(db), true, false)
                     }
                 };
-                let idx_tp = self.infer_expr(e2).0;
+                let idx_tp = self.infer_expr(e2, None).tp;
                 match self.resolve(idx_tp).data(db) {
                     TypeData::Error => (TypeData::Error.wrap(db), true),
                     TypeData::Range => {
@@ -2494,15 +2525,13 @@ impl<'a> Env<'a> {
                 }
             }
             ExprData::Range(e1, e2) => {
-                self.check_expr(
+                self.infer_expr(
                     e1,
-                    TypeData::Primitive(bytecode::Type::UInt64).wrap(db),
-                    false,
+                    Some(TypeData::Primitive(bytecode::Type::UInt64).wrap(db)),
                 );
-                self.check_expr(
+                self.infer_expr(
                     e2,
-                    TypeData::Primitive(bytecode::Type::UInt64).wrap(db),
-                    false,
+                    Some(TypeData::Primitive(bytecode::Type::UInt64).wrap(db)),
                 );
                 (TypeData::Range.wrap(db), false)
             }
@@ -2520,7 +2549,7 @@ impl<'a> Env<'a> {
                     &mut vec![],
                     &self.type_params,
                 );
-                let (from_tp, _) = self.infer_expr(expr);
+                let from_tp = self.infer_expr(expr, None).tp;
                 // The cast rules operate on the resolved structure; the
                 // diagnostic below reports the types as the user wrote
                 // them, so aliases keep their names.
@@ -2615,10 +2644,16 @@ impl<'a> Env<'a> {
                 // The scrutinee must be a variant: `match` dispatches on its
                 // runtime tag. Resolve through aliases / instantiations to
                 // see the sum type's alternatives.
-                let (scrut_tp, _) = self.infer_expr(scrutinee);
+                let scrut_tp = self.infer_expr(scrutinee, None).tp;
                 let alts = match self.resolve(scrut_tp).data(db) {
                     TypeData::Variant(alts) => alts.clone(),
-                    TypeData::Error => return (TypeData::Error.wrap(db), false),
+                    TypeData::Error => {
+                        return Inferred {
+                            tp: TypeData::Error.wrap(db),
+                            is_mut: false,
+                            ok: true,
+                        };
+                    }
                     _ => {
                         self.emit(Diagnostic::not_a_variant(
                             db,
@@ -2626,7 +2661,11 @@ impl<'a> Env<'a> {
                             scrut_tp,
                             self.source,
                         ));
-                        return (TypeData::Error.wrap(db), false);
+                        return Inferred {
+                            tp: TypeData::Error.wrap(db),
+                            is_mut: false,
+                            ok: true,
+                        };
                     }
                 };
                 // Every arm produces the same type; a single shared inference
@@ -2671,7 +2710,7 @@ impl<'a> Env<'a> {
                     };
                     // Bind the arm's pattern variables for the arm body only.
                     let saved = self.push_bindings(bindings);
-                    self.check_expr(body, ret_tp, false);
+                    self.infer_expr(body, Some(ret_tp));
                     self.pop_bindings(saved);
                 }
                 // Exhaustiveness: every alternative must be covered.
@@ -2707,10 +2746,32 @@ impl<'a> Env<'a> {
             ));
             let tp = TypeData::Error.wrap(db);
             self.type_map.insert(e, tp);
-            return (tp, is_mut);
+            return Inferred {
+                tp,
+                is_mut,
+                ok: true,
+            };
         }
         self.type_map.insert(e, tp);
-        (tp, is_mut)
+        let mut ok = true;
+        if let Some(expected) = expected {
+            ok = self.coerce_into(tp, expected);
+            if !ok {
+                let mut diag = Diagnostic::type_mismatch(db, e.span(db), expected, tp, self.source);
+                // If a local binding shadowed a top-level value of the same
+                // name, point the user at the explicit path.
+                if let ExprData::Var(path) = e.data(db)
+                    && path.segments.len() == 1
+                    && matches!(self.resolved_vars.get(&e), Some(VarRef::Local(_)))
+                {
+                    diag.notes.extend(self.shadowed_notes(path.segments[0]));
+                }
+                diag.notes
+                    .extend(self.shadowed_callee_notes.iter().cloned());
+                self.emit(diag);
+            }
+        }
+        Inferred { tp, is_mut, ok }
     }
 
     /// Binds a set of pattern variables into the current scope.
@@ -2758,69 +2819,12 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Infers the type of `e` and checks it against the expected type `tp`,
-    /// reporting a [`Diagnostic::type_mismatch`] if they are incompatible.
-    ///
-    /// When `exp_mut` is set, `e` must additionally be a mutable place.
-    ///
-    /// Returns whether the check succeeded: `false` when the inferred type
-    /// could not be coerced into `tp` (the mismatch is reported) or when
-    /// `e` is not the mutable place `exp_mut` requires. Callers that infer
-    /// can use the flag to avoid compounding an already-reported failure
-    /// with follow-up diagnostics.
-    pub fn check_expr(&mut self, e: ExprId<'a>, tp: TypeId<'a>, exp_mut: bool) -> bool {
-        // Issue #36: an anonymous struct literal `.{ .. }` checked against a
-        // variant type is a variant value selecting the named alternative.
-        // The expected type is what disambiguates the two readings of
-        // `.{ .. }` (struct literal vs. variant value). A *named* literal
-        // `T .{ .. }` carries its own type and is handled in `infer_expr`.
-        if matches!(e.data(self.db), ExprData::Struct(None, _))
-            && matches!(self.resolve(tp).data(self.db), TypeData::Variant(_))
-        {
-            let items = match e.data(self.db) {
-                ExprData::Struct(_, items) => items.clone(),
-                _ => unreachable!(),
-            };
-            if self.check_variant_selection(e, &items, tp) {
-                self.type_map.insert(e, tp);
-                true
-            } else {
-                self.type_map.insert(e, TypeData::Error.wrap(self.db));
-                false
-            }
-        } else {
-            let (tp_inferred, mut_inferred) = self.infer_expr_expected(e, Some(tp));
-            let ok = self.coerce_into(tp_inferred, tp) && (!exp_mut || mut_inferred);
-            if !ok {
-                let mut diag = Diagnostic::type_mismatch(
-                    self.db,
-                    e.span(self.db),
-                    tp,
-                    tp_inferred,
-                    self.source,
-                );
-                // If a local binding shadowed a top-level value of the same
-                // name, point the user at the explicit path.
-                if let ExprData::Var(path) = e.data(self.db)
-                    && path.segments.len() == 1
-                    && matches!(self.resolved_vars.get(&e), Some(VarRef::Local(_)))
-                {
-                    diag.notes.extend(self.shadowed_notes(path.segments[0]));
-                }
-                diag.notes
-                    .extend(self.shadowed_callee_notes.iter().cloned());
-                self.emit(diag);
-            }
-            ok
-        }
-    }
-
     /// Checks that the struct-literal fields `items` select a valid alternative
     /// of the variant type `variant_tp` (issue #36): there must be exactly one
     /// field, its name must be one of the variant's alternatives, and its value
     /// must coerce to that alternative's payload type. Reports a diagnostic and
     /// returns `false` when the selection itself is invalid; a bad payload is
-    /// reported by the recursive [`Env::check_expr`] call. The caller records
+    /// reported by the recursive [`Env::infer_expr`] call. The caller records
     /// the resulting type for the expression.
     fn check_variant_selection(
         &mut self,
@@ -2855,7 +2859,7 @@ impl<'a> Env<'a> {
                 return false;
             }
         };
-        self.check_expr(expr, payload_tp, false);
+        self.infer_expr(expr, Some(payload_tp));
         true
     }
 
@@ -2913,7 +2917,7 @@ impl<'a> Env<'a> {
                 (sig, implicit_names, local_notes)
             }
             _ => {
-                let (fn_tp, _) = self.infer_expr(fn_expr);
+                let fn_tp = self.infer_expr(fn_expr, None).tp;
                 let sig = match self.resolve(fn_tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => return (TypeData::Error.wrap(db), true),
@@ -3005,7 +3009,7 @@ impl<'a> Env<'a> {
                         ));
                         continue;
                     }
-                    self.check_expr(arg.expr, param_tps[positional_index], false);
+                    self.infer_expr(arg.expr, Some(param_tps[positional_index]));
                     provided[positional_index] = Some(ResolvedCallArg {
                         value: ResolvedArgValue::Expr(arg.expr),
                         tp: param_tps[positional_index],
@@ -3058,7 +3062,7 @@ impl<'a> Env<'a> {
                         ));
                         continue;
                     }
-                    self.check_expr(arg.expr, param_tps[i], false);
+                    self.infer_expr(arg.expr, Some(param_tps[i]));
                     provided[i] = Some(ResolvedCallArg {
                         value: ResolvedArgValue::Expr(arg.expr),
                         tp: param_tps[i],
@@ -3397,7 +3401,10 @@ impl<'a> Env<'a> {
                     if positional_index >= param_tps.len() {
                         return false;
                     }
-                    if !self.check_expr(arg.expr, param_tps[positional_index], false) {
+                    if !self
+                        .infer_expr(arg.expr, Some(param_tps[positional_index]))
+                        .ok
+                    {
                         return false;
                     }
                     provided[positional_index] = true;
@@ -3415,7 +3422,7 @@ impl<'a> Env<'a> {
                     if provided[i] {
                         return false;
                     }
-                    if !self.check_expr(arg.expr, param_tps[i], false) {
+                    if !self.infer_expr(arg.expr, Some(param_tps[i])).ok {
                         return false;
                     }
                     provided[i] = true;
@@ -3762,7 +3769,7 @@ impl<'a> Env<'a> {
     /// turned into [`TypeData::Error`].
     fn zonk_bound(&mut self, tp: TypeId<'a>, bound: &[Ident<'a>]) -> TypeId<'a> {
         let db = self.db;
-        let tp = self.resolve_bound(tp);
+        let tp = self.resolve(tp);
         match tp.data(db) {
             TypeData::Infer(id) => match self.unif_table.probe_value(id) {
                 InferValue::Numeric => TypeData::Primitive(bytecode::Type::Int64).wrap(db),
