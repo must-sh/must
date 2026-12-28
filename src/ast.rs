@@ -78,14 +78,24 @@ pub enum Def<'db> {
         span: Span<'db>,
     },
     /// `[pub] static [mut] name: type = value`.
-    Static {
-        name: Ident<'db>,
-        is_pub: bool,
-        is_mut: bool,
-        tp: TypeExprId<'db>,
-        value: ExprId<'db>,
-        span: Span<'db>,
-    },
+    Static { def: StaticDef<'db>, is_pub: bool },
+}
+
+/// A `static` definition: `static [mut] name: type = value`.
+#[salsa::tracked(debug)]
+pub struct StaticDef<'db> {
+    #[returns(clone)]
+    pub name: Ident<'db>,
+    #[returns(clone)]
+    pub is_mut: bool,
+    #[returns(clone)]
+    pub tp: TypeExprId<'db>,
+    #[returns(clone)]
+    pub value: ExprId<'db>,
+    #[returns(clone)]
+    pub span: Span<'db>,
+    #[returns(clone)]
+    pub sf: Source,
 }
 
 /// A `type` definition: `type Name[T, ...] = <type_expr>`. The right-hand

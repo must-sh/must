@@ -1,6 +1,6 @@
 //! The compiler's intermediate representation ("bytecode").
 //!
-//! The lowerer translates type-checked AST expressions into [`Inst`]
+//! The lowerer translates typed HIR expressions into [`Inst`]
 //! instructions over a virtual stack, grouped into basic [`Block`]s ending in
 //! a [`Terminator`]. [`Func`] bundles blocks together with the stack-slot
 //! [`Layout`]s of every local variable. [`Type`] describes primitive machine

@@ -1,25 +1,24 @@
-//! Lowering from type-checked AST to the bytecode IR ([`crate::bytecode`]).
+//! Lowering from typed HIR to the bytecode IR ([`crate::bytecode`]).
 //!
-//! [`Builder`] walks one function's AST and emits stack-machine instructions
-//! into basic blocks. Every expression is lowered into a [`Place`] (a stack
-//! slot, optionally through a pointer), and types/layouts are taken from the
-//! inference result produced by [`crate::driver::type_check_func`].
+//! [`Builder`] walks one function's typed HIR and emits stack-machine
+//! instructions into basic blocks. Every expression is lowered into a
+//! [`Place`] (a stack slot, optionally through a pointer), and types/layouts
+//! come from the HIR nodes themselves — every expression carries its zonked
+//! type, and every name, call argument, and field reference is already
+//! resolved.
 
 use std::collections::HashMap;
 
 use salsa::Database;
 
 use crate::{
-    ast::{self, ExprData, ExprId, Ident, PatternData, PatternId},
+    ast::Ident,
     bytecode::{self, Block, Func, FuncSig, Inst, Terminator},
     common::Binop,
-    driver::type_check_func,
+    hir,
     module::ModuleLoader,
     resolve::{self, ValueItem},
-    tp::{
-        self, ImplicitKind, ResolvedArgValue, ResolvedCallArg, TypeData, TypeId, VarRef,
-        struct_fields,
-    },
+    tp::{self, ImplicitKind, TypeData, TypeId, VarRef, struct_fields},
 };
 
 /// A storage location in the generated code.
@@ -153,22 +152,10 @@ pub struct Builder<'a> {
     variables: Vec<bytecode::Layout>,
     db: &'a dyn Database,
     loader: ModuleLoader,
-    func: ast::FnDef<'a>,
-    /// Inferred type of every expression in this function, computed once up
-    /// front (the type checker is salsa-memoized, so this is cheap).
-    type_map: HashMap<ExprId<'a>, TypeId<'a>>,
-    /// Resolved call arguments, in parameter order (issue #45).
-    call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
-    /// Resolved variable references, so the lowerer never re-resolves names.
-    resolved_vars: HashMap<ExprId<'a>, VarRef<'a>>,
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(db: &'a dyn Database, loader: ModuleLoader, func: ast::FnDef<'a>) -> Self {
-        let result = type_check_func(db, loader, func);
-        let type_map = result.type_map.clone();
-        let call_args = result.call_args.clone();
-        let resolved_vars = result.resolved_vars.clone();
+    pub fn new(db: &'a dyn Database, loader: ModuleLoader) -> Self {
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
@@ -176,10 +163,6 @@ impl<'a> Builder<'a> {
             current_block: 0,
             db,
             loader,
-            func,
-            type_map,
-            call_args,
-            resolved_vars,
         }
     }
 
@@ -188,27 +171,14 @@ impl<'a> Builder<'a> {
         self.blocks[self.current_block].insts.push(inst);
     }
 
-    /// Looks up the inferred type of an expression.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the expression has no recorded type, which means type
-    /// checking was skipped or incomplete.
-    pub fn get_tp(&self, e: ExprId<'a>) -> TypeId<'a> {
-        *self
-            .type_map
-            .get(&e)
-            .expect("expression was not type-checked")
-    }
-
     /// The memory layout of an expression's type.
-    pub fn get_layout_of_expr(&self, e: ExprId<'a>) -> bytecode::Layout {
-        self.get_tp(e).layout(self.db, self.loader)
+    pub fn get_layout_of_expr(&self, e: &hir::Expr<'a>) -> bytecode::Layout {
+        e.tp.layout(self.db, self.loader)
     }
 
     /// Lowers `e` into a fresh stack slot and returns that slot.
-    pub fn lower_into_tmp(&mut self, e: ExprId<'a>) -> Place {
-        let tp = self.get_tp(e);
+    pub fn lower_into_tmp(&mut self, e: &hir::Expr<'a>) -> Place {
+        let tp = e.tp;
         let x = self.new_tmp_var(tp);
         self.lower(e, x);
         x
@@ -217,43 +187,36 @@ impl<'a> Builder<'a> {
     /// Lowers `e` to the storage location it denotes, without copying the
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
-    pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
-        match e.data(self.db) {
-            ExprData::Error => panic!(),
-            ExprData::Var(_) => {
-                let var_ref = *self
-                    .resolved_vars
-                    .get(&e)
-                    .expect("variable was not resolved during type checking");
-                self.place_for_var_ref(var_ref)
-            }
-            ExprData::Field(expr, name) => {
-                let tp_struct = self.get_tp(expr);
-                let offset = self.get_offset(tp_struct, name);
-                let place = self.lower_place(expr);
+    pub fn lower_place(&mut self, e: &hir::Expr<'a>) -> Place {
+        match &e.kind {
+            hir::ExprKind::Error => panic!(),
+            hir::ExprKind::Var(var_ref) => self.place_for_var_ref(*var_ref),
+            hir::ExprKind::Field { base, field } => {
+                let tp_struct = base.tp;
+                let offset = self.get_offset(tp_struct, *field);
+                let place = self.lower_place(base);
                 place.add_offset(offset)
             }
-            ExprData::Let(pat, e1, e2) => {
+            hir::ExprKind::Let(pat, e1, e2) => {
                 let place = self.lower_into_tmp(e1);
-                let tp = self.get_tp(e1);
-                self.lower_pat(pat, tp, place);
+                self.lower_pat(pat, place);
                 self.lower_place(e2)
             }
-            ExprData::Seq(e1, e2) => {
+            hir::ExprKind::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
                 self.lower_place(e2)
             }
-            ExprData::Deref(expr) => {
+            hir::ExprKind::Deref(expr) => {
                 let id = self.lower_into_tmp(expr).as_local_id().unwrap();
                 Place::Ref {
                     local_id: id,
                     offset: 0,
                 }
             }
-            ExprData::Index(e1, e2) => match self.get_tp(e2).data(self.db) {
+            hir::ExprKind::Index(e1, e2) => match e2.tp.data(self.db) {
                 TypeData::Primitive(_) => {
-                    let elem_layout = self.get_tp(e).layout(self.db, self.loader);
-                    match self.get_tp(e1).data(self.db) {
+                    let elem_layout = self.get_layout_of_expr(e);
+                    match e1.tp.data(self.db) {
                         TypeData::Slice(..) => {
                             self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
                         }
@@ -284,24 +247,24 @@ impl<'a> Builder<'a> {
     }
 
     /// Lowers `e`, storing its value into `dest`.
-    pub fn lower(&mut self, e: ExprId<'a>, dest: Place) {
-        match e.data(self.db) {
-            ExprData::Int(n) => {
+    pub fn lower(&mut self, e: &hir::Expr<'a>, dest: Place) {
+        match &e.kind {
+            hir::ExprKind::Int(n) => {
                 let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
-                self.push_inst(Inst::PushInt(n, tp));
+                self.push_inst(Inst::PushInt(*n, tp));
                 dest.store(self);
             }
-            ExprData::Float(n) => {
+            hir::ExprKind::Float(n) => {
                 let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
                 let fnum = n.text(self.db).parse().unwrap(); // TODO: this fails if user float is improper
                 self.push_inst(Inst::PushFloat(fnum, tp));
                 dest.store(self);
             }
-            ExprData::Char(c) => {
-                self.push_inst(Inst::PushInt(c as u64, bytecode::Type::UInt8));
+            hir::ExprKind::Char(c) => {
+                self.push_inst(Inst::PushInt(*c as u64, bytecode::Type::UInt8));
                 dest.store(self);
             }
-            ExprData::Str(s) => {
+            hir::ExprKind::Str(s) => {
                 let bytes = s.text(self.db).as_bytes();
                 for (i, b) in bytes.iter().enumerate() {
                     self.push_inst(Inst::PushInt(*b as u64, bytecode::Type::UInt8));
@@ -310,7 +273,7 @@ impl<'a> Builder<'a> {
                 self.push_inst(Inst::PushInt(0, bytecode::Type::UInt8));
                 dest.add_offset(bytes.len() as u32).store(self);
             }
-            ExprData::Binop(op, e1, e2) => {
+            hir::ExprKind::Binop(op, e1, e2) => {
                 let x = self.lower_into_tmp(e1);
                 let y = self.lower_into_tmp(e2);
 
@@ -319,34 +282,29 @@ impl<'a> Builder<'a> {
                 x.load(self, tp);
                 y.load(self, tp);
 
-                self.push_inst(Inst::Binop(op, tp));
+                self.push_inst(Inst::Binop(*op, tp));
                 dest.store(self);
             }
-            ExprData::Unop(op, e1) => {
+            hir::ExprKind::Unop(op, e1) => {
                 let x = self.lower_into_tmp(e1);
 
                 let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
 
                 x.load(self, tp);
-                self.push_inst(Inst::Unop(op, tp));
+                self.push_inst(Inst::Unop(*op, tp));
                 dest.store(self);
             }
-            ExprData::Let(pat, e1, e2) => {
+            hir::ExprKind::Let(pat, e1, e2) => {
                 let place = self.lower_into_tmp(e1);
-                let tp = self.get_tp(e1);
-                self.lower_pat(pat, tp, place);
+                self.lower_pat(pat, place);
                 self.lower(e2, dest)
             }
-            ExprData::Var(_) => {
+            hir::ExprKind::Var(var_ref) => {
                 // A top-level function is a value, not a place: its pointer
                 // is materialized directly. Copying it like an ordinary
                 // variable would memcpy through the `FnAddr` result, i.e.
                 // read the function's code as data (issue #29).
-                let var_ref = *self
-                    .resolved_vars
-                    .get(&e)
-                    .expect("variable was not resolved during type checking");
-                match var_ref {
+                match *var_ref {
                     VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id)
                         .expect("global item was not resolved during type checking")
                     {
@@ -356,7 +314,7 @@ impl<'a> Builder<'a> {
                         }
                         ValueItem::Static { .. } => {
                             let layout = self.get_layout_of_expr(e);
-                            let src = self.place_for_var_ref(var_ref);
+                            let src = self.place_for_var_ref(*var_ref);
                             src.copy_to(self, dest, &layout);
                         }
                     },
@@ -367,7 +325,11 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            ExprData::FnCall(expr, _type_args, _args) => {
+            hir::ExprKind::Call {
+                callee,
+                type_args: _,
+                args,
+            } => {
                 // Type arguments are erased: a generic function is compiled
                 // once, so the call is emitted exactly like a call to a
                 // non-generic function (the type checker has already
@@ -381,8 +343,8 @@ impl<'a> Builder<'a> {
 
                 // The type checker resolved implicit arguments (issue #45)
                 // and recorded the full argument list in parameter order.
-                for arg in self.resolved_args(e) {
-                    let (place, layout) = self.lower_resolved_arg(&arg);
+                for arg in args {
+                    let (place, layout) = self.lower_call_arg(arg);
                     match layout.abi() {
                         bytecode::Abi::Unit => (),
                         bytecode::Abi::Scalar(tp) => {
@@ -401,11 +363,11 @@ impl<'a> Builder<'a> {
                 // pushed and called through: `CallDynamic` pops the
                 // pointer itself off the stack (above the args), not the
                 // address of a slot holding it (issue #29).
-                if let Some(name) = self.direct_callee(expr) {
+                if let Some(name) = self.direct_callee(callee) {
                     self.push_inst(Inst::Call(name));
                 } else {
-                    self.lower_place(expr).load_ptr(self);
-                    let sig = match self.get_tp(expr).data(self.db) {
+                    self.lower_place(callee).load_ptr(self);
+                    let sig = match callee.tp.data(self.db) {
                         TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, self.loader, sig),
                         _ => panic!(),
                     };
@@ -419,8 +381,8 @@ impl<'a> Builder<'a> {
                     bytecode::Abi::Struct => (),
                 };
             }
-            ExprData::Error => panic!("no errors allowed here"),
-            ExprData::If(cond, th, el) => {
+            hir::ExprKind::Error => panic!("no errors allowed here"),
+            hir::ExprKind::If(cond, th, el) => {
                 let th_block = self.new_block();
                 let el_block = self.new_block();
                 let next_block = self.new_block();
@@ -440,7 +402,7 @@ impl<'a> Builder<'a> {
 
                 self.switch_to_block(next_block);
             }
-            ExprData::While(cond, body) => {
+            hir::ExprKind::While(cond, body) => {
                 let cond_block = self.new_block();
                 let body_block = self.new_block();
                 let next_block = self.new_block();
@@ -461,92 +423,69 @@ impl<'a> Builder<'a> {
 
                 self.switch_to_block(next_block);
             }
-            ExprData::Assign(e1, e2) => {
+            hir::ExprKind::Assign(e1, e2) => {
                 let dest = self.lower_place(e1);
                 self.lower(e2, dest);
             }
-            ExprData::AddressOf(e) => {
+            hir::ExprKind::AddressOf(e) => {
                 // `&e` takes the address of `e`, yielding a plain pointer:
                 // `&T` / `&mut T` (including `&[]T` for a slice and `&[N]T`
                 // for a whole array, which can be cast to `[]T` with `as`).
                 self.lower_place(e).leave_addr(self);
                 dest.store(self);
             }
-            ExprData::Deref(_) => {
+            hir::ExprKind::Deref(_) => {
                 let layout = self.get_layout_of_expr(e);
                 let src = self.lower_place(e);
                 src.copy_to(self, dest, &layout);
             }
-            ExprData::Tuple(exprs) => {
+            hir::ExprKind::Tuple(exprs) => {
                 let fields = match self.get_layout_of_expr(e).fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => panic!(),
                 };
-                for (i, e) in exprs.into_iter().enumerate() {
+                for (i, e) in exprs.iter().enumerate() {
                     self.lower(e, dest.add_offset(fields[i].0));
                 }
             }
-            ExprData::Bool(b) => {
-                self.push_inst(Inst::PushBool(b));
+            hir::ExprKind::Bool(b) => {
+                self.push_inst(Inst::PushBool(*b));
                 dest.store(self);
             }
-            ExprData::Seq(e1, e2) => {
+            hir::ExprKind::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
                 self.lower(e2, dest)
             }
-            ExprData::Struct(_, exprs) => {
-                // The type checker records the literal's type: a named type
-                // (zonked to its definition), an anonymous struct, or — for a
-                // variant value (issue #36) — a variant. Dispatch on it.
-                match self.get_tp(e).data(self.db) {
-                    TypeData::Struct(fields) => {
-                        let fields = fields.clone();
-                        let offsets = match self.get_layout_of_expr(e).fields {
-                            bytecode::Fields::Struct { fields } => fields,
-                            _ => panic!(),
-                        };
-                        let mut exprs_map: HashMap<_, _> = exprs.into_iter().collect();
-                        for (i, (name, _)) in fields.iter().enumerate() {
-                            let e = exprs_map
-                                .remove(name)
-                                .expect("field was not resolved during type checking");
-                            self.lower(e, dest.add_offset(offsets[i].0));
-                        }
-                    }
-                    TypeData::Variant(alts) => {
-                        let alts = alts.clone();
-                        // A variant value is a single field selecting the
-                        // alternative; the field's value is the payload.
-                        let mut exprs = exprs.into_iter();
-                        let (tag, payload) =
-                            exprs.next().expect("variant value selects one alternative");
-                        debug_assert!(
-                            exprs.next().is_none(),
-                            "variant value selects one alternative"
-                        );
-                        let tag_index = alts
-                            .iter()
-                            .position(|(n, _)| *n == tag)
-                            .expect("variant tag was not resolved during type checking");
-                        // The layout is `{ tag: u64, payload: <union> }`: store
-                        // the discriminant at offset 0, then the payload.
-                        let offsets = match self.get_layout_of_expr(e).fields {
-                            bytecode::Fields::Struct { fields } => fields,
-                            _ => panic!(),
-                        };
-                        self.push_inst(Inst::PushInt(tag_index as u64, bytecode::Type::UInt64));
-                        dest.store(self);
-                        self.lower(payload, dest.add_offset(offsets[1].0));
-                    }
-                    _ => panic!("struct literal was not resolved during type checking"),
+            hir::ExprKind::Struct(fields) => {
+                // HIR struct fields are in declaration order, matching the
+                // layout's field offsets.
+                let offsets = match self.get_layout_of_expr(e).fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                for (i, (_, expr)) in fields.iter().enumerate() {
+                    self.lower(expr, dest.add_offset(offsets[i].0));
                 }
             }
-            ExprData::Field(_, _) => {
-                let layout = &self.get_layout_of_expr(e);
-                let src = self.lower_place(e);
-                src.copy_to(self, dest, layout);
+            hir::ExprKind::Variant { tag_index, payload } => {
+                // A variant value is a single field selecting the
+                // alternative; the field's value is the payload. The layout
+                // is `{ tag: u64, payload: <union> }`: store the discriminant
+                // at offset 0, then the payload.
+                let offsets = match self.get_layout_of_expr(e).fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                self.push_inst(Inst::PushInt(*tag_index as u64, bytecode::Type::UInt64));
+                dest.store(self);
+                self.lower(payload, dest.add_offset(offsets[1].0));
             }
-            ExprData::Array(exprs) => {
+            hir::ExprKind::Field { .. } => {
+                let layout = self.get_layout_of_expr(e);
+                let src = self.lower_place(e);
+                src.copy_to(self, dest, &layout);
+            }
+            hir::ExprKind::Array(exprs) => {
                 let mut x = 0;
                 let elem_size = match self.get_layout_of_expr(e).fields {
                     bytecode::Fields::Array { stride, .. } => stride.size(),
@@ -557,7 +496,7 @@ impl<'a> Builder<'a> {
                     x += elem_size as u32;
                 }
             }
-            ExprData::ArrayRepeat(elem, n) => {
+            hir::ExprKind::ArrayRepeat(elem, n) => {
                 let elem_layout = match self.get_layout_of_expr(e).fields {
                     bytecode::Fields::Array { stride } => *stride,
                     _ => panic!(),
@@ -565,20 +504,21 @@ impl<'a> Builder<'a> {
                 let elem_size = elem_layout.size();
                 let src = self.lower_into_tmp(elem);
                 let mut x = 0;
-                for _ in 0..n {
+                for _ in 0..*n {
                     src.copy_to(self, dest.add_offset(x), &elem_layout);
                     x += elem_size as u32;
                 }
             }
-            ExprData::Index(e1, e2) => {
-                let is_range = matches!(self.get_tp(e2).data(self.db), TypeData::Range);
+            hir::ExprKind::Index(e1, e2) => {
+                let is_range = matches!(e2.tp.data(self.db), TypeData::Range);
                 let zero_start = matches!(
-                    e2.data(self.db),
-                    ExprData::Range(start, _) if matches!(start.data(self.db), ExprData::Int(0))
+                    &e2.kind,
+                    hir::ExprKind::Range(start, _)
+                        if matches!(&start.kind, hir::ExprKind::Int(0))
                 );
                 // Push the base pointer: a slice header's `ptr` or the
                 // address of an array.
-                let elem_tp = match self.get_tp(e1).data(self.db) {
+                let elem_tp = match e1.tp.data(self.db) {
                     TypeData::Slice(tp, _) => {
                         self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
                         tp
@@ -622,13 +562,13 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            ExprData::Range(e1, e2) => {
+            hir::ExprKind::Range(e1, e2) => {
                 self.lower(e1, dest);
                 self.lower(e2, dest.add_offset(8));
             }
-            ExprData::Cast(expr, _tp) => {
-                let from = self.get_tp(expr);
-                let to = self.get_tp(e);
+            hir::ExprKind::Cast { expr, to: _ } => {
+                let from = expr.tp;
+                let to = e.tp;
                 // Named types are nominal, but a cast is the explicit escape
                 // hatch across that boundary: expand both sides so the cast
                 // sees the underlying structure (the type checker validated
@@ -684,22 +624,17 @@ impl<'a> Builder<'a> {
                     _ => unreachable!("type checker rejected this cast"),
                 }
             }
-            ExprData::Match(scrutinee, arms) => {
+            hir::ExprKind::Match { scrutinee, arms } => {
                 // Evaluate the scrutinee once into a temporary slot. Its
                 // layout is `{ tag: u64, payload: <union of alternatives> }`,
                 // so the discriminant sits at offset 0 and the payload region
                 // begins right after it.
                 let scrut_place = self.lower_into_tmp(scrutinee);
-                let scrut_tp = self.get_tp(scrutinee);
                 let offsets = match self.get_layout_of_expr(scrutinee).fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => panic!(),
                 };
                 let payload_offset = offsets[1].0;
-                let alts = match scrut_tp.data(self.db) {
-                    TypeData::Variant(alts) => alts.clone(),
-                    _ => panic!("match scrutinee was not a variant during type checking"),
-                };
 
                 // The block every arm jumps to after running its body.
                 let next_block = self.new_block();
@@ -712,7 +647,7 @@ impl<'a> Builder<'a> {
                 // taken at runtime. Each arm's body is lowered in its own
                 // block as we go, because the dispatch chain itself is emitted
                 // into the flowing current block.
-                for (i, (pat, body)) in arms.iter().enumerate() {
+                for (i, arm) in arms.iter().enumerate() {
                     let arm_block = self.new_block();
                     let no_block = if i + 1 < arms.len() {
                         self.new_block()
@@ -720,18 +655,15 @@ impl<'a> Builder<'a> {
                         next_block
                     };
 
-                    match pat.data(self.db) {
-                        PatternData::Variant(tag, sub) => {
-                            let alt_idx = alts
-                                .iter()
-                                .position(|(n, _)| *n == tag)
-                                .expect("variant tag was not resolved during type checking");
-                            let payload_tp = alts[alt_idx].1;
-
+                    match &arm.pat.kind {
+                        hir::PatternKind::Variant { tag_index, payload } => {
                             // Compare the scrutinee's tag against this arm's
                             // index.
                             scrut_place.load(self, bytecode::Type::UInt64);
-                            self.push_inst(Inst::PushInt(alt_idx as u64, bytecode::Type::UInt64));
+                            self.push_inst(Inst::PushInt(
+                                *tag_index as u64,
+                                bytecode::Type::UInt64,
+                            ));
                             self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
                             self.terminate_current_block(Terminator::Br(arm_block, no_block));
 
@@ -739,14 +671,10 @@ impl<'a> Builder<'a> {
                             // variables from the payload region, evaluate the
                             // body into `dest`, and jump to the join.
                             self.switch_to_block(arm_block);
-                            if let Some(sub) = sub {
-                                self.lower_pat(
-                                    sub,
-                                    payload_tp,
-                                    scrut_place.add_offset(payload_offset),
-                                );
+                            if let Some(sub) = payload {
+                                self.lower_pat(sub, scrut_place.add_offset(payload_offset));
                             }
-                            self.lower(*body, dest);
+                            self.lower(&arm.body, dest);
                             self.terminate_current_block(Terminator::Jmp(next_block));
                         }
                         _ => {
@@ -758,8 +686,8 @@ impl<'a> Builder<'a> {
                             // whole scrutinee value.
                             self.terminate_current_block(Terminator::Jmp(arm_block));
                             self.switch_to_block(arm_block);
-                            self.lower_pat(*pat, scrut_tp, scrut_place);
-                            self.lower(*body, dest);
+                            self.lower_pat(&arm.pat, scrut_place);
+                            self.lower(&arm.body, dest);
                             self.terminate_current_block(Terminator::Jmp(next_block));
                         }
                     }
@@ -773,22 +701,14 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The resolved arguments of call expression `e`, in parameter order.
-    fn resolved_args(&self, e: ExprId<'a>) -> Vec<ResolvedCallArg<'a>> {
-        self.call_args
-            .get(&e)
-            .expect("call arguments were not resolved during type checking")
-            .clone()
-    }
-
     /// Lowers one resolved call argument into a temporary slot, returning
     /// the slot and its layout.
-    fn lower_resolved_arg(&mut self, arg: &ResolvedCallArg<'a>) -> (Place, bytecode::Layout) {
+    fn lower_call_arg(&mut self, arg: &hir::CallArg<'a>) -> (Place, bytecode::Layout) {
         let layout = arg.tp.layout(self.db, self.loader);
         let place = self.new_tmp_var(arg.tp);
         match &arg.value {
-            ResolvedArgValue::Expr(e) => self.lower(*e, place),
-            ResolvedArgValue::Implicit(kind) => self.lower_implicit(kind, place, &layout),
+            hir::CallArgValue::Expr(e) => self.lower(e, place),
+            hir::CallArgValue::Implicit(kind) => self.lower_implicit(kind, place, &layout),
         }
         (place, layout)
     }
@@ -888,33 +808,25 @@ impl<'a> Builder<'a> {
 
     /// Binds a pattern's variables to storage: allocates a slot for each
     /// variable and copies the corresponding part of `place` into it.
-    pub fn lower_pat(&mut self, pat: PatternId<'a>, tp: TypeId<'a>, place: Place) {
-        match pat.data(self.db) {
-            PatternData::Wildcard => (),
-            PatternData::Var(name, _) => {
-                let layout = {
-                    let this = &self;
-                    tp.layout(this.db, this.loader)
-                };
-                let id = self.new_var(name, tp);
+    pub fn lower_pat(&mut self, pat: &hir::Pattern<'a>, place: Place) {
+        match &pat.kind {
+            hir::PatternKind::Wildcard => (),
+            hir::PatternKind::Var(name, _) => {
+                let layout = pat.tp.layout(self.db, self.loader);
+                let id = self.new_var(*name, pat.tp);
                 place.copy_to(self, id, &layout);
             }
-            PatternData::Tuple(pats) => {
-                if let TypeData::Tuple(tps) = tp.data(self.db) {
-                    let layout = tp.layout(self.db, self.loader);
-                    let offsets = match layout.fields {
-                        bytecode::Fields::Struct { fields } => fields,
-                        _ => panic!(),
-                    };
-                    for (i, (pat, tp)) in pats.into_iter().zip(tps).enumerate() {
-                        let offset = offsets[i].0;
-                        self.lower_pat(pat, tp, place.add_offset(offset));
-                    }
-                } else {
-                    panic!()
+            hir::PatternKind::Tuple(pats) => {
+                let layout = pat.tp.layout(self.db, self.loader);
+                let offsets = match layout.fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => panic!(),
+                };
+                for (i, pat) in pats.iter().enumerate() {
+                    self.lower_pat(pat, place.add_offset(offsets[i].0));
                 }
             }
-            PatternData::Variant(_, _) => {
+            hir::PatternKind::Variant { .. } => {
                 // Variant patterns are destructured by `match`'s lowering,
                 // which extracts the payload region and binds the sub-pattern
                 // against the selected alternative's payload type. The type
@@ -923,6 +835,7 @@ impl<'a> Builder<'a> {
                 // guards that internal invariant.
                 unreachable!("variant patterns are handled by match lowering")
             }
+            hir::PatternKind::Error => panic!("error pattern reached lowering"),
         }
     }
 
@@ -941,24 +854,21 @@ impl<'a> Builder<'a> {
     /// Lowers the function's parameters and body, producing either a
     /// [`LoweringResult::Function`] or, for bodyless `extern` declarations,
     /// a [`LoweringResult::Extern`].
-    pub fn compile(mut self) -> LoweringResult {
+    pub fn compile(mut self, func: &'a hir::FnDef<'a>) -> LoweringResult {
         let mut args = vec![];
 
-        let fn_sig = resolve::resolved_fn_sig(self.db, self.loader, self.func);
-        for (index, param) in self.func.args(self.db).into_iter().enumerate().rev() {
-            let tp = fn_sig.args[index];
-            let layout = {
-                let this = &self;
-                tp.layout(this.db, this.loader)
-            };
-            let unnamed = matches!(param.pat.data(self.db), PatternData::Wildcard);
+        let ret_tp = func.ret;
+        for (index, param) in func.params.iter().enumerate().rev() {
+            let tp = param.pat.tp;
+            let layout = tp.layout(self.db, self.loader);
+            let unnamed = matches!(&param.pat.kind, hir::PatternKind::Wildcard);
             // if its extern, we can lower but whatever, they will be freed anyways
             match layout.abi() {
                 bytecode::Abi::Unit => (),
                 bytecode::Abi::Scalar(_) => {
                     let tmp = self.new_tmp_var(tp);
                     tmp.store(&mut self);
-                    self.lower_pat(param.pat, tp, tmp);
+                    self.lower_pat(&param.pat, tmp);
                     if unnamed {
                         let name = tp::unnamed_param_name(self.db, index);
                         self.variable_map.insert(name, tmp);
@@ -966,7 +876,7 @@ impl<'a> Builder<'a> {
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower_pat(param.pat, tp, place);
+                    self.lower_pat(&param.pat, place);
                     if unnamed {
                         let name = tp::unnamed_param_name(self.db, index);
                         self.variable_map.insert(name, place);
@@ -976,7 +886,7 @@ impl<'a> Builder<'a> {
             args.push(layout);
         }
 
-        let ret = fn_sig.ret.layout(self.db, self.loader);
+        let ret = ret_tp.layout(self.db, self.loader);
 
         args.reverse();
         let sig = FuncSig {
@@ -984,7 +894,7 @@ impl<'a> Builder<'a> {
             ret: ret.clone(),
         };
 
-        if let Some(body) = self.func.body(self.db) {
+        if let Some(body) = &func.body {
             match ret.abi() {
                 bytecode::Abi::Unit => {
                     self.lower_into_tmp(body);
@@ -1032,10 +942,7 @@ impl<'a> Builder<'a> {
     /// Allocates an anonymous stack slot for a value of type `tp`.
     pub fn new_tmp_var(&mut self, tp: TypeId<'a>) -> Place {
         let id = self.variables.len();
-        let layout = {
-            let this = &self;
-            tp.layout(this.db, this.loader)
-        };
+        let layout = tp.layout(self.db, self.loader);
         self.variables.push(layout);
         Place::Local { id, offset: 0 }
     }
@@ -1049,15 +956,14 @@ impl<'a> Builder<'a> {
 
     /// The symbol of a direct call to a top-level function, if `expr` is a
     /// variable resolved to one.
-    fn direct_callee(&self, expr: ExprId<'a>) -> Option<String> {
-        if !matches!(expr.data(self.db), ExprData::Var(_)) {
-            return None;
-        }
-        match self.resolved_vars.get(&expr) {
-            Some(VarRef::Global(id)) => match resolve::value_by_id(self.db, self.loader, *id) {
-                Some(ValueItem::Function { symbol, .. }) => Some(symbol),
-                _ => None,
-            },
+    fn direct_callee(&self, expr: &hir::Expr<'a>) -> Option<String> {
+        match &expr.kind {
+            hir::ExprKind::Var(VarRef::Global(id)) => {
+                match resolve::value_by_id(self.db, self.loader, *id) {
+                    Some(ValueItem::Function { symbol, .. }) => Some(symbol),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

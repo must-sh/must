@@ -3,7 +3,7 @@
 use std::fmt::Display;
 
 /// Binary operators.
-#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy, salsa::SalsaValue)]
 pub enum Binop {
     // Arithmetic
     Add,
@@ -47,7 +47,7 @@ impl Display for Binop {
 }
 
 /// Unary operators.
-#[derive(Debug, Hash, Eq, PartialEq, Clone, salsa::SalsaValue)]
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy, salsa::SalsaValue)]
 pub enum Unop {
     /// Logical negation (`!`).
     Not,

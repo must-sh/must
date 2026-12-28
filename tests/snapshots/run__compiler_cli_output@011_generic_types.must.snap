@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_err_case(binary_path, path)"
 input_file: tests/err/011_generic_types.must
 ---
 COMPILER EXIT CODE: 1
@@ -8,13 +8,6 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: cyclic type definition: Inf
-    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:26:6 ]
-    │
- 26 │ type Inf[T] = .{ next: Inf[T] }
-    │      ─┬─  
-    │       ╰─── cyclic type definition: Inf
-────╯
 Error: type `Option` expects 1 type argument, got 2
    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:9:4 ]
    │
@@ -42,5 +35,12 @@ Error: type mismatch: expected Option[u8], found Option[i64]
  22 │     tag_of_u8(o)
     │               ┬  
     │               ╰── type mismatch: expected Option[u8], found Option[i64]
+────╯
+Error: cyclic type definition: Inf
+    ╭─[ [PROJECT_ROOT]/tests/err/011_generic_types.must:26:6 ]
+    │
+ 26 │ type Inf[T] = .{ next: Inf[T] }
+    │      ─┬─  
+    │       ╰─── cyclic type definition: Inf
 ────╯
 error: aborting due to 5 error(s)

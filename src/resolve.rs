@@ -260,14 +260,11 @@ pub fn module_defs<'db>(
                     },
                 );
             }
-            ast::Def::Static {
-                name,
-                is_pub,
-                is_mut,
-                tp,
-                value: _,
-                span,
-            } => {
+            ast::Def::Static { def, is_pub } => {
+                let name = def.name(db);
+                let is_mut = def.is_mut(db);
+                let tp = def.tp(db);
+                let span = def.span(db);
                 let id = DefId::new(db, loader, module, name);
                 let symbol = id.qualified.text(db).clone();
                 if let Some(prev) = values.get(&name) {

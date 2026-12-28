@@ -88,16 +88,20 @@ Def: Def<'db> = {
         name, is_pub: false, span: Span::new(db, l, r)
     },
     "pub" "static" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
-        name, is_pub: true, is_mut: false, tp, value, span: Span::new(db, l, r)
+        def: StaticDef::new(db, name, false, tp, value, Span::new(db, l, r), source),
+        is_pub: true,
     },
     "pub" "static" "mut" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
-        name, is_pub: true, is_mut: true, tp, value, span: Span::new(db, l, r)
+        def: StaticDef::new(db, name, true, tp, value, Span::new(db, l, r), source),
+        is_pub: true,
     },
     "static" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
-        name, is_pub: false, is_mut: false, tp, value, span: Span::new(db, l, r)
+        def: StaticDef::new(db, name, false, tp, value, Span::new(db, l, r), source),
+        is_pub: false,
     },
     "static" "mut" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
-        name, is_pub: false, is_mut: true, tp, value, span: Span::new(db, l, r)
+        def: StaticDef::new(db, name, true, tp, value, Span::new(db, l, r), source),
+        is_pub: false,
     },
 }
 
