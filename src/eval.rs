@@ -11,7 +11,7 @@ use salsa::Database;
 use crate::{
     ast::{ExprData, ExprId, Ident},
     bytecode::{Fields, Type as PrimType},
-    input::Source,
+    module::ModuleLoader,
     tp::{self, TypeData, TypeId},
 };
 
@@ -44,8 +44,8 @@ impl std::fmt::Display for Value {
 }
 
 /// Expands named types and generic instantiations to their underlying type.
-fn resolve_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> TypeId<'a> {
-    tp::expand_type(db, sf, tp).unwrap_or(tp)
+fn resolve_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) -> TypeId<'a> {
+    tp::expand_type(db, loader, tp).unwrap_or(tp)
 }
 
 /// Evaluates a `static` initializer of type `tp` to a constant value.
@@ -53,8 +53,13 @@ fn resolve_type<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>) -> TypeId<
 /// # Panics
 ///
 /// Panics on any expression form that is not yet supported.
-pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId<'a>) -> Value {
-    let layout = tp.layout(db, sf);
+pub fn eval_expr<'a>(
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    tp: TypeId<'a>,
+    e: ExprId<'a>,
+) -> Value {
+    let layout = tp.layout(db, loader);
     match e.data(db) {
         ExprData::Int(n) => match layout.as_primitive() {
             Some(prim) if prim.is_float() => {
@@ -94,7 +99,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
             if exprs.is_empty() {
                 return Value::Bytes(buf);
             }
-            let resolved = resolve_type(db, sf, tp);
+            let resolved = resolve_type(db, loader, tp);
             let tps = match resolved.data(db) {
                 TypeData::Tuple(tps) => tps,
                 _ => todo!(),
@@ -104,7 +109,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
                 _ => todo!(),
             };
             for (i, expr) in exprs.into_iter().enumerate() {
-                let value = eval_expr(db, sf, tps[i], expr);
+                let value = eval_expr(db, loader, tps[i], expr);
                 let bytes = value.as_bytes();
                 let off = offsets[i].0 as usize;
                 buf[off..off + bytes.len()].copy_from_slice(&bytes);
@@ -113,7 +118,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
         }
         ExprData::Array(exprs) => {
             let mut buf = vec![0u8; layout.size()];
-            let resolved = resolve_type(db, sf, tp);
+            let resolved = resolve_type(db, loader, tp);
             let elem_tp = match resolved.data(db) {
                 TypeData::Array(_, elem) => elem,
                 _ => todo!(),
@@ -123,7 +128,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
                 _ => todo!(),
             };
             for (i, expr) in exprs.into_iter().enumerate() {
-                let value = eval_expr(db, sf, elem_tp, expr);
+                let value = eval_expr(db, loader, elem_tp, expr);
                 let bytes = value.as_bytes();
                 let off = i * stride.size();
                 buf[off..off + bytes.len()].copy_from_slice(&bytes);
@@ -132,7 +137,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
         }
         ExprData::ArrayRepeat(expr, n) => {
             let mut buf = vec![0u8; layout.size()];
-            let resolved = resolve_type(db, sf, tp);
+            let resolved = resolve_type(db, loader, tp);
             let elem_tp = match resolved.data(db) {
                 TypeData::Array(_, elem) => elem,
                 _ => todo!(),
@@ -141,7 +146,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
                 Fields::Array { stride } => *stride,
                 _ => todo!(),
             };
-            let value = eval_expr(db, sf, elem_tp, expr);
+            let value = eval_expr(db, loader, elem_tp, expr);
             let bytes = value.as_bytes();
             for i in 0..n {
                 let off = i * stride.size();
@@ -151,7 +156,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
         }
         ExprData::Struct(_, fields) => {
             let mut buf = vec![0u8; layout.size()];
-            let resolved = resolve_type(db, sf, tp);
+            let resolved = resolve_type(db, loader, tp);
             let decl_fields = match resolved.data(db) {
                 TypeData::Struct(fields) => fields,
                 _ => todo!(),
@@ -163,7 +168,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
             let mut exprs: HashMap<Ident, ExprId> = fields.into_iter().collect();
             for (i, (field_name, field_tp)) in decl_fields.into_iter().enumerate() {
                 if let Some(expr) = exprs.remove(&field_name) {
-                    let value = eval_expr(db, sf, field_tp, expr);
+                    let value = eval_expr(db, loader, field_tp, expr);
                     let bytes = value.as_bytes();
                     let off = offsets[i].0 as usize;
                     buf[off..off + bytes.len()].copy_from_slice(&bytes);
@@ -171,7 +176,7 @@ pub fn eval_expr<'a>(db: &'a dyn Database, sf: Source, tp: TypeId<'a>, e: ExprId
             }
             Value::Bytes(buf)
         }
-        ExprData::Cast(expr, _) => eval_expr(db, sf, tp, expr),
+        ExprData::Cast(expr, _) => eval_expr(db, loader, tp, expr),
         ExprData::Binop(..) => todo!(),
         ExprData::Unop(..) => todo!(),
         ExprData::Let(..) => todo!(),

@@ -1,0 +1,3 @@
+pub fn choose(x: bool) -> i64 { if x { 20 } else { 30 } }
+
+pub fn pick() -> bool { true }

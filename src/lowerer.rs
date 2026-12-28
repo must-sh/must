@@ -14,9 +14,12 @@ use crate::{
     bytecode::{self, Block, Func, FuncSig, Inst, Terminator},
     common::Binop,
     driver::type_check_func,
-    input::Source,
-    resolve::{self, Item},
-    tp::{self, ImplicitKind, ResolvedArgValue, ResolvedCallArg, TypeData, TypeId, struct_fields},
+    module::ModuleLoader,
+    resolve::{self, ValueItem},
+    tp::{
+        self, ImplicitKind, ResolvedArgValue, ResolvedCallArg, TypeData, TypeId, VarRef,
+        struct_fields,
+    },
 };
 
 /// A storage location in the generated code.
@@ -149,30 +152,34 @@ pub struct Builder<'a> {
     variable_map: HashMap<Ident<'a>, Place>,
     variables: Vec<bytecode::Layout>,
     db: &'a dyn Database,
+    loader: ModuleLoader,
     func: ast::FnDef<'a>,
-    source: Source,
     /// Inferred type of every expression in this function, computed once up
     /// front (the type checker is salsa-memoized, so this is cheap).
     type_map: HashMap<ExprId<'a>, TypeId<'a>>,
     /// Resolved call arguments, in parameter order (issue #45).
     call_args: HashMap<ExprId<'a>, Vec<ResolvedCallArg<'a>>>,
+    /// Resolved variable references, so the lowerer never re-resolves names.
+    resolved_vars: HashMap<ExprId<'a>, VarRef<'a>>,
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(db: &'a dyn Database, func: ast::FnDef<'a>) -> Self {
-        let result = type_check_func(db, func);
+    pub fn new(db: &'a dyn Database, loader: ModuleLoader, func: ast::FnDef<'a>) -> Self {
+        let result = type_check_func(db, loader, func);
         let type_map = result.type_map.clone();
         let call_args = result.call_args.clone();
+        let resolved_vars = result.resolved_vars.clone();
         Self {
             variable_map: HashMap::new(),
             variables: vec![],
             blocks: vec![Block::empty()],
             current_block: 0,
             db,
+            loader,
             func,
-            source: func.sf(db),
             type_map,
             call_args,
+            resolved_vars,
         }
     }
 
@@ -196,7 +203,7 @@ impl<'a> Builder<'a> {
 
     /// The memory layout of an expression's type.
     pub fn get_layout_of_expr(&self, e: ExprId<'a>) -> bytecode::Layout {
-        self.get_tp(e).layout(self.db, self.source)
+        self.get_tp(e).layout(self.db, self.loader)
     }
 
     /// Lowers `e` into a fresh stack slot and returns that slot.
@@ -213,7 +220,13 @@ impl<'a> Builder<'a> {
     pub fn lower_place(&mut self, e: ExprId<'a>) -> Place {
         match e.data(self.db) {
             ExprData::Error => panic!(),
-            ExprData::Var(x) => self.get_var(x),
+            ExprData::Var(_) => {
+                let var_ref = *self
+                    .resolved_vars
+                    .get(&e)
+                    .expect("variable was not resolved during type checking");
+                self.place_for_var_ref(var_ref)
+            }
             ExprData::Field(expr, name) => {
                 let tp_struct = self.get_tp(expr);
                 let offset = self.get_offset(tp_struct, name);
@@ -239,7 +252,7 @@ impl<'a> Builder<'a> {
             }
             ExprData::Index(e1, e2) => match self.get_tp(e2).data(self.db) {
                 TypeData::Primitive(_) => {
-                    let elem_layout = self.get_tp(e).layout(self.db, self.source);
+                    let elem_layout = self.get_tp(e).layout(self.db, self.loader);
                     match self.get_tp(e1).data(self.db) {
                         TypeData::Slice(..) => {
                             self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
@@ -324,18 +337,34 @@ impl<'a> Builder<'a> {
                 self.lower_pat(pat, tp, place);
                 self.lower(e2, dest)
             }
-            ExprData::Var(x) => {
+            ExprData::Var(_) => {
                 // A top-level function is a value, not a place: its pointer
                 // is materialized directly. Copying it like an ordinary
                 // variable would memcpy through the `FnAddr` result, i.e.
                 // read the function's code as data (issue #29).
-                if let Some(name) = self.top_level_fn(x) {
-                    self.push_inst(Inst::FnAddr(name));
-                    dest.store(self);
-                } else {
-                    let layout = self.get_layout_of_expr(e);
-                    let src = self.get_var(x);
-                    src.copy_to(self, dest, &layout);
+                let var_ref = *self
+                    .resolved_vars
+                    .get(&e)
+                    .expect("variable was not resolved during type checking");
+                match var_ref {
+                    VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id)
+                        .expect("global item was not resolved during type checking")
+                    {
+                        ValueItem::Function { symbol, .. } => {
+                            self.push_inst(Inst::FnAddr(symbol));
+                            dest.store(self);
+                        }
+                        ValueItem::Static { .. } => {
+                            let layout = self.get_layout_of_expr(e);
+                            let src = self.place_for_var_ref(var_ref);
+                            src.copy_to(self, dest, &layout);
+                        }
+                    },
+                    VarRef::Local(x) => {
+                        let layout = self.get_layout_of_expr(e);
+                        let src = self.get_var(x);
+                        src.copy_to(self, dest, &layout);
+                    }
                 }
             }
             ExprData::FnCall(expr, _type_args, _args) => {
@@ -372,19 +401,16 @@ impl<'a> Builder<'a> {
                 // pushed and called through: `CallDynamic` pops the
                 // pointer itself off the stack (above the args), not the
                 // address of a slot holding it (issue #29).
-                match expr.data(self.db) {
-                    ExprData::Var(x) if let Some(name) = self.top_level_fn(x) => {
-                        self.push_inst(Inst::Call(name));
-                    }
-                    _ => {
-                        self.lower_place(expr).load_ptr(self);
-                        let sig = match self.get_tp(expr).data(self.db) {
-                            TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, sig, self.source),
-                            _ => panic!(),
-                        };
+                if let Some(name) = self.direct_callee(expr) {
+                    self.push_inst(Inst::Call(name));
+                } else {
+                    self.lower_place(expr).load_ptr(self);
+                    let sig = match self.get_tp(expr).data(self.db) {
+                        TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, self.loader, sig),
+                        _ => panic!(),
+                    };
 
-                        self.push_inst(Inst::CallDynamic(sig));
-                    }
+                    self.push_inst(Inst::CallDynamic(sig));
                 }
 
                 match self.get_layout_of_expr(e).abi() {
@@ -573,7 +599,7 @@ impl<'a> Builder<'a> {
                     idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
                     dest.add_offset(8).store(self);
                 } else {
-                    let elem_layout = elem_tp.layout(self.db, self.source);
+                    let elem_layout = elem_tp.layout(self.db, self.loader);
 
                     idx_place.load(self, bytecode::Type::UInt64); // start
                     self.push_inst(Inst::PushInt(
@@ -600,14 +626,15 @@ impl<'a> Builder<'a> {
                 self.lower(e1, dest);
                 self.lower(e2, dest.add_offset(8));
             }
-            ExprData::Cast(expr, tp) => {
+            ExprData::Cast(expr, _tp) => {
                 let from = self.get_tp(expr);
+                let to = self.get_tp(e);
                 // Named types are nominal, but a cast is the explicit escape
                 // hatch across that boundary: expand both sides so the cast
                 // sees the underlying structure (the type checker validated
                 // the names already).
-                let from = tp::expand_type(self.db, self.source, from).unwrap_or(from);
-                let to = tp::expand_type(self.db, self.source, tp).unwrap_or(tp);
+                let from = tp::expand_type(self.db, self.loader, from).unwrap_or(from);
+                let to = tp::expand_type(self.db, self.loader, to).unwrap_or(to);
                 match (from.data(self.db), to.data(self.db)) {
                     (TypeData::Primitive(f), TypeData::Primitive(t)) if f == t => {
                         self.lower(expr, dest);
@@ -757,7 +784,7 @@ impl<'a> Builder<'a> {
     /// Lowers one resolved call argument into a temporary slot, returning
     /// the slot and its layout.
     fn lower_resolved_arg(&mut self, arg: &ResolvedCallArg<'a>) -> (Place, bytecode::Layout) {
-        let layout = arg.tp.layout(self.db, self.source);
+        let layout = arg.tp.layout(self.db, self.loader);
         let place = self.new_tmp_var(arg.tp);
         match &arg.value {
             ResolvedArgValue::Expr(e) => self.lower(*e, place),
@@ -773,19 +800,26 @@ impl<'a> Builder<'a> {
             return;
         }
         match kind {
-            ImplicitKind::Var(x) => {
-                // A top-level function is a value, not a place: its pointer is
-                // materialized directly (mirroring `ExprData::Var` lowering).
-                if let Some(name) = self.top_level_fn(*x) {
-                    self.push_inst(Inst::FnAddr(name));
-                    dest.store(self);
-                } else {
+            ImplicitKind::Var(var_ref) => match var_ref {
+                VarRef::Local(x) => {
                     let src = self.get_var(*x);
                     src.copy_to(self, dest, layout);
                 }
-            }
+                VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, *id)
+                    .expect("implicit global was not resolved during type checking")
+                {
+                    ValueItem::Function { symbol, .. } => {
+                        self.push_inst(Inst::FnAddr(symbol));
+                        dest.store(self);
+                    }
+                    ValueItem::Static { .. } => {
+                        let src = self.place_for_var_ref(*var_ref);
+                        src.copy_to(self, dest, layout);
+                    }
+                },
+            },
             ImplicitKind::Field { base, path } => {
-                let mut src = self.get_var(*base);
+                let mut src = self.place_for_var_ref(*base);
                 for (container_tp, field) in path {
                     let offset = self.get_offset(*container_tp, *field);
                     src = src.add_offset(offset);
@@ -813,26 +847,26 @@ impl<'a> Builder<'a> {
                     .iter()
                     .position(|(name, _)| *name == field_name)
                     .expect("field was not resolved during type checking");
-                let layout = tp.layout(self.db, self.source);
+                let layout = tp.layout(self.db, self.loader);
                 match layout.fields {
                     bytecode::Fields::Struct { fields } => fields[field_id].0,
                     _ => panic!(),
                 }
             }
-            TypeData::Var(id) => {
-                let fields = struct_fields(self.db, self.func.sf(self.db), id)
+            TypeData::Named(id) => {
+                let fields = struct_fields(self.db, self.loader, id)
                     .expect("struct was not resolved during type checking");
                 let field_id = fields.get(&field_name).unwrap().0;
-                let layout = tp.layout(self.db, self.source);
+                let layout = tp.layout(self.db, self.loader);
                 match layout.fields {
                     bytecode::Fields::Struct { fields } => fields[field_id].0,
                     _ => panic!(),
                 }
             }
-            TypeData::App(..) => {
+            TypeData::NamedApp(..) => {
                 // Instantiations expand to their substituted definition;
                 // type checking resolved every field access through it.
-                let expanded = tp::expand_type(self.db, self.func.sf(self.db), tp)
+                let expanded = tp::expand_type(self.db, self.loader, tp)
                     .expect("generic instantiation was not resolved during type checking");
                 let fields = match expanded.data(self.db) {
                     TypeData::Struct(fields) => fields,
@@ -842,7 +876,7 @@ impl<'a> Builder<'a> {
                     .iter()
                     .position(|(name, _)| *name == field_name)
                     .expect("field was not resolved during type checking");
-                let layout = tp.layout(self.db, self.source);
+                let layout = tp.layout(self.db, self.loader);
                 match layout.fields {
                     bytecode::Fields::Struct { fields } => fields[field_id].0,
                     _ => panic!(),
@@ -860,14 +894,14 @@ impl<'a> Builder<'a> {
             PatternData::Var(name, _) => {
                 let layout = {
                     let this = &self;
-                    tp.layout(this.db, self.source)
+                    tp.layout(this.db, this.loader)
                 };
                 let id = self.new_var(name, tp);
                 place.copy_to(self, id, &layout);
             }
             PatternData::Tuple(pats) => {
                 if let TypeData::Tuple(tps) = tp.data(self.db) {
-                    let layout = tp.layout(self.db, self.source);
+                    let layout = tp.layout(self.db, self.loader);
                     let offsets = match layout.fields {
                         bytecode::Fields::Struct { fields } => fields,
                         _ => panic!(),
@@ -910,11 +944,12 @@ impl<'a> Builder<'a> {
     pub fn compile(mut self) -> LoweringResult {
         let mut args = vec![];
 
+        let fn_sig = resolve::resolved_fn_sig(self.db, self.loader, self.func);
         for (index, param) in self.func.args(self.db).into_iter().enumerate().rev() {
-            let tp = param.tp;
+            let tp = fn_sig.args[index];
             let layout = {
                 let this = &self;
-                tp.layout(this.db, this.source)
+                tp.layout(this.db, this.loader)
             };
             let unnamed = matches!(param.pat.data(self.db), PatternData::Wildcard);
             // if its extern, we can lower but whatever, they will be freed anyways
@@ -941,11 +976,7 @@ impl<'a> Builder<'a> {
             args.push(layout);
         }
 
-        let ret = if let Some(tp) = self.func.ret(self.db) {
-            tp.layout(self.db, self.source)
-        } else {
-            bytecode::Layout::unit()
-        };
+        let ret = fn_sig.ret.layout(self.db, self.loader);
 
         args.reverse();
         let sig = FuncSig {
@@ -971,6 +1002,7 @@ impl<'a> Builder<'a> {
                 blocks: self.blocks,
                 variables: self.variables,
                 sig,
+                linkage: bytecode::Linkage::Export,
             })
         } else {
             LoweringResult::Extern(sig)
@@ -1002,7 +1034,7 @@ impl<'a> Builder<'a> {
         let id = self.variables.len();
         let layout = {
             let this = &self;
-            tp.layout(this.db, self.source)
+            tp.layout(this.db, this.loader)
         };
         self.variables.push(layout);
         Place::Local { id, offset: 0 }
@@ -1015,42 +1047,52 @@ impl<'a> Builder<'a> {
         Place::Local { id, offset: 0 }
     }
 
-    /// The fully qualified name of top-level function `x`, if `x` names a
-    /// top-level function rather than a local binding or another kind of
-    /// item. Local bindings shadow top-level names.
-    fn top_level_fn(&self, x: Ident<'a>) -> Option<String> {
-        if self.variable_map.contains_key(&x) {
+    /// The symbol of a direct call to a top-level function, if `expr` is a
+    /// variable resolved to one.
+    fn direct_callee(&self, expr: ExprId<'a>) -> Option<String> {
+        if !matches!(expr.data(self.db), ExprData::Var(_)) {
             return None;
         }
-        match resolve::get_item(self.db, self.func.sf(self.db), x) {
-            Some(Item::Function { full_name, .. }) => Some(full_name.clone()),
+        match self.resolved_vars.get(&expr) {
+            Some(VarRef::Global(id)) => match resolve::value_by_id(self.db, self.loader, *id) {
+                Some(ValueItem::Function { symbol, .. }) => Some(symbol),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// Resolves a variable name to its [`Place`]. Local bindings win; names
-    /// that refer to top-level items emit an instruction that materializes
-    /// their address (a function pointer or a global's address).
+    /// Materializes the address of a resolved variable reference as a
+    /// [`Place`]. Local bindings live in stack slots; globals and functions
+    /// are addressed through `Inst::Global` / `Inst::FnAddr`.
+    fn place_for_var_ref(&mut self, var_ref: VarRef<'a>) -> Place {
+        match var_ref {
+            VarRef::Local(x) => self.get_var(x),
+            VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id)
+                .expect("global item was not resolved during type checking")
+            {
+                ValueItem::Function { symbol, .. } => {
+                    self.push_inst(Inst::FnAddr(symbol));
+                    self.store_ptr()
+                }
+                ValueItem::Static { symbol, .. } => {
+                    self.push_inst(Inst::Global(symbol));
+                    self.store_ptr()
+                }
+            },
+        }
+    }
+
+    /// Looks up a local variable's [`Place`].
     ///
     /// # Panics
     ///
     /// Panics if the name is unbound; type checking must rule that out.
     pub fn get_var(&mut self, x: Ident<'a>) -> Place {
-        if let Some(place) = self.variable_map.get(&x) {
-            *place
-        } else {
-            match resolve::get_item(self.db, self.func.sf(self.db), x) {
-                Some(Item::Function { full_name, .. }) => {
-                    self.push_inst(Inst::FnAddr(full_name.clone()));
-                    self.store_ptr()
-                }
-                Some(Item::Static { is_mut: _, tp: _ }) => {
-                    self.push_inst(Inst::Global(x.text(self.db).clone()));
-                    self.store_ptr()
-                }
-                _ => panic!(),
-            }
-        }
+        *self
+            .variable_map
+            .get(&x)
+            .expect("local variable was not bound")
     }
 
     fn terminate_current_block(&mut self, term: Terminator) {

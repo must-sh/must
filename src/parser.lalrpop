@@ -21,13 +21,11 @@
 //   Expr40  primaries: literals, identifiers, grouping, calls, field/index
 
 use crate::ast::*;
-use crate::tp::{TypeId, TypeData};
 use crate::bytecode;
 use crate::diagnostic::Diagnostic;
 use salsa::Accumulator;
 use crate::common::{Binop, Unop};
 use crate::input::{unescape_json_string, parse_char_literal, parse_int};
-use crate::tp::FnSig;
 
 grammar<'db>(db: &'db dyn salsa::Database, source: crate::input::Source);
 
@@ -63,7 +61,7 @@ TwoOrMore<T>: Vec<T> = {
 // ==== Grammar ================================================================
 
 pub File: File<'db> = {
-    <defs: Def+> => File::new(db, defs),
+    <defs: Def*> => File::new(db, defs),
 }
 
 FnArg: FnParam<'db> = {
@@ -79,14 +77,27 @@ CallArgItem: CallArg<'db> = {
 }
 
 Def: Def<'db> = {
-    FnDef => Def::Fn(<>),
-    TypeDef => Def::Type(<>),
-    "import" <path: StrLit> => Def::Import(path),
-    "static" <name: Ident> ":" <tp: Type> "=" <value: Expr0> => Def::Static {
-        name, is_mut: false, tp, value
+    "pub" <def: FnDef> => Def::Fn { def, is_pub: true },
+    <def: FnDef> => Def::Fn { def, is_pub: false },
+    "pub" <def: TypeDef> => Def::Type { def, is_pub: true },
+    <def: TypeDef> => Def::Type { def, is_pub: false },
+    "pub" "module" <l: @L> <name: Ident> <r: @R> => Def::Module {
+        name, is_pub: true, span: Span::new(db, l, r)
     },
-    "static" "mut" <name: Ident> ":" <tp: Type> "=" <value: Expr0> => Def::Static {
-        name, is_mut: true, tp, value
+    "module" <l: @L> <name: Ident> <r: @R> => Def::Module {
+        name, is_pub: false, span: Span::new(db, l, r)
+    },
+    "pub" "static" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
+        name, is_pub: true, is_mut: false, tp, value, span: Span::new(db, l, r)
+    },
+    "pub" "static" "mut" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
+        name, is_pub: true, is_mut: true, tp, value, span: Span::new(db, l, r)
+    },
+    "static" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
+        name, is_pub: false, is_mut: false, tp, value, span: Span::new(db, l, r)
+    },
+    "static" "mut" <l: @L> <name: Ident> ":" <tp: Type> "=" <value: Expr0> <r: @R> => Def::Static {
+        name, is_pub: false, is_mut: true, tp, value, span: Span::new(db, l, r)
     },
 }
 
@@ -128,6 +139,31 @@ FnDef: FnDef<'db> = {
 Ident: Ident<'db> = {
     r"[a-zA-Z_][a-zA-Z_0-9]*" => Ident::new(db, <>.to_string())
 }
+
+// A module/item path: `a`, `a::b`, `self::m`, `super::m`, `crate::m`.
+// The same shape is repeated for types and expressions so LALR state
+// merging does not mix their follow sets (e.g. `as` after an expression
+// path).
+TypePath: Path<'db> = {
+    <first: Ident> <rest: ("::" <Ident>)*> => {
+        let mut segments = vec![first];
+        segments.extend(rest);
+        Path::new(segments)
+    }
+}
+
+ExprPath: Path<'db> = {
+    <first: Ident> <rest: ("::" <Ident>)*> => {
+        let mut segments = vec![first];
+        segments.extend(rest);
+        Path::new(segments)
+    }
+}
+
+// The `::[` that starts a type application in an expression. Lexing it as a
+// single token keeps `foo::[T]` distinct from the path `foo::bar` without
+// needing two-token lookahead.
+TypeApp: () = r"::\s*\[" => ();
 
 StrLit: StrLit<'db> = {
     <l: @L> <s: r#""([^"\\\x00-\x1F]|\\(["\\bnfrt/]|u[a-fA-F0-9]{4}))*""#> <r: @R> => {
@@ -285,14 +321,16 @@ Expr40Data: ExprData<'db> = {
     "(" ")" => ExprData::Tuple(vec![]),
     "(" <e: Expr0Data> ")" => e,
     "(" <exprs: TwoOrMore<Expr0>> ")" => ExprData::Tuple(exprs),
-    <id: Ident> => ExprData::Var(id),
+    <p: ExprPath> => ExprData::Var(p),
     <e: Expr40> "(" <args: CommaSep<CallArgItem>> ")" => ExprData::FnCall(e, vec![], args),
     // A call passing type arguments to a generic function:
-    // `foo::[i64, Option[u8]](y)`. The `::` keeps type application distinct
-    // from indexing, so brackets never have to be guessed as values or
-    // types; the brackets hold full type expressions.
-    <e: Expr40> "::" "[" <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<CallArgItem>> ")" =>
-        ExprData::FnCall(e, type_args, args),
+    // `foo::[i64, Option[u8]](y)`. The `::[` token keeps type application
+    // distinct from indexing, so brackets never have to be guessed as values
+    // or types; the brackets hold full type expressions.
+    <e: Expr40> <t: TypeApp> <type_args: CommaSep<Type>> "]" "(" <args: CommaSep<CallArgItem>> ")" => {
+        let _ = t;
+        ExprData::FnCall(e, type_args, args)
+    },
     <n: IntNum> => ExprData::Int(n),
     <n: FloatNum> => ExprData::Float(n),
     <s: StrLit> => ExprData::Str(s),
@@ -302,7 +340,7 @@ Expr40Data: ExprData<'db> = {
 
     <e: Expr40> "." <id: Ident> => ExprData::Field(e, id),
     <e1: Expr40> "[" <e2: Expr0> "]" => ExprData::Index(e1, e2),
-    <id: Ident> ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(Some(id), fields),
+    <p: ExprPath> ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(Some(p), fields),
     ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(None, fields),
     // Array elements use `Expr3` (which excludes `let` and `;` sequences) so
     // that `[e; N]` is unambiguous: a `;` after an element can only start an
@@ -367,15 +405,14 @@ PatternData: PatternData<'db> = {
 
 // One argument of a function type: a plain type, or `~Type` for an implicit
 // parameter (issue #45). Returns the type and whether it is implicit.
-FnTypeArg: (TypeId<'db>, bool) = {
+FnTypeArg: (TypeExprId<'db>, bool) = {
     "~" <tp: Type> => (tp, true),
     <tp: Type> => (tp, false),
 };
 
-SpannedType<Data>: TypeId<'db> = {
+SpannedType<Data>: TypeExprId<'db> = {
     <l: @L> <data: Data> <r: @R> => {
-        // let span = Span::new(db, l, r);
-        TypeId::new(db, data)
+        TypeExprId::new(db, data, Span::new(db, l, r))
     }
 };
 
@@ -388,7 +425,7 @@ Type = SpannedType<TypeData>;
 // struct. Mixing the two is rejected by the caller. This mirrors
 // `CommaSep`, but tracks the separator so one production can serve both
 // struct and variant types without an LALR(1) conflict.
-AnonTypeBody: (Vec<(Ident<'db>, TypeId<'db>)>, bool, bool) = {
+AnonTypeBody: (Vec<(Ident<'db>, TypeExprId<'db>)>, bool, bool) = {
     <pairs:(<AnonItem> <AnonSep>)*> <e:AnonItem?> => {
         let mut items = vec![];
         let mut has_comma = false;
@@ -417,34 +454,34 @@ AnonSep: bool = {
 
 // One struct field or variant alternative: `name: type`, or a bare `name`
 // meaning `name: ()` (a data-free field/alternative).
-AnonItem: (Ident<'db>, TypeId<'db>) = {
+AnonItem: (Ident<'db>, TypeExprId<'db>) = {
     <id: Ident> ":" <tp: Type> => (id, tp),
-    <id: Ident> => (id, TypeData::Tuple(vec![]).wrap(db)),
+    <l: @L> <id: Ident> <r: @R> => (id, TypeExprId::new(db, TypeExprData::Tuple(vec![]), Span::new(db, l, r))),
 };
 
-TypeData: TypeData<'db> = {
-    "i8" => TypeData::Primitive(bytecode::Type::Int8),
-    "i16" => TypeData::Primitive(bytecode::Type::Int16),
-    "i32" => TypeData::Primitive(bytecode::Type::Int32),
-    "i64" => TypeData::Primitive(bytecode::Type::Int64),
-    "i128" => TypeData::Primitive(bytecode::Type::Int128),
+TypeData: TypeExprData<'db> = {
+    "i8" => TypeExprData::Primitive(bytecode::Type::Int8),
+    "i16" => TypeExprData::Primitive(bytecode::Type::Int16),
+    "i32" => TypeExprData::Primitive(bytecode::Type::Int32),
+    "i64" => TypeExprData::Primitive(bytecode::Type::Int64),
+    "i128" => TypeExprData::Primitive(bytecode::Type::Int128),
 
-    "u8" => TypeData::Primitive(bytecode::Type::UInt8),
-    "u16" => TypeData::Primitive(bytecode::Type::UInt16),
-    "u32" => TypeData::Primitive(bytecode::Type::UInt32),
-    "u64" => TypeData::Primitive(bytecode::Type::UInt64),
-    "u128" => TypeData::Primitive(bytecode::Type::UInt128),
+    "u8" => TypeExprData::Primitive(bytecode::Type::UInt8),
+    "u16" => TypeExprData::Primitive(bytecode::Type::UInt16),
+    "u32" => TypeExprData::Primitive(bytecode::Type::UInt32),
+    "u64" => TypeExprData::Primitive(bytecode::Type::UInt64),
+    "u128" => TypeExprData::Primitive(bytecode::Type::UInt128),
 
-    "f16" => TypeData::Primitive(bytecode::Type::Float16),
-    "f32" => TypeData::Primitive(bytecode::Type::Float32),
-    "f64" => TypeData::Primitive(bytecode::Type::Float64),
-    "f128" => TypeData::Primitive(bytecode::Type::Float128),
+    "f16" => TypeExprData::Primitive(bytecode::Type::Float16),
+    "f32" => TypeExprData::Primitive(bytecode::Type::Float32),
+    "f64" => TypeExprData::Primitive(bytecode::Type::Float64),
+    "f128" => TypeExprData::Primitive(bytecode::Type::Float128),
 
-    "bool" => TypeData::Primitive(bytecode::Type::Bool),
-    "&" <tp: Type> => TypeData::Ref(tp, false),
-    "&" "mut" <tp: Type> => TypeData::Ref(tp, true),
-    "(" ")" => TypeData::Tuple(vec![]),
-    "(" <tps: TwoOrMore<Type>> ")" => TypeData::Tuple(tps),
+    "bool" => TypeExprData::Primitive(bytecode::Type::Bool),
+    "&" <tp: Type> => TypeExprData::Ref(tp, false),
+    "&" "mut" <tp: Type> => TypeExprData::Ref(tp, true),
+    "(" ")" => TypeExprData::Tuple(vec![]),
+    "(" <tps: TwoOrMore<Type>> ")" => TypeExprData::Tuple(tps),
     <l: @L> ".{" <body: AnonTypeBody> "}" <r: @R> => {
         let (items, has_comma, has_pipe) = body;
         if has_comma && has_pipe {
@@ -459,20 +496,20 @@ TypeData: TypeData<'db> = {
                  `,` declares struct fields, `|` declares variant alternatives",
             )
             .accumulate(db);
-            TypeData::Error
+            TypeExprData::Error
         } else if has_pipe {
-            TypeData::Variant(items)
+            TypeExprData::Variant(items)
         } else {
-            TypeData::Struct(items)
+            TypeExprData::Struct(items)
         }
     },
-    <id: Ident> => TypeData::Var(id),
+    <p: TypePath> => TypeExprData::Name(p),
     // A generic type instantiation: `Name[i64, u8]` applies the type
     // arguments to the parameters of the generic definition `Name`.
-    <id: Ident> "[" <args: CommaSep<Type>> "]" => TypeData::App(id, args),
-    "[" <n: IntNum> "]" <tp: Type> => TypeData::Array(n as usize, tp),
-    "[" "]" <tp: Type> => TypeData::Slice(tp, false),
-    "[" "]" "mut" <tp: Type> => TypeData::Slice(tp, true),
+    <p: TypePath> "[" <args: CommaSep<Type>> "]" => TypeExprData::App(p, args),
+    "[" <n: IntNum> "]" <tp: Type> => TypeExprData::Array(n as usize, tp),
+    "[" "]" <tp: Type> => TypeExprData::Slice(tp, false),
+    "[" "]" "mut" <tp: Type> => TypeExprData::Slice(tp, true),
     // A function type, optionally generic: `fn[T, U](args) -> ret`. The
     // type parameters name a generic function's parameters, so the type of
     // a generic function value (e.g. one passed as an argument) can be
@@ -480,11 +517,9 @@ TypeData: TypeData<'db> = {
     // function definition's parameters. An argument prefixed with `~` is an
     // implicit parameter (issue #45).
     "fn" <params: TypeParams?> "(" <args: CommaSep<FnTypeArg>> ")" "->" <ret: Type> => {
-        let (args, implicit) = args.into_iter().unzip();
-        TypeData::Fn(FnSig {
+        TypeExprData::Fn(FnTypeExpr {
             args,
             params: params.unwrap_or_default(),
-            implicit,
             ret,
         })
     }

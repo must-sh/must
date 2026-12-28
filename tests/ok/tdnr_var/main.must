@@ -1,0 +1,7 @@
+module vec
+module set
+
+fn take_i64(x: i64) -> i64 { x }
+fn take_bool(x: bool) -> i64 { if x { 1 } else { 0 } }
+
+fn main() -> i64 { take_i64(size) + take_bool(size) + size }

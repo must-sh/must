@@ -1,0 +1,22 @@
+---
+source: tests/run.rs
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/no_matching/main.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: no function `choose` matches this call
+   ╭─[ [PROJECT_ROOT]/tests/err/no_matching/main.must:4:20 ]
+   │
+ 4 │ fn main() -> i64 { choose(1.5) }
+   │                    ───┬──  
+   │                       ╰──── no function `choose` matches this call
+   │ 
+   │ Note 1: candidate `a::choose`: fn(i64) -> i64
+   │ 
+   │ Note 2: candidate `b::choose`: fn(bool) -> i64
+───╯
+error: aborting due to 1 error(s)

@@ -1,0 +1,3 @@
+module nope
+
+fn main() -> i64 { 0 }

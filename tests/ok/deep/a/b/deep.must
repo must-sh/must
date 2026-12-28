@@ -1,0 +1,1 @@
+pub fn w() -> i64 { super::super::c::z() }

@@ -1,0 +1,1 @@
+pub static size: bool = true

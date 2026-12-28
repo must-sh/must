@@ -1,0 +1,1 @@
+pub static size: i64 = 10

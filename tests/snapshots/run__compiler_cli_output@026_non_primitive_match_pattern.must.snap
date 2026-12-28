@@ -33,7 +33,7 @@ Error: unexpected token: ->
    │                           ─┬  
    │                            ╰── unexpected token: ->
    │ 
-   │ Note: expected one of: extern, fn, import, static, type
+   │ Note: expected one of: extern, fn, module, pub, static, type
 ───╯
 Error: unexpected token: }
    ╭─[ [PROJECT_ROOT]/tests/err/026_non_primitive_match_pattern.must:9:1 ]
@@ -42,6 +42,6 @@ Error: unexpected token: }
    │ ┬  
    │ ╰── unexpected token: }
    │ 
-   │ Note: expected one of: extern, fn, import, static, type
+   │ Note: expected one of: extern, fn, module, pub, static, type
 ───╯
 error: aborting due to 4 error(s)

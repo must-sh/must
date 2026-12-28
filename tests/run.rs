@@ -25,9 +25,14 @@ fn run_compiler(binary_path: &str, path: &Path, extra_args: &[&str]) -> Output {
 /// source tree.
 fn temp_dir(test_name: &str, path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap().to_string_lossy();
+    let parent = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(test_name)
-        .join(stem.as_ref());
+        .join(format!("{parent}_{stem}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -84,6 +89,40 @@ BINARY EXIT CODE: {b_exit_code}\n
     )
 }
 
+/// Runs the compiler on a failing program, returning the combined compiler
+/// output for snapshotting.
+fn run_err_case(binary_path: &str, path: &Path) -> String {
+    let compiler_output = run_compiler(binary_path, path, &[]);
+    let _ = fs::remove_file(path.with_extension("o"));
+
+    let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
+    let c_stderr = str::from_utf8(&compiler_output.stderr).unwrap_or("INVALID UTF-8");
+
+    let c_exit_code = compiler_output.status.code().unwrap_or(-1);
+
+    let combined_output = format!(
+        "COMPILER EXIT CODE: {c_exit_code}\n\n--- COMPILER STDOUT ---\n{c_stdout}\n--- COMPILER STDERR ---\n{c_stderr}\n"
+    );
+
+    sanitize_output(&combined_output)
+}
+
+/// Emits bytecode IR for `path` and returns the combined compiler output.
+fn run_bytecode_ir(binary_path: &str, path: &Path) -> String {
+    let compiler_output = run_compiler(binary_path, path, &["--emit-ir", "bytecode"]);
+
+    let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
+    let c_stderr = str::from_utf8(&compiler_output.stderr).unwrap_or("INVALID UTF-8");
+
+    let c_exit_code = compiler_output.status.code().unwrap_or(-1);
+
+    let combined_output = format!(
+        "COMPILER EXIT CODE: {c_exit_code}\n\n--- COMPILER STDOUT ---\n{c_stdout}\n--- COMPILER STDERR ---\n{c_stderr}\n"
+    );
+
+    sanitize_output(&combined_output)
+}
+
 #[test]
 fn test_compiler_cli_output() {
     let binary_path = env!("CARGO_BIN_EXE_mustc");
@@ -93,22 +132,17 @@ fn test_compiler_cli_output() {
         insta::assert_snapshot!(sanitize_output(&combined_output));
     });
 
-    insta::glob!("err/*.must", |path| {
-        let compiler_output = run_compiler(binary_path, path, &[]);
-        let _ = fs::remove_file(path.with_extension("o"));
-
-        let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
-        let c_stderr = str::from_utf8(&compiler_output.stderr).unwrap_or("INVALID UTF-8");
-
-        let c_exit_code = compiler_output.status.code().unwrap_or(-1);
-
-        let combined_output = format!(
-            "COMPILER EXIT CODE: {c_exit_code}\n
---- COMPILER STDOUT ---\n{c_stdout}\n--- COMPILER STDERR ---\n{c_stderr}\n
-"
-        );
-
+    insta::glob!("ok/*/main.must", |path| {
+        let combined_output = run_ok_case(binary_path, path, "compiler_cli_output");
         insta::assert_snapshot!(sanitize_output(&combined_output));
+    });
+
+    insta::glob!("err/*.must", |path| {
+        insta::assert_snapshot!(run_err_case(binary_path, path));
+    });
+
+    insta::glob!("err/*/main.must", |path| {
+        insta::assert_snapshot!(run_err_case(binary_path, path));
     });
 }
 
@@ -127,19 +161,10 @@ fn test_bytecode_ir() {
     let binary_path = env!("CARGO_BIN_EXE_mustc");
 
     insta::glob!("ok/*.must", |path| {
-        let compiler_output = run_compiler(binary_path, path, &["--emit-ir", "bytecode"]);
+        insta::assert_snapshot!(run_bytecode_ir(binary_path, path));
+    });
 
-        let c_stdout = str::from_utf8(&compiler_output.stdout).unwrap_or("INVALID UTF-8");
-        let c_stderr = str::from_utf8(&compiler_output.stderr).unwrap_or("INVALID UTF-8");
-
-        let c_exit_code = compiler_output.status.code().unwrap_or(-1);
-
-        let combined_output = format!(
-            "COMPILER EXIT CODE: {c_exit_code}\n
---- COMPILER STDOUT ---\n{c_stdout}\n--- COMPILER STDERR ---\n{c_stderr}\n
-"
-        );
-
-        insta::assert_snapshot!(sanitize_output(&combined_output));
+    insta::glob!("ok/*/main.must", |path| {
+        insta::assert_snapshot!(run_bytecode_ir(binary_path, path));
     });
 }

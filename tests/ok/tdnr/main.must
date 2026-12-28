@@ -1,0 +1,9 @@
+module a
+module b
+
+fn choose_int() -> i64 { choose(1) }
+fn choose_bool() -> i64 { choose(true) }
+fn pick_int() -> i64 { pick() }
+fn flag() -> i64 { if pick() { 1 } else { 0 } }
+
+fn main() -> i64 { choose_int() + choose_bool() + pick_int() + flag() }

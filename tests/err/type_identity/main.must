@@ -1,0 +1,4 @@
+module a
+module b
+
+fn main() -> i64 { b::take(a::make()) as i64 }

@@ -1,0 +1,4 @@
+pub module b
+module c
+
+pub fn x() -> i64 { 1 }

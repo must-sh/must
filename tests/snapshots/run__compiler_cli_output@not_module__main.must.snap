@@ -1,0 +1,18 @@
+---
+source: tests/run.rs
+expression: "run_err_case(binary_path, path)"
+input_file: tests/err/not_module/main.must
+---
+COMPILER EXIT CODE: 1
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+Error: `add` is not a module
+   ╭─[ [PROJECT_ROOT]/tests/err/not_module/main.must:3:20 ]
+   │
+ 3 │ fn main() -> i64 { math::add::nope() }
+   │                    ───────┬───────  
+   │                           ╰───────── `add` is not a module
+───╯
+error: aborting due to 1 error(s)

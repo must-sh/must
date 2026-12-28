@@ -1,0 +1,3 @@
+pub type Foo = i64
+
+pub fn take(x: Foo) -> Foo { x }
