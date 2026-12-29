@@ -27,7 +27,7 @@ use salsa::{Accumulator, Database};
 use crate::{
     ast::{self, FnDef, Ident, Path, Span, TypeDef, TypeExprId},
     diagnostic::Diagnostic,
-    input,
+    hir, input,
     module::{DefId, ModuleId, ModuleLoader},
     tp::{FnSig, TypeData, TypeId},
 };
@@ -558,6 +558,166 @@ pub fn resolve_item<'db>(
     }
 }
 
+/// Resolves a syntactic type expression to its typed HIR form.
+///
+/// This is the single resolver for type expressions: it emits diagnostics for
+/// unknown or ambiguous names and records the resolved definition (or type
+/// parameter) alongside each written node, so tooling can navigate type names
+/// without the AST.
+pub fn resolve_type_expr<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+    expr: TypeExprId<'db>,
+    type_params: &[Ident<'db>],
+) -> hir::TypeExpr<'db> {
+    let source = loader.source(db, module);
+    let span = expr.span(db);
+    let (kind, tp) = match expr.data(db) {
+        ast::TypeExprData::Primitive(tp) => (
+            hir::TypeExprKind::Primitive(tp),
+            TypeData::Primitive(tp).wrap(db),
+        ),
+        ast::TypeExprData::Name(path) => {
+            let name = path.last().unwrap_or_else(|| Ident::new(db, String::new()));
+            if path.segments.len() == 1 && type_params.contains(&path.segments[0]) {
+                (
+                    hir::TypeExprKind::Name {
+                        name,
+                        def: None,
+                        is_param: true,
+                    },
+                    TypeData::Param(path.segments[0]).wrap(db),
+                )
+            } else {
+                match resolve_item(db, loader, module, &path, Namespace::Type) {
+                    Ok(ResolvedItem::Type(item)) => (
+                        hir::TypeExprKind::Name {
+                            name,
+                            def: Some(item.id),
+                            is_param: false,
+                        },
+                        TypeData::Named(item.id).wrap(db),
+                    ),
+                    Ok(ResolvedItem::Value(_)) => {
+                        Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
+                        (hir::TypeExprKind::Error, TypeData::error(db))
+                    }
+                    Err(failure) => {
+                        Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
+                        (hir::TypeExprKind::Error, TypeData::error(db))
+                    }
+                }
+            }
+        }
+        ast::TypeExprData::App(path, args) => {
+            let name = path.last().unwrap_or_else(|| Ident::new(db, String::new()));
+            let args: Vec<hir::TypeExpr> = args
+                .into_iter()
+                .map(|arg| resolve_type_expr(db, loader, module, arg, type_params))
+                .collect();
+            match resolve_item(db, loader, module, &path, Namespace::Type) {
+                Ok(ResolvedItem::Type(item)) => {
+                    let arg_tps = args.iter().map(|arg| arg.tp).collect();
+                    (
+                        hir::TypeExprKind::App {
+                            name,
+                            def: Some(item.id),
+                            args,
+                        },
+                        TypeData::NamedApp(item.id, arg_tps).wrap(db),
+                    )
+                }
+                Ok(ResolvedItem::Value(_)) => {
+                    Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
+                    (hir::TypeExprKind::Error, TypeData::error(db))
+                }
+                Err(failure) => {
+                    Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
+                    (hir::TypeExprKind::Error, TypeData::error(db))
+                }
+            }
+        }
+        ast::TypeExprData::Struct(fields) => {
+            let fields: Vec<(Ident<'db>, hir::TypeExpr<'db>)> = fields
+                .into_iter()
+                .map(|(name, tp)| (name, resolve_type_expr(db, loader, module, tp, type_params)))
+                .collect();
+            let tp =
+                TypeData::Struct(fields.iter().map(|(name, tp)| (*name, tp.tp)).collect()).wrap(db);
+            (hir::TypeExprKind::Struct(fields), tp)
+        }
+        ast::TypeExprData::Variant(alts) => {
+            let alts: Vec<(Ident<'db>, hir::TypeExpr<'db>)> = alts
+                .into_iter()
+                .map(|(name, tp)| (name, resolve_type_expr(db, loader, module, tp, type_params)))
+                .collect();
+            let tp =
+                TypeData::Variant(alts.iter().map(|(name, tp)| (*name, tp.tp)).collect()).wrap(db);
+            (hir::TypeExprKind::Variant(alts), tp)
+        }
+        ast::TypeExprData::Tuple(tps) => {
+            let tps: Vec<hir::TypeExpr> = tps
+                .into_iter()
+                .map(|tp| resolve_type_expr(db, loader, module, tp, type_params))
+                .collect();
+            let tp = TypeData::Tuple(tps.iter().map(|tp| tp.tp).collect()).wrap(db);
+            (hir::TypeExprKind::Tuple(tps), tp)
+        }
+        ast::TypeExprData::Slice(tp, is_mut) => {
+            let inner = resolve_type_expr(db, loader, module, tp, type_params);
+            let tp = TypeData::Slice(inner.tp, is_mut).wrap(db);
+            (hir::TypeExprKind::Slice(Box::new(inner), is_mut), tp)
+        }
+        ast::TypeExprData::Ref(tp, is_mut) => {
+            let inner = resolve_type_expr(db, loader, module, tp, type_params);
+            let tp = TypeData::Ref(inner.tp, is_mut).wrap(db);
+            (hir::TypeExprKind::Ref(Box::new(inner), is_mut), tp)
+        }
+        ast::TypeExprData::Array(n, tp) => {
+            let inner = resolve_type_expr(db, loader, module, tp, type_params);
+            let tp = TypeData::Array(n, inner.tp).wrap(db);
+            (hir::TypeExprKind::Array(n, Box::new(inner)), tp)
+        }
+        ast::TypeExprData::Fn(fn_type) => {
+            let ast::FnTypeExpr {
+                params,
+                args: fn_args,
+                ret: fn_ret,
+            } = fn_type;
+            let mut bound = type_params.to_vec();
+            bound.extend(params.iter().copied());
+            let mut args = Vec::with_capacity(fn_args.len());
+            let mut implicit = Vec::with_capacity(fn_args.len());
+            let mut arg_exprs = Vec::with_capacity(fn_args.len());
+            for (tp, is_implicit) in fn_args {
+                let resolved = resolve_type_expr(db, loader, module, tp, &bound);
+                args.push(resolved.tp);
+                implicit.push(is_implicit);
+                arg_exprs.push((resolved, is_implicit));
+            }
+            let ret = resolve_type_expr(db, loader, module, fn_ret, &bound);
+            let tp = TypeData::Fn(FnSig {
+                args,
+                params: params.clone(),
+                implicit,
+                ret: ret.tp,
+            })
+            .wrap(db);
+            (
+                hir::TypeExprKind::Fn {
+                    params,
+                    args: arg_exprs,
+                    ret: Box::new(ret),
+                },
+                tp,
+            )
+        }
+        ast::TypeExprData::Error => (hir::TypeExprKind::Error, TypeData::error(db)),
+    };
+    hir::TypeExpr { kind, tp, span }
+}
+
 /// Resolves a syntactic type expression in `module` to a semantic [`TypeId`].
 ///
 /// `type_params` are the type parameters bound by the enclosing definition;
@@ -571,91 +731,21 @@ pub fn resolve_type<'db>(
     expr: TypeExprId<'db>,
     type_params: &[Ident<'db>],
 ) -> TypeId<'db> {
-    let source = loader.source(db, module);
-    let span = expr.span(db);
-    match expr.data(db) {
-        ast::TypeExprData::Primitive(tp) => TypeData::Primitive(tp).wrap(db),
-        ast::TypeExprData::Name(path) => {
-            if path.segments.len() == 1 && type_params.contains(&path.segments[0]) {
-                return TypeData::Param(path.segments[0]).wrap(db);
-            }
-            match resolve_item(db, loader, module, &path, Namespace::Type) {
-                Ok(ResolvedItem::Type(item)) => TypeData::Named(item.id).wrap(db),
-                Ok(ResolvedItem::Value(_)) => {
-                    Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
-                    TypeData::error(db)
-                }
-                Err(failure) => {
-                    Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
-                    TypeData::error(db)
-                }
-            }
-        }
-        ast::TypeExprData::App(path, args) => {
-            let resolved_args = args
-                .into_iter()
-                .map(|arg| resolve_type(db, loader, module, arg, type_params))
-                .collect();
-            match resolve_item(db, loader, module, &path, Namespace::Type) {
-                Ok(ResolvedItem::Type(item)) => TypeData::NamedApp(item.id, resolved_args).wrap(db),
-                Ok(ResolvedItem::Value(_)) => {
-                    Diagnostic::unknown_type_path(db, span, &path, source).accumulate(db);
-                    TypeData::error(db)
-                }
-                Err(failure) => {
-                    Diagnostic::resolve_error(db, span, &failure, source).accumulate(db);
-                    TypeData::error(db)
-                }
-            }
-        }
-        ast::TypeExprData::Struct(fields) => TypeData::Struct(
-            fields
-                .into_iter()
-                .map(|(name, tp)| (name, resolve_type(db, loader, module, tp, type_params)))
-                .collect(),
-        )
-        .wrap(db),
-        ast::TypeExprData::Variant(alts) => TypeData::Variant(
-            alts.into_iter()
-                .map(|(name, tp)| (name, resolve_type(db, loader, module, tp, type_params)))
-                .collect(),
-        )
-        .wrap(db),
-        ast::TypeExprData::Tuple(tps) => TypeData::Tuple(
-            tps.into_iter()
-                .map(|tp| resolve_type(db, loader, module, tp, type_params))
-                .collect(),
-        )
-        .wrap(db),
-        ast::TypeExprData::Slice(tp, is_mut) => {
-            TypeData::Slice(resolve_type(db, loader, module, tp, type_params), is_mut).wrap(db)
-        }
-        ast::TypeExprData::Ref(tp, is_mut) => {
-            TypeData::Ref(resolve_type(db, loader, module, tp, type_params), is_mut).wrap(db)
-        }
-        ast::TypeExprData::Array(n, tp) => {
-            TypeData::Array(n, resolve_type(db, loader, module, tp, type_params)).wrap(db)
-        }
-        ast::TypeExprData::Fn(fn_type) => {
-            let mut bound = type_params.to_vec();
-            bound.extend(fn_type.params.iter().copied());
-            let mut args = Vec::with_capacity(fn_type.args.len());
-            let mut implicit = Vec::with_capacity(fn_type.args.len());
-            for (tp, is_implicit) in fn_type.args {
-                args.push(resolve_type(db, loader, module, tp, &bound));
-                implicit.push(is_implicit);
-            }
-            let ret = resolve_type(db, loader, module, fn_type.ret, &bound);
-            TypeData::Fn(FnSig {
-                args,
-                params: fn_type.params,
-                implicit,
-                ret,
-            })
-            .wrap(db)
-        }
-        ast::TypeExprData::Error => TypeData::error(db),
-    }
+    resolve_type_expr(db, loader, module, expr, type_params).tp
+}
+
+/// Resolves the right-hand side of a `type` definition in its own module,
+/// returning its typed HIR form.
+#[salsa::tracked(returns(clone))]
+pub fn resolved_type_def_hir<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    def: TypeDef<'db>,
+) -> hir::TypeExpr<'db> {
+    let module = loader
+        .module_for_source(db, def.sf(db))
+        .expect("type definition's module is loaded");
+    resolve_type_expr(db, loader, module, def.tp(db), &def.params(db))
 }
 
 /// Resolves the right-hand side of a `type` definition in its own module.
@@ -665,10 +755,56 @@ pub fn resolved_type_def_tp<'db>(
     loader: ModuleLoader,
     def: TypeDef<'db>,
 ) -> TypeId<'db> {
+    resolved_type_def_hir(db, loader, def).tp
+}
+
+/// A function's resolved signature together with the written type expressions
+/// of its parameters and return type.
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub struct ResolvedFnSig<'db> {
+    pub sig: FnSig<'db>,
+    pub param_types: Vec<hir::TypeExpr<'db>>,
+    pub ret_type: Option<hir::TypeExpr<'db>>,
+}
+
+/// Resolves a function's signature in its own module, keeping the written type
+/// expressions for tooling.
+#[salsa::tracked(returns(clone))]
+pub fn resolved_fn_sig_hir<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    func: FnDef<'db>,
+) -> ResolvedFnSig<'db> {
     let module = loader
-        .module_for_source(db, def.sf(db))
-        .expect("type definition's module is loaded");
-    resolve_type(db, loader, module, def.tp(db), &def.params(db))
+        .module_for_source(db, func.sf(db))
+        .expect("function definition's module is loaded");
+    let params = func.params(db);
+    let mut args = Vec::new();
+    let mut implicit = Vec::new();
+    let mut param_types = Vec::new();
+    for param in func.args(db) {
+        let tp = resolve_type_expr(db, loader, module, param.tp, &params);
+        args.push(tp.tp);
+        implicit.push(param.implicit);
+        param_types.push(tp);
+    }
+    let ret_type = func
+        .ret(db)
+        .map(|tp| resolve_type_expr(db, loader, module, tp, &params));
+    let ret = ret_type
+        .as_ref()
+        .map(|tp| tp.tp)
+        .unwrap_or_else(|| TypeData::unit(db));
+    ResolvedFnSig {
+        sig: FnSig {
+            args,
+            params,
+            implicit,
+            ret,
+        },
+        param_types,
+        ret_type,
+    }
 }
 
 /// Resolves a function's signature in its own module.
@@ -678,26 +814,7 @@ pub fn resolved_fn_sig<'db>(
     loader: ModuleLoader,
     func: FnDef<'db>,
 ) -> FnSig<'db> {
-    let module = loader
-        .module_for_source(db, func.sf(db))
-        .expect("function definition's module is loaded");
-    let params = func.params(db);
-    let mut args = Vec::new();
-    let mut implicit = Vec::new();
-    for param in func.args(db) {
-        args.push(resolve_type(db, loader, module, param.tp, &params));
-        implicit.push(param.implicit);
-    }
-    let ret = match func.ret(db) {
-        Some(tp) => resolve_type(db, loader, module, tp, &params),
-        None => TypeData::unit(db),
-    };
-    FnSig {
-        args,
-        params,
-        implicit,
-        ret,
-    }
+    resolved_fn_sig_hir(db, loader, func).sig
 }
 
 /// Looks up a type definition by its resolved id.

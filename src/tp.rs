@@ -2098,6 +2098,28 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// The span of the written type name in a named struct/variant literal
+    /// (`Name .{ ... }`), from the start of the expression to the opening
+    /// brace.
+    fn struct_name_span(&self, e: ExprId<'a>) -> Span<'a> {
+        let db = self.db;
+        let span = e.span(db);
+        let text = self.source.text(db);
+        let start = span.start_byte(db);
+        let end = span.end_byte(db).min(text.len());
+        let brace = text[start..end].find('{').map(|i| start + i).unwrap_or(end);
+        let mut path_end = brace;
+        while path_end > start
+            && matches!(
+                text.as_bytes()[path_end - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'.'
+            )
+        {
+            path_end -= 1;
+        }
+        Span::new(db, start, path_end)
+    }
+
     /// Infers the type of `e` and builds its typed HIR node. When `expected`
     /// is `Some(tp)`, also checks that the inferred type coerces into `tp`
     /// and reports a mismatch.
@@ -2125,6 +2147,7 @@ impl<'a> Env<'a> {
                     expr: hir::Expr {
                         kind: hir::ExprKind::Variant {
                             tag_index,
+                            tp_expr: None,
                             payload: Box::new(payload),
                         },
                         tp: expected,
@@ -2361,6 +2384,15 @@ impl<'a> Env<'a> {
                         (TypeData::error(db), false, hir::ExprKind::Error)
                     } else {
                         let named_tp = TypeData::Named(item.id).wrap(db);
+                        let tp_expr = hir::TypeExpr {
+                            kind: hir::TypeExprKind::Name {
+                                name: path.last().unwrap_or_else(|| Ident::new(db, String::new())),
+                                def: Some(item.id),
+                                is_param: false,
+                            },
+                            tp: named_tp,
+                            span: self.struct_name_span(e),
+                        };
                         match struct_fields(db, self.loader, item.id) {
                             Some(fields) => {
                                 let mut field_hirs: HashMap<Ident, hir::Expr> = HashMap::new();
@@ -2415,7 +2447,14 @@ impl<'a> Env<'a> {
                                         (name, expr)
                                     })
                                     .collect();
-                                (named_tp, false, hir::ExprKind::Struct(ordered))
+                                (
+                                    named_tp,
+                                    false,
+                                    hir::ExprKind::Struct {
+                                        tp_expr: Some(tp_expr),
+                                        fields: ordered,
+                                    },
+                                )
                             }
                             None => {
                                 // Issue #36: the name may name a variant type,
@@ -2430,6 +2469,7 @@ impl<'a> Env<'a> {
                                             false,
                                             hir::ExprKind::Variant {
                                                 tag_index,
+                                                tp_expr: Some(tp_expr),
                                                 payload: Box::new(payload),
                                             },
                                         ),
@@ -2466,7 +2506,10 @@ impl<'a> Env<'a> {
                     (
                         TypeData::Struct(fields).wrap(db),
                         false,
-                        hir::ExprKind::Struct(hirs),
+                        hir::ExprKind::Struct {
+                            tp_expr: None,
+                            fields: hirs,
+                        },
                     )
                 }
             },
@@ -2630,8 +2673,14 @@ impl<'a> Env<'a> {
                 )
             }
             ExprData::Cast(expr, tp_expr) => {
-                let to_tp =
-                    resolve::resolve_type(db, self.loader, self.module, tp_expr, &self.type_params);
+                let to_expr = resolve::resolve_type_expr(
+                    db,
+                    self.loader,
+                    self.module,
+                    tp_expr,
+                    &self.type_params,
+                );
+                let to_tp = to_expr.tp;
                 // Validate the source-level target type (unknown names are
                 // reported here rather than surfacing as bad casts later).
                 check_type(
@@ -2738,7 +2787,7 @@ impl<'a> Env<'a> {
                     false,
                     hir::ExprKind::Cast {
                         expr: Box::new(inner.expr),
-                        to: to_tp,
+                        to: to_expr,
                     },
                 )
             }
@@ -2997,10 +3046,13 @@ impl<'a> Env<'a> {
     ) -> (TypeId<'a>, bool, hir::ExprKind<'a>) {
         let db = self.db;
         let span = e.span(db);
-        let resolved_type_args: Vec<TypeId> = type_args
+        let type_arg_exprs: Vec<hir::TypeExpr> = type_args
             .into_iter()
-            .map(|tp| resolve::resolve_type(db, self.loader, self.module, tp, &self.type_params))
+            .map(|tp| {
+                resolve::resolve_type_expr(db, self.loader, self.module, tp, &self.type_params)
+            })
             .collect();
+        let resolved_type_args: Vec<TypeId> = type_arg_exprs.iter().map(|tp| tp.tp).collect();
         let (sig, implicit_names, local_callee_notes, callee_hir) = match fn_expr.data(db) {
             ExprData::Var(path) => {
                 let mode = TrialMode::Call {
@@ -3229,7 +3281,7 @@ impl<'a> Env<'a> {
             false,
             hir::ExprKind::Call {
                 callee: Box::new(callee_hir),
-                type_args: resolved_type_args,
+                type_args: type_arg_exprs,
                 args: resolved_args,
             },
         )
@@ -3953,7 +4005,9 @@ impl<'a> Env<'a> {
             is_pub,
             type_params,
             params,
+            param_types,
             ret,
+            ret_type,
             body,
             span,
         } = func;
@@ -3972,7 +4026,9 @@ impl<'a> Env<'a> {
             is_pub,
             type_params,
             params,
+            param_types,
             ret,
+            ret_type,
             body,
             span,
         }
@@ -4011,7 +4067,7 @@ impl<'a> Env<'a> {
                 args,
             } => hir::ExprKind::Call {
                 callee: Box::new(self.zonk_hir_expr(*callee)),
-                type_args: type_args.into_iter().map(|tp| self.zonk(tp)).collect(),
+                type_args,
                 args: args
                     .into_iter()
                     .map(|arg| self.zonk_hir_call_arg(arg))
@@ -4041,14 +4097,20 @@ impl<'a> Env<'a> {
                 Box::new(self.zonk_hir_expr(*a)),
                 Box::new(self.zonk_hir_expr(*b)),
             ),
-            hir::ExprKind::Struct(fields) => hir::ExprKind::Struct(
-                fields
+            hir::ExprKind::Struct { tp_expr, fields } => hir::ExprKind::Struct {
+                tp_expr,
+                fields: fields
                     .into_iter()
                     .map(|(name, e)| (name, self.zonk_hir_expr(e)))
                     .collect(),
-            ),
-            hir::ExprKind::Variant { tag_index, payload } => hir::ExprKind::Variant {
+            },
+            hir::ExprKind::Variant {
                 tag_index,
+                tp_expr,
+                payload,
+            } => hir::ExprKind::Variant {
+                tag_index,
+                tp_expr,
                 payload: Box::new(self.zonk_hir_expr(*payload)),
             },
             hir::ExprKind::Field { base, field } => hir::ExprKind::Field {
@@ -4071,7 +4133,7 @@ impl<'a> Env<'a> {
             ),
             hir::ExprKind::Cast { expr, to } => hir::ExprKind::Cast {
                 expr: Box::new(self.zonk_hir_expr(*expr)),
-                to: self.zonk(to),
+                to,
             },
             hir::ExprKind::Match { scrutinee, arms } => hir::ExprKind::Match {
                 scrutinee: Box::new(self.zonk_hir_expr(*scrutinee)),

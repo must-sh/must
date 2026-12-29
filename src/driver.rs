@@ -87,7 +87,11 @@ pub fn type_check_func<'db>(
     // the parameters opaque; `Env`'s erasure gate rejects materializing
     // values whose layout depends on one.
     env.set_type_params(params.clone());
-    let sig = resolve::resolved_fn_sig(db, loader, func);
+    let resolve::ResolvedFnSig {
+        sig,
+        param_types,
+        ret_type,
+    } = resolve::resolved_fn_sig_hir(db, loader, func);
     // Every type parameter the signature forces into a layout-dependent
     // position, reported once each (a parameter used as both an argument
     // and the return type would otherwise be reported twice).
@@ -146,7 +150,9 @@ pub fn type_check_func<'db>(
         is_pub,
         type_params: params,
         params: hir_params,
+        param_types,
         ret: ret_tp,
+        ret_type,
         body,
         span: func.span(db),
     };
@@ -173,7 +179,8 @@ pub fn type_check_type_def<'db>(
         }
         seen.push(*p);
     }
-    let resolved = resolve::resolved_type_def_tp(db, loader, def);
+    let rhs = resolve::resolved_type_def_hir(db, loader, def);
+    let resolved = rhs.tp;
     tp::check_type(
         db,
         loader,
@@ -187,6 +194,7 @@ pub fn type_check_type_def<'db>(
         name: def.name(db),
         params,
         tp: resolved,
+        rhs,
         is_pub,
         span: def.span(db),
     }
@@ -207,7 +215,8 @@ pub fn type_check_static<'db>(
     let tp_expr = def.tp(db);
     let value = def.value(db);
     let span = def.span(db);
-    let resolved = resolve::resolve_type(db, loader, module, tp_expr, &[]);
+    let tp_expr = resolve::resolve_type_expr(db, loader, module, tp_expr, &[]);
+    let resolved = tp_expr.tp;
     tp::check_type(
         db,
         loader,
@@ -225,9 +234,59 @@ pub fn type_check_static<'db>(
         is_mut,
         is_pub,
         tp: resolved,
+        tp_expr,
         value,
         span,
     }
+}
+
+/// Type-checks every top-level item of `module`, returning them in source
+/// order. This is the HIR view of a module used by tooling (hover, symbols,
+/// completion, inlay hints).
+#[salsa::tracked(returns(ref))]
+pub fn module_items<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+) -> Vec<hir::Item<'db>> {
+    let source = loader.source(db, module);
+    let file = input::parse_file(db, source);
+    let mut items = Vec::new();
+    for def in file.defs(db) {
+        match def {
+            ast::Def::Fn { def, is_pub } => {
+                items.push(hir::Item::Fn(
+                    type_check_func(db, loader, def, is_pub).clone(),
+                ));
+            }
+            ast::Def::Static { def, is_pub } => {
+                items.push(hir::Item::Static(
+                    type_check_static(db, loader, module, def, is_pub).clone(),
+                ));
+            }
+            ast::Def::Type { def, is_pub } => {
+                items.push(hir::Item::Type(
+                    type_check_type_def(db, loader, def, is_pub).clone(),
+                ));
+            }
+            ast::Def::Module { name, is_pub, span } => {
+                items.push(hir::Item::Module { name, is_pub, span });
+            }
+        }
+    }
+    items
+}
+
+/// The type-checked item named by `id`, if it exists.
+pub fn item_by_id<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    id: DefId<'db>,
+) -> Option<hir::Item<'db>> {
+    module_items(db, loader, id.module)
+        .iter()
+        .find(|item| item.name() == id.name)
+        .cloned()
 }
 
 /// Lowers a whole module tree into a [`bytecode::Prog`].

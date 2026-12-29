@@ -172,7 +172,7 @@ fn eval_expr_as<'a>(
             }
             Value::Bytes(buf)
         }
-        hir::ExprKind::Struct(fields) => {
+        hir::ExprKind::Struct { fields, .. } => {
             let mut buf = vec![0u8; layout.size()];
             let resolved = resolve_type(db, loader, tp);
             let decl_fields = match resolved.data(db) {

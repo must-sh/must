@@ -14,9 +14,15 @@
 //! multi-crate compilation lands.
 
 use crate::{
-    ast::{Ident, Span, StrLit},
+    ast::StrLit,
+    bytecode,
     common::{Binop, Unop},
-    tp::{TypeId, VarRef},
+};
+
+pub use crate::{
+    ast::{Ident, Span},
+    module::DefId,
+    tp::{TypeData, TypeId, VarRef},
 };
 
 /// A typed expression.
@@ -46,7 +52,7 @@ pub enum ExprKind<'db> {
     /// parameter order (implicit arguments resolved).
     Call {
         callee: Box<Expr<'db>>,
-        type_args: Vec<TypeId<'db>>,
+        type_args: Vec<TypeExpr<'db>>,
         args: Vec<CallArg<'db>>,
     },
     If(Box<Expr<'db>>, Box<Expr<'db>>, Option<Box<Expr<'db>>>),
@@ -57,11 +63,18 @@ pub enum ExprKind<'db> {
     Tuple(Vec<Expr<'db>>),
     Seq(Box<Expr<'db>>, Box<Expr<'db>>),
     /// A struct literal whose fields are in the struct type's declaration
-    /// order.
-    Struct(Vec<(Ident<'db>, Expr<'db>)>),
+    /// order. `tp_expr` is the written type name for a named literal
+    /// (`Name .{ ... }`).
+    Struct {
+        tp_expr: Option<TypeExpr<'db>>,
+        fields: Vec<(Ident<'db>, Expr<'db>)>,
+    },
     /// A variant value selecting alternative `tag_index` with `payload`.
+    /// `tp_expr` is the written type name for an explicit up-cast
+    /// (`Name .{ tag = ... }`).
     Variant {
         tag_index: usize,
+        tp_expr: Option<TypeExpr<'db>>,
         payload: Box<Expr<'db>>,
     },
     Field {
@@ -74,7 +87,7 @@ pub enum ExprKind<'db> {
     Range(Box<Expr<'db>>, Box<Expr<'db>>),
     Cast {
         expr: Box<Expr<'db>>,
-        to: TypeId<'db>,
+        to: TypeExpr<'db>,
     },
     Match {
         scrutinee: Box<Expr<'db>>,
@@ -133,6 +146,63 @@ pub enum PatternKind<'db> {
     Error,
 }
 
+/// A written type expression, resolved to its semantic type.
+///
+/// HIR keeps the written type syntax (with spans) alongside the resolved
+/// [`TypeId`] so tooling can answer hover and go-to-definition queries on type
+/// names without consulting the AST.
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub struct TypeExpr<'db> {
+    pub kind: TypeExprKind<'db>,
+    /// The resolved type this expression denotes.
+    pub tp: TypeId<'db>,
+    pub span: Span<'db>,
+}
+
+/// The data carried by a typed [`TypeExpr`].
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub enum TypeExprKind<'db> {
+    /// A built-in type (`i64`, `bool`, ...).
+    Primitive(bytecode::Type),
+    /// A named type or type parameter (`Foo`, `a::Foo`, `T`).
+    Name {
+        /// The written name (the last path segment).
+        name: Ident<'db>,
+        /// The resolved type definition, if the name resolved to one.
+        def: Option<DefId<'db>>,
+        /// Whether the name refers to a type parameter in scope.
+        is_param: bool,
+    },
+    /// A generic type application (`Name[A, B]`).
+    App {
+        /// The written name (the last path segment).
+        name: Ident<'db>,
+        /// The resolved type definition, if the name resolved to one.
+        def: Option<DefId<'db>>,
+        args: Vec<TypeExpr<'db>>,
+    },
+    /// A struct type `.{ field: type, ... }`.
+    Struct(Vec<(Ident<'db>, TypeExpr<'db>)>),
+    /// A variant type `.{ alt: type | alt: type | ... }`.
+    Variant(Vec<(Ident<'db>, TypeExpr<'db>)>),
+    /// A tuple type; the unit type `()` is `Tuple(vec![])`.
+    Tuple(Vec<TypeExpr<'db>>),
+    /// `[]T` or `[]mut T`.
+    Slice(Box<TypeExpr<'db>>, bool),
+    /// `&T` or `&mut T`.
+    Ref(Box<TypeExpr<'db>>, bool),
+    /// A fixed-size array `[N; T]`.
+    Array(usize, Box<TypeExpr<'db>>),
+    /// A function type, optionally generic: `fn[T, U](args) -> ret`.
+    Fn {
+        params: Vec<Ident<'db>>,
+        args: Vec<(TypeExpr<'db>, bool)>,
+        ret: Box<TypeExpr<'db>>,
+    },
+    /// Placeholder produced after an earlier error.
+    Error,
+}
+
 /// One parameter of a typed function definition.
 #[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
 pub struct Param<'db> {
@@ -148,7 +218,11 @@ pub struct FnDef<'db> {
     pub is_pub: bool,
     pub type_params: Vec<Ident<'db>>,
     pub params: Vec<Param<'db>>,
+    /// The written type expressions of `params`, parallel to `params`.
+    pub param_types: Vec<TypeExpr<'db>>,
     pub ret: TypeId<'db>,
+    /// The written return type expression, if the function has one.
+    pub ret_type: Option<TypeExpr<'db>>,
     pub body: Option<Expr<'db>>,
     pub span: Span<'db>,
 }
@@ -160,6 +234,8 @@ pub struct StaticDef<'db> {
     pub is_mut: bool,
     pub is_pub: bool,
     pub tp: TypeId<'db>,
+    /// The written type expression of the static.
+    pub tp_expr: TypeExpr<'db>,
     pub value: Expr<'db>,
     pub span: Span<'db>,
 }
@@ -170,6 +246,33 @@ pub struct TypeDef<'db> {
     pub name: Ident<'db>,
     pub params: Vec<Ident<'db>>,
     pub tp: TypeId<'db>,
+    /// The written right-hand side type expression.
+    pub rhs: TypeExpr<'db>,
     pub is_pub: bool,
     pub span: Span<'db>,
+}
+
+/// A type-checked top-level item.
+#[derive(Debug, Clone, PartialEq, salsa::SalsaValue)]
+pub enum Item<'db> {
+    Fn(FnDef<'db>),
+    Static(StaticDef<'db>),
+    Type(TypeDef<'db>),
+    Module {
+        name: Ident<'db>,
+        is_pub: bool,
+        span: Span<'db>,
+    },
+}
+
+impl<'db> Item<'db> {
+    /// The item's name.
+    pub fn name(&self) -> Ident<'db> {
+        match self {
+            Item::Fn(def) => def.name,
+            Item::Static(def) => def.name,
+            Item::Type(def) => def.name,
+            Item::Module { name, .. } => *name,
+        }
+    }
 }

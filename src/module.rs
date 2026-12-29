@@ -183,6 +183,19 @@ impl ModuleLoader {
     }
 }
 
+/// The sorted names of the `module` declarations in `source`.
+pub fn declared_modules(db: &dyn Database, source: Source) -> Vec<String> {
+    let file = input::parse_file(db, source);
+    let mut decls = Vec::new();
+    for def in file.defs(db) {
+        if let ast::Def::Module { name, .. } = def {
+            decls.push(name.text(db).clone());
+        }
+    }
+    decls.sort();
+    decls
+}
+
 /// Whether `name` is reserved for relative module paths (`self::`, `super::`,
 /// `crate::`) and therefore cannot name a module.
 pub fn is_path_keyword(name: &str) -> bool {
@@ -267,6 +280,11 @@ impl SourceCache {
 
     /// Returns the [`Source`] for `path`, creating it or updating its text if
     /// it changed.
+    ///
+    /// Takes `&mut dyn Database` because updating an existing [`Source`] uses
+    /// salsa's input setter ([`Setter::to`]), which bumps the database revision
+    /// and invalidates queries that read it. Queries themselves only need
+    /// `&dyn Database`.
     pub fn source(&mut self, db: &mut dyn Database, path: &FsPath, text: String) -> Source {
         let path = path.to_path_buf();
         if let Some(&source) = self.sources.get(&path) {
@@ -288,6 +306,10 @@ impl SourceCache {
 /// Discovery walks `module` declarations: each child is looked up next to its
 /// parent (`<dir>/name.must` or `<dir>/name/mod.must`). Files that are not
 /// declared by any module are not part of the crate.
+///
+/// Takes `&mut dyn Database` because it creates and updates [`Source`] inputs
+/// through [`SourceCache`]; salsa input setters require exclusive access to
+/// the database. Queries only need `&dyn Database`.
 pub fn build_loader(db: &mut dyn Database, root_file: &FsPath, root_text: String) -> ModuleLoader {
     let mut cache = SourceCache::new();
     build_loader_with(db, root_file, root_text, &DiskFiles, &mut cache)
@@ -295,6 +317,9 @@ pub fn build_loader(db: &mut dyn Database, root_file: &FsPath, root_text: String
 
 /// Like [`build_loader`], but reads module files through `fs` and reuses
 /// [`Source`] inputs from `cache`.
+///
+/// Takes `&mut dyn Database` for the same reason as [`build_loader`]: the
+/// cache may update existing [`Source`] inputs via salsa setters.
 pub fn build_loader_with(
     db: &mut dyn Database,
     root_file: &FsPath,
