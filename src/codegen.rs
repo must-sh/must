@@ -20,7 +20,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
 
-use crate::bytecode;
+use crate::{bytecode, eval::Reloc};
 
 impl bytecode::Type {
     /// Maps a bytecode primitive type to its Cranelift IR type.
@@ -207,7 +207,11 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     }
 
     for (name, st) in &statics {
-        lowerer.define_global(name.clone(), st, map_linkage(st.linkage));
+        lowerer.declare_global(name.clone(), st, map_linkage(st.linkage));
+    }
+
+    for (name, st) in &statics {
+        lowerer.define_global(name.clone(), st);
     }
 
     for (name, f) in funcs {
@@ -258,16 +262,41 @@ impl Lowerer {
         self.fn_sigs.insert(id, sig);
     }
 
-    /// Defines a global variable with statically evaluated contents.
-    fn define_global(&mut self, name: String, st: &bytecode::Static, linkage: Linkage) {
+    /// Declares a global variable so other statics can refer to its address
+    /// before its contents are defined.
+    fn declare_global(&mut self, name: String, st: &bytecode::Static, linkage: Linkage) {
         let id = self
             .m
             .declare_data(&name, linkage, st.is_mut, false)
             .unwrap();
         self.global_map.insert(name, id);
+    }
+
+    /// Defines a global variable with statically evaluated contents.
+    fn define_global(&mut self, name: String, st: &bytecode::Static) {
+        let id = *self
+            .global_map
+            .get(&name)
+            .expect("global was declared before it was defined");
         let mut data_desc = cranelift_module::DataDescription::new();
         data_desc.define(st.value.as_bytes());
         data_desc.set_align(st.align.max(1) as u64);
+        for reloc in st.value.relocs() {
+            let Reloc {
+                offset,
+                symbol,
+                addend,
+            } = reloc;
+            if let Some(func_id) = self.fn_map.get(symbol) {
+                let func_ref = self.m.declare_func_in_data(*func_id, &mut data_desc);
+                data_desc.write_function_addr(*offset as u32, func_ref);
+            } else if let Some(data_id) = self.global_map.get(symbol) {
+                let data_ref = self.m.declare_data_in_data(*data_id, &mut data_desc);
+                data_desc.write_data_addr(*offset as u32, data_ref, *addend);
+            } else {
+                panic!("unknown symbol `{symbol}` in static relocation");
+            }
+        }
         self.m.define_data(id, &data_desc).unwrap();
     }
 

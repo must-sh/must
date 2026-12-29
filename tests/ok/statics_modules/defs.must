@@ -1,0 +1,2 @@
+pub static BASE: i64 = 40
+pub static PTR: &i64 = &BASE

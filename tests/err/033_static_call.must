@@ -1,0 +1,7 @@
+# Function calls are not allowed in static initializers: statics are
+# evaluated at compile time.
+fn f() -> i64 {
+    1
+}
+
+static X: i64 = f()

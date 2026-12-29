@@ -124,6 +124,65 @@ impl Diagnostic {
         Diagnostic::error(db, source, span, failure.message())
     }
 
+    /// Reported when a `static` initializer calls a function. Static
+    /// initializers are evaluated at compile time, so calls are not allowed.
+    pub fn function_call_in_static(db: &dyn Database, span: Span, source: input::Source) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            "function calls are not allowed in static initializers",
+        );
+        diag.notes
+            .push("static initializers are evaluated at compile time".into());
+        diag
+    }
+
+    /// Reported when a `static` initializer takes the address of a local
+    /// variable. The local does not exist at runtime, so the pointer would be
+    /// dangling.
+    pub fn address_of_local_in_static(
+        db: &dyn Database,
+        span: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot take the address of a local variable in a static initializer",
+        )
+    }
+
+    /// Reported when a `static` initializer assigns to a top-level static.
+    pub fn assign_to_static_in_static(
+        db: &dyn Database,
+        span: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot assign to a static in a static initializer",
+        )
+    }
+
+    /// Reported when a `static` initializer assigns through a pointer or
+    /// slice. The pointed-to storage may not exist at compile time.
+    pub fn assign_through_pointer_in_static(
+        db: &dyn Database,
+        span: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot assign through a pointer or slice in a static initializer",
+        )
+    }
+
     /// Reported when a type parameter is used outside the definition that
     /// binds it.
     pub fn unbound_type_param(

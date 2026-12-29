@@ -1,0 +1,3 @@
+# Taking the address of a local variable in a static initializer would
+# produce a dangling pointer: the local does not exist at runtime.
+static X: &i64 = let y = 1 in &y

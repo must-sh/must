@@ -218,6 +218,7 @@ pub fn type_check_static<'db>(
         &[],
     );
     let mut env: tp::Env = tp::Env::new(db, loader, module, source);
+    env.set_in_static(true);
     let checked = env.infer_expr(value, Some(resolved));
     let value = env.finish_expr(checked.expr);
     hir::StaticDef {
@@ -227,6 +228,23 @@ pub fn type_check_static<'db>(
         tp: resolved,
         value,
         span,
+    }
+}
+
+/// Type-checks a `static` definition looked up by its resolved id.
+///
+/// Used by static evaluation to read the initializer of a referenced static.
+#[salsa::tracked]
+pub fn type_check_static_by_id<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    id: DefId<'db>,
+) -> Option<hir::StaticDef<'db>> {
+    match resolve::value_by_id(db, loader, id)? {
+        resolve::ValueItem::Static { def, is_pub, .. } => {
+            Some(type_check_static(db, loader, id.module, def, is_pub).clone())
+        }
+        _ => None,
     }
 }
 
@@ -281,7 +299,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                     let hir_static = type_check_static(db, loader, module, def, is_pub);
                     let id = DefId::new(db, loader, module, hir_static.name);
                     let symbol = id.qualified.text(db).clone();
-                    let v = eval::eval_expr(db, loader, hir_static.tp, &hir_static.value);
+                    let v = eval::eval_expr(db, loader, &symbol, hir_static.tp, &hir_static.value);
                     let align = hir_static.tp.layout(db, loader).align();
                     let linkage = if is_root {
                         bytecode::Linkage::Export

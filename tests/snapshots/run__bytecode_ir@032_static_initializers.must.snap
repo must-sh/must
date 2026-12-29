@@ -1,0 +1,770 @@
+---
+source: tests/run.rs
+expression: "run_bytecode_ir(binary_path, path)"
+input_file: tests/ok/032_static_initializers.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "add":
+  sig: fn(i64, i64) -> i64
+  var $0: i64
+  var $1: i64
+  var $2: i64
+  var $3: i64
+  var $4: i64
+  var $5: i64
+  var $6: i64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 8, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $5 +0
+    addr $3 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $5 +0 i64
+    get $6 +0 i64
+    add i64
+    set $4 +0
+    get $4 +0 i64
+    ret
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: ()
+  var $6: u64
+  var $7: i64
+  var $8: u64
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: bool
+  var $13: u64
+  var $14: ()
+  var $15: u64
+  var $16: i64
+  var $17: bool
+  var $18: u64
+  var $19: ()
+  var $20: u64
+  var $21: i64
+  var $22: u64
+  var $23: ()
+  var $24: u64
+  var $25: i64
+  var $26: u64
+  var $27: ()
+  var $28: u64
+  var $29: i64
+  var $30: u64
+  var $31: ()
+  var $32: u64
+  var $33: i64
+  var $34: u64
+  var $35: ()
+  var $36: u64
+  var $37: i64
+  var $38: u64
+  var $39: ()
+  var $40: u64
+  var $41: i64
+  var $42: u64
+  var $43: ()
+  var $44: u64
+  var $45: i64
+  var $46: u64
+  var $47: ()
+  var $48: u64
+  var $49: i64
+  var $50: u8
+  var $51: u64
+  var $52: u64
+  var $53: u64
+  var $54: ()
+  var $55: u64
+  var $56: i64
+  var $57: u64
+  var $58: ()
+  var $59: u64
+  var $60: i64
+  var $61: u64
+  var $62: ()
+  var $63: u64
+  var $64: i64
+  var $65: u64
+  var $66: ()
+  var $67: u64
+  var $68: i64
+  var $69: u8
+  var $70: u64
+  var $71: ()
+  var $72: u64
+  var $73: i64
+  var $74: u64
+  var $75: ()
+  var $76: u64
+  var $77: i64
+  var $78: f64
+  var $79: u64
+  var $80: ()
+  var $81: u64
+  var $82: i64
+  var $83: u64
+  var $84: ()
+  var $85: u64
+  var $86: i64
+  var $87: i64
+  var $88: i64
+  var $89: u64
+  var $90: ()
+  var $91: u64
+  var $92: i64
+  var $93: i64
+  var $94: u64
+  var $95: i64
+  var $96: u64
+  var $97: ()
+  var $98: u64
+  var $99: i64
+  var $100: u64
+  var $101: ()
+  var $102: u64
+  var $103: i64
+  var $104: u64
+  var $105: ()
+  var $106: u64
+  var $107: i64
+  var $108: u64
+  var $109: ()
+  var $110: u64
+  var $111: i64
+  var $112: u64
+  var $113: ()
+  var $114: u64
+  var $115: i64
+  var $116: u64
+  var $117: u64
+  var $118: ()
+  var $119: u64
+  var $120: i64
+  var $121: u8
+  var $122: u64
+  var $123: ()
+  var $124: u64
+  var $125: i64
+  var $126: u64
+  var $127: ()
+  var $128: u64
+  var $129: i64
+  var $130: u64
+  var $131: u64
+  var $132: ()
+  var $133: u64
+  var $134: i64
+  var $135: u64
+  var $136: ()
+  var $137: u64
+  var $138: i64
+  var $139: u64
+  var $140: ()
+  var $141: u64
+  var $142: i64
+  var $143: u64
+  var $144: ()
+  var $145: u64
+  var $146: i64
+  var $147: u64
+  var $148: ()
+  var $149: u64
+  var $150: i64
+  var $151: u8
+  var $152: u64
+  var $153: ()
+  var $154: u64
+  var $155: i64
+  var $156: u64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $6 +0 u64
+    global "ARITH"
+    set $8 +0
+    addr $7 +0
+    get $8 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $7 +0 i64
+    call "printf"
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    global "CMP"
+    set $13 +0
+    addr $12 +0
+    get $13 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $12 +0 bool
+    cast bool -> i64
+    set $11 +0
+    get $11 +0 i64
+    call "printf"
+    addr $15 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $15 +0 u64
+    global "BOOL"
+    set $18 +0
+    addr $17 +0
+    get $18 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $17 +0 bool
+    cast bool -> i64
+    set $16 +0
+    get $16 +0 i64
+    call "printf"
+    addr $20 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $20 +0 u64
+    global "NEG"
+    set $22 +0
+    addr $21 +0
+    get $22 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $21 +0 i64
+    call "printf"
+    addr $24 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $24 +0 u64
+    global "LET"
+    set $26 +0
+    addr $25 +0
+    get $26 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $25 +0 i64
+    call "printf"
+    addr $28 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $28 +0 u64
+    global "IF"
+    set $30 +0
+    addr $29 +0
+    get $30 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $29 +0 i64
+    call "printf"
+    addr $32 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $32 +0 u64
+    global "LOOP"
+    set $34 +0
+    addr $33 +0
+    get $34 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $33 +0 i64
+    call "printf"
+    addr $36 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $36 +0 u64
+    global "TUPLE_LET"
+    set $38 +0
+    addr $37 +0
+    get $38 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $37 +0 i64
+    call "printf"
+    addr $40 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $40 +0 u64
+    global "FIELD"
+    set $42 +0
+    addr $41 +0
+    get $42 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $41 +0 i64
+    call "printf"
+    addr $44 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $44 +0 u64
+    global "IDX"
+    set $46 +0
+    addr $45 +0
+    get $46 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $45 +0 i64
+    call "printf"
+    addr $48 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $48 +0 u64
+    global "REPEAT"
+    set $51 +0
+    get $51 +0 u64
+    push 0 i64
+    capoffset
+    push 3 u64
+    set $52 +0
+    get $52 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $53 +0
+    addr $50 +0
+    get $53 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $50 +0 u8
+    cast u8 -> i64
+    set $49 +0
+    get $49 +0 i64
+    call "printf"
+    addr $55 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $55 +0 u64
+    global "ASSIGN_FIELD"
+    set $57 +0
+    addr $56 +0
+    get $57 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $56 +0 i64
+    call "printf"
+    addr $59 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $59 +0 u64
+    global "ASSIGN_INDEX"
+    set $61 +0
+    addr $60 +0
+    get $61 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $60 +0 i64
+    call "printf"
+    addr $63 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $63 +0 u64
+    global "MATCHED"
+    set $65 +0
+    addr $64 +0
+    get $65 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $64 +0 i64
+    call "printf"
+    addr $67 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $67 +0 u64
+    global "TRUNC"
+    set $70 +0
+    addr $69 +0
+    get $70 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $69 +0 u8
+    cast u8 -> i64
+    set $68 +0
+    get $68 +0 i64
+    call "printf"
+    addr $72 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $72 +0 u64
+    global "EXTEND"
+    set $74 +0
+    addr $73 +0
+    get $74 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $73 +0 i64
+    call "printf"
+    addr $76 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $76 +0 u64
+    global "FLOAT"
+    set $79 +0
+    addr $78 +0
+    get $79 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $78 +0 f64
+    cast f64 -> i64
+    set $77 +0
+    get $77 +0 i64
+    call "printf"
+    addr $81 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $81 +0 u64
+    global "FLOAT_TO_INT"
+    set $83 +0
+    addr $82 +0
+    get $83 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $82 +0 i64
+    call "printf"
+    addr $85 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $85 +0 u64
+    push 2 i64
+    set $87 +0
+    get $87 +0 i64
+    push 3 i64
+    set $88 +0
+    get $88 +0 i64
+    global "FUNC"
+    set $89 +0
+    get $89 +0 u64
+    push 0 i64
+    capoffset
+    load +0 u64
+    calldyn fn(i64, i64) -> i64
+    set $86 +0
+    get $86 +0 i64
+    call "printf"
+    addr $91 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $91 +0 u64
+    global "DICT"
+    set $94 +0
+    addr $93 +0
+    get $94 +0 u64
+    push 8 i64
+    capoffset
+    memcpy 8, 8
+    get $93 +0 i64
+    push 5 i64
+    set $95 +0
+    get $95 +0 i64
+    global "DICT"
+    set $96 +0
+    get $96 +0 u64
+    push 0 i64
+    capoffset
+    load +0 u64
+    calldyn fn(i64, i64) -> i64
+    set $92 +0
+    get $92 +0 i64
+    call "printf"
+    addr $98 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $98 +0 u64
+    global "DERIVED"
+    set $100 +0
+    addr $99 +0
+    get $100 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $99 +0 i64
+    call "printf"
+    addr $102 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $102 +0 u64
+    global "BASE_VIA_PTR"
+    set $104 +0
+    addr $103 +0
+    get $104 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $103 +0 i64
+    call "printf"
+    addr $106 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $106 +0 u64
+    global "FIELD_VIA_PTR"
+    set $108 +0
+    addr $107 +0
+    get $108 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $107 +0 i64
+    call "printf"
+    addr $110 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $110 +0 u64
+    global "ELEM_VIA_PTR"
+    set $112 +0
+    addr $111 +0
+    get $112 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $111 +0 i64
+    call "printf"
+    addr $114 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $114 +0 u64
+    global "MSG_LEN"
+    set $117 +0
+    addr $116 +0
+    get $117 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $116 +0 u64
+    cast u64 -> i64
+    set $115 +0
+    get $115 +0 i64
+    call "printf"
+    addr $119 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $119 +0 u64
+    global "MSG_FIRST"
+    set $122 +0
+    addr $121 +0
+    get $122 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $121 +0 u8
+    cast u8 -> i64
+    set $120 +0
+    get $120 +0 i64
+    call "printf"
+    addr $124 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $124 +0 u64
+    global "SUB_FIRST"
+    set $126 +0
+    addr $125 +0
+    get $126 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $125 +0 i64
+    call "printf"
+    addr $128 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $128 +0 u64
+    global "SUB_LEN"
+    set $131 +0
+    addr $130 +0
+    get $131 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $130 +0 u64
+    cast u64 -> i64
+    set $129 +0
+    get $129 +0 i64
+    call "printf"
+    addr $133 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $133 +0 u64
+    global "REF_SLICE_LAST"
+    set $135 +0
+    addr $134 +0
+    get $135 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $134 +0 i64
+    call "printf"
+    addr $137 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $137 +0 u64
+    global "SUB2_FIRST"
+    set $139 +0
+    addr $138 +0
+    get $139 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $138 +0 i64
+    call "printf"
+    addr $141 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $141 +0 u64
+    global "STRUCT_SLICE_SECOND"
+    set $143 +0
+    addr $142 +0
+    get $143 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $142 +0 i64
+    call "printf"
+    addr $145 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $145 +0 u64
+    global "SUB_ELEM_VAL"
+    set $147 +0
+    addr $146 +0
+    get $147 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $146 +0 i64
+    call "printf"
+    addr $149 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $149 +0 u64
+    global "MSG_SECOND"
+    set $152 +0
+    addr $151 +0
+    get $152 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 1, 1
+    get $151 +0 u8
+    cast u8 -> i64
+    set $150 +0
+    get $150 +0 i64
+    call "printf"
+    addr $154 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $154 +0 u64
+    global "PAIR_PTR_A"
+    set $156 +0
+    addr $155 +0
+    get $156 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $155 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+extern "printf": fn(u64, i64) -> ()
+static "ARITH" = 11
+static "ARR" = <32 bytes>
+static "ASSIGN_FIELD" = 12
+static "ASSIGN_INDEX" = 24
+static "BASE" = 7
+static "BASE_PTR" = <8 bytes>
+static "BASE_VIA_PTR" = 7
+static "BOOL" = <1 bytes>
+static "CMP" = <1 bytes>
+static "DERIVED" = 8
+static "DICT" = <16 bytes>
+static "ELEM_PTR" = <8 bytes>
+static "ELEM_VIA_PTR" = 30
+static "EXTEND" = 44
+static "FIELD" = 25
+static "FIELD_PTR" = <8 bytes>
+static "FIELD_VIA_PTR" = 4
+static "FLOAT" = <8 bytes>
+static "FLOAT_TO_INT" = 3
+static "FUNC" = <8 bytes>
+static "IDX" = 20
+static "IF" = 10
+static "LET" = 11
+static "LOOP" = 10
+static "MATCHED" = 43
+static "MSG" = <19 bytes>
+static "MSG_FIRST" = <1 bytes>
+static "MSG_LEN" = 3
+static "MSG_SECOND" = <1 bytes>
+static "MSG_SECOND_PTR" = <8 bytes>
+static "NEG" = 18446744073709551611
+static "OPT" = <16 bytes>
+static "PAIR" = <16 bytes>
+static "PAIR_PTR" = <8 bytes>
+static "PAIR_PTR_A" = 3
+static "REF_SLICE" = <16 bytes>
+static "REF_SLICE_LAST" = 40
+static "REPEAT" = <4 bytes>
+static "STRUCT_SLICE" = <16 bytes>
+static "STRUCT_SLICE_SECOND" = 20
+static "SUB" = <16 bytes>
+static "SUB2" = <16 bytes>
+static "SUB2_FIRST" = 20
+static "SUB_ELEM_PTR" = <8 bytes>
+static "SUB_ELEM_VAL" = 30
+static "SUB_FIRST" = 20
+static "SUB_LEN" = 2
+static "TRUNC" = <1 bytes>
+static "TUPLE_LET" = 12
+
+--- COMPILER STDERR ---

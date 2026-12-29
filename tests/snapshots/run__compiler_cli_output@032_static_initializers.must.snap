@@ -1,0 +1,49 @@
+---
+source: tests/run.rs
+expression: sanitize_output(&combined_output)
+input_file: tests/ok/032_static_initializers.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+
+--- COMPILER STDERR ---
+
+
+BINARY EXIT CODE: 0
+
+--- BINARY STDOUT ---
+11
+1
+1
+-5
+11
+10
+10
+12
+25
+20
+7
+12
+24
+43
+44
+44
+4
+3
+5
+15
+8
+7
+4
+30
+3
+104
+20
+2
+40
+20
+20
+30
+105
+3

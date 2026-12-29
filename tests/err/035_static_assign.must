@@ -1,0 +1,3 @@
+# Assigning to a top-level static from a static initializer is not allowed.
+static mut X: i64 = 0
+static Y: () = X = 1

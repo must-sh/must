@@ -1,0 +1,131 @@
+# Static initializers are evaluated at compile time. This exercises the
+# constant evaluator: arithmetic, comparisons, boolean and unary operators,
+# `let` bindings, `if`, `while`, assignment, structs, tuples, arrays,
+# variants, `match`, casts, function references, and references to other
+# statics (by value and by address).
+type ptr[T] = u64
+extern fn printf(s: ptr[u8], n: i64)
+
+type Pair = .{ a: i64, b: i64 }
+type opt = .{ none | some: i64 }
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+# --- arithmetic, comparisons, boolean and unary operators ---
+static ARITH: i64 = 2 + 3 * 4 - 6 / 2
+static CMP: bool = 3 <= 3
+static BOOL: bool = true && !false
+static NEG: i64 = -5
+
+# --- let bindings, if, while, assignment, sequencing ---
+static LET: i64 = let x = 5 in let y = x * 2 in y + 1
+static IF: i64 = if 2 < 3 { 10 } else { 20 }
+static LOOP: i64 = let mut i = 0 in
+    let mut s = 0 in
+    while i < 5 {
+        s = s + i;
+        i = i + 1
+    };
+    s
+static TUPLE_LET: i64 = let (a, b) = (3, 4) in a * b
+
+# --- structs, tuples, arrays, field and index access ---
+static PAIR: Pair = .{ a = 3, b = 4 }
+static FIELD: i64 = PAIR.a * PAIR.a + PAIR.b * PAIR.b
+static ARR: [4]i64 = [10, 20, 30, 40]
+static IDX: i64 = ARR[1]
+static REPEAT: [4]u8 = [7; 4]
+static ASSIGN_FIELD: i64 = let mut p = .{ x = 1, y = 2 } in
+    p.x = 10;
+    p.x + p.y
+static ASSIGN_INDEX: i64 = let mut a = [1, 2, 3] in
+    a[1] = 20;
+    a[0] + a[1] + a[2]
+
+# --- variants and match ---
+static OPT: opt = .{ some = 42 }
+static MATCHED: i64 = match OPT {
+    .{ some = v } -> v + 1,
+    .{ none } -> 0,
+}
+
+# --- casts ---
+static TRUNC: u8 = (300) as u8
+static EXTEND: i64 = (TRUNC as u8) as i64
+static FLOAT: f64 = 1.5 + 2.5
+static FLOAT_TO_INT: i64 = (3.9) as i64
+
+# --- function references and structs holding them ---
+static FUNC: fn(i64, i64) -> i64 = add
+static DICT: .{ f: fn(i64, i64) -> i64, n: i64 } = .{ f = add, n = 10 }
+
+# --- references to other statics ---
+static BASE: i64 = 7
+static DERIVED: i64 = BASE + 1
+static BASE_PTR: &i64 = &BASE
+static BASE_VIA_PTR: i64 = *BASE_PTR
+static FIELD_PTR: &i64 = &PAIR.b
+static FIELD_VIA_PTR: i64 = *FIELD_PTR
+static ELEM_PTR: &i64 = &ARR[2]
+static ELEM_VIA_PTR: i64 = *ELEM_PTR
+
+# --- slices in statics ---
+static MSG: []u8 = "hi" as []u8
+static MSG_LEN: u64 = MSG.len
+static MSG_FIRST: u8 = MSG[0]
+static SUB: []i64 = ARR[1..3]
+static SUB_FIRST: i64 = SUB[0]
+static SUB_LEN: u64 = SUB.len
+static REF_SLICE: []i64 = &ARR as []i64
+static REF_SLICE_LAST: i64 = REF_SLICE[3]
+static SUB2: []i64 = REF_SLICE[1..3]
+static SUB2_FIRST: i64 = SUB2[0]
+static STRUCT_SLICE: []i64 = .{ ptr = &ARR[0], len = 2 } as []i64
+static STRUCT_SLICE_SECOND: i64 = STRUCT_SLICE[1]
+static SUB_ELEM_PTR: &i64 = &SUB[1]
+static SUB_ELEM_VAL: i64 = *SUB_ELEM_PTR
+static MSG_SECOND_PTR: &u8 = &MSG[1]
+static MSG_SECOND: u8 = *MSG_SECOND_PTR
+static PAIR_PTR: &Pair = &PAIR
+static PAIR_PTR_A: i64 = (*PAIR_PTR).a
+
+fn main() -> i64 {
+    let fmt = ("%d\n" as []u8).ptr in
+    printf(fmt, ARITH); # 11
+    printf(fmt, CMP as i64); # 1
+    printf(fmt, BOOL as i64); # 1
+    printf(fmt, NEG); # -5
+    printf(fmt, LET); # 11
+    printf(fmt, IF); # 10
+    printf(fmt, LOOP); # 10
+    printf(fmt, TUPLE_LET); # 12
+    printf(fmt, FIELD); # 25
+    printf(fmt, IDX); # 20
+    printf(fmt, REPEAT[3] as i64); # 7
+    printf(fmt, ASSIGN_FIELD); # 12
+    printf(fmt, ASSIGN_INDEX); # 24
+    printf(fmt, MATCHED); # 43
+    printf(fmt, TRUNC as i64); # 44
+    printf(fmt, EXTEND); # 44
+    printf(fmt, FLOAT as i64); # 4
+    printf(fmt, FLOAT_TO_INT); # 3
+    printf(fmt, FUNC(2, 3)); # 5
+    printf(fmt, DICT.f(DICT.n, 5)); # 15
+    printf(fmt, DERIVED); # 8
+    printf(fmt, BASE_VIA_PTR); # 7
+    printf(fmt, FIELD_VIA_PTR); # 4
+    printf(fmt, ELEM_VIA_PTR); # 30
+    printf(fmt, MSG_LEN as i64); # 3 (includes the trailing NUL)
+    printf(fmt, MSG_FIRST as i64); # 104 ('h')
+    printf(fmt, SUB_FIRST); # 20
+    printf(fmt, SUB_LEN as i64); # 2
+    printf(fmt, REF_SLICE_LAST); # 40
+    printf(fmt, SUB2_FIRST); # 20
+    printf(fmt, STRUCT_SLICE_SECOND); # 20
+    printf(fmt, SUB_ELEM_VAL); # 30
+    printf(fmt, MSG_SECOND as i64); # 105 ('i')
+    printf(fmt, PAIR_PTR_A); # 3
+    0
+}

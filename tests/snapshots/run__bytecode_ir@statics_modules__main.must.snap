@@ -1,0 +1,79 @@
+---
+source: tests/run.rs
+expression: "run_bytecode_ir(binary_path, path)"
+input_file: tests/ok/statics_modules/main.must
+---
+COMPILER EXIT CODE: 0
+
+--- COMPILER STDOUT ---
+fn "main":
+  sig: fn() -> i64
+  var $0: i64
+  var $1: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: [4]u8 (size 4, align 1)
+  var $4: u64
+  var $5: ()
+  var $6: u64
+  var $7: i64
+  var $8: u64
+  var $9: ()
+  var $10: u64
+  var $11: i64
+  var $12: u64
+  block 0:
+    push 37 u8
+    set $3 +0
+    push 100 u8
+    set $3 +1
+    push 10 u8
+    set $3 +2
+    push 0 u8
+    set $3 +3
+    addr $3 +0
+    set $2 +0
+    push 4 u64
+    set $2 +8
+    addr $1 +0
+    addr $2 +0
+    memcpy 8, 8
+    addr $4 +0
+    addr $1 +0
+    memcpy 8, 8
+    addr $6 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $6 +0 u64
+    global "DERIVED"
+    set $8 +0
+    addr $7 +0
+    get $8 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $7 +0 i64
+    call "printf"
+    addr $10 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $10 +0 u64
+    global "VIA_PTR"
+    set $12 +0
+    addr $11 +0
+    get $12 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $11 +0 i64
+    call "printf"
+    push 0 i64
+    set $0 +0
+    get $0 +0 i64
+    ret
+extern "printf": fn(u64, i64) -> ()
+static "DERIVED" = 42
+static "VIA_PTR" = 40
+static "defs::BASE" = 40
+static "defs::PTR" = <8 bytes>
+
+--- COMPILER STDERR ---
