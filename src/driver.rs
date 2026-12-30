@@ -255,7 +255,7 @@ pub fn type_check_static_by_id<'db>(
 /// emitted under their symbol names: root-module items keep their written
 /// names, child-module items are `module::name`, and `extern` functions keep
 /// their written C names.
-pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
+pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog, String> {
     let mut funcs: HashMap<String, bytecode::Func> = HashMap::new();
     let mut externs: HashMap<String, bytecode::FuncSig> = HashMap::new();
     let mut statics = HashMap::new();
@@ -299,8 +299,10 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                     let hir_static = type_check_static(db, loader, module, def, is_pub);
                     let id = DefId::new(db, loader, module, hir_static.name);
                     let symbol = id.qualified.text(db).clone();
-                    let v = eval::eval_expr(db, loader, &symbol, hir_static.tp, &hir_static.value);
-                    let align = hir_static.tp.layout(db, loader).align();
+                    let value = eval::eval_expr(db, loader, &hir_static.value)
+                        .map_err(|e| format!("static `{symbol}`: {e}"))?;
+                    let data = lowerer::serialize_static(db, loader, &symbol, &value)
+                        .map_err(|e| format!("static `{symbol}`: {e}"))?;
                     let linkage = if is_root {
                         bytecode::Linkage::Export
                     } else {
@@ -309,9 +311,8 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
                     statics.insert(
                         symbol,
                         bytecode::Static {
-                            value: v,
+                            value: data,
                             is_mut: hir_static.is_mut,
-                            align,
                             linkage,
                         },
                     );
@@ -320,9 +321,9 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> bytecode::Prog {
         }
     }
 
-    bytecode::Prog {
+    Ok(bytecode::Prog {
         funcs,
         externs,
         statics,
-    }
+    })
 }

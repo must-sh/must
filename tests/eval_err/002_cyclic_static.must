@@ -1,0 +1,2 @@
+# A static initializer cannot refer to itself.
+static X: i64 = X + 1

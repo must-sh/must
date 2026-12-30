@@ -195,6 +195,30 @@ fn "main":
   var $154: u64
   var $155: i64
   var $156: u64
+  var $157: ()
+  var $158: u64
+  var $159: i64
+  var $160: u64
+  var $161: ()
+  var $162: u64
+  var $163: i64
+  var $164: u64
+  var $165: ()
+  var $166: u64
+  var $167: i64
+  var $168: u64
+  var $169: ()
+  var $170: u64
+  var $171: i64
+  var $172: u64
+  var $173: ()
+  var $174: u64
+  var $175: i64
+  var $176: u64
+  var $177: ()
+  var $178: u64
+  var $179: i64
+  var $180: u64
   block 0:
     push 37 u8
     set $3 +0
@@ -712,6 +736,84 @@ fn "main":
     memcpy 8, 8
     get $155 +0 i64
     call "printf"
+    addr $158 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $158 +0 u64
+    global "LOCAL_PTR"
+    set $160 +0
+    addr $159 +0
+    get $160 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $159 +0 i64
+    call "printf"
+    addr $162 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $162 +0 u64
+    global "LOCAL_PTR_READ"
+    set $164 +0
+    addr $163 +0
+    get $164 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $163 +0 i64
+    call "printf"
+    addr $166 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $166 +0 u64
+    global "LOCAL_FIELD_PTR"
+    set $168 +0
+    addr $167 +0
+    get $168 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $167 +0 i64
+    call "printf"
+    addr $170 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $170 +0 u64
+    global "LOCAL_ARR_PTR"
+    set $172 +0
+    addr $171 +0
+    get $172 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $171 +0 i64
+    call "printf"
+    addr $174 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $174 +0 u64
+    global "TEMP_SLICE_SECOND"
+    set $176 +0
+    addr $175 +0
+    get $176 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $175 +0 i64
+    call "printf"
+    addr $178 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $178 +0 u64
+    global "TEMP_PTR_VAL"
+    set $180 +0
+    addr $179 +0
+    get $180 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $179 +0 i64
+    call "printf"
     push 0 i64
     set $0 +0
     get $0 +0 i64
@@ -724,8 +826,8 @@ static "ASSIGN_INDEX" = 24
 static "BASE" = 7
 static "BASE_PTR" = <8 bytes>
 static "BASE_VIA_PTR" = 7
-static "BOOL" = <1 bytes>
-static "CMP" = <1 bytes>
+static "BOOL" = true
+static "CMP" = true
 static "DERIVED" = 8
 static "DICT" = <16 bytes>
 static "ELEM_PTR" = <8 bytes>
@@ -734,20 +836,24 @@ static "EXTEND" = 44
 static "FIELD" = 25
 static "FIELD_PTR" = <8 bytes>
 static "FIELD_VIA_PTR" = 4
-static "FLOAT" = <8 bytes>
+static "FLOAT" = 4
 static "FLOAT_TO_INT" = 3
 static "FUNC" = <8 bytes>
 static "IDX" = 20
 static "IF" = 10
 static "LET" = 11
+static "LOCAL_ARR_PTR" = 24
+static "LOCAL_FIELD_PTR" = 12
+static "LOCAL_PTR" = 13
+static "LOCAL_PTR_READ" = 42
 static "LOOP" = 10
 static "MATCHED" = 43
-static "MSG" = <19 bytes>
-static "MSG_FIRST" = <1 bytes>
+static "MSG" = <16 bytes>
+static "MSG_FIRST" = 104
 static "MSG_LEN" = 3
-static "MSG_SECOND" = <1 bytes>
+static "MSG_SECOND" = 105
 static "MSG_SECOND_PTR" = <8 bytes>
-static "NEG" = 18446744073709551611
+static "NEG" = -5
 static "OPT" = <16 bytes>
 static "PAIR" = <16 bytes>
 static "PAIR_PTR" = <8 bytes>
@@ -764,7 +870,11 @@ static "SUB_ELEM_PTR" = <8 bytes>
 static "SUB_ELEM_VAL" = 30
 static "SUB_FIRST" = 20
 static "SUB_LEN" = 2
-static "TRUNC" = <1 bytes>
+static "TEMP_PTR" = <8 bytes>
+static "TEMP_PTR_VAL" = 42
+static "TEMP_SLICE" = <16 bytes>
+static "TEMP_SLICE_SECOND" = 2
+static "TRUNC" = 44
 static "TUPLE_LET" = 12
 
 --- COMPILER STDERR ---

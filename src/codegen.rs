@@ -20,7 +20,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
 
-use crate::{bytecode, eval::Reloc};
+use crate::bytecode::{self, Reloc};
 
 impl bytecode::Type {
     /// Maps a bytecode primitive type to its Cranelift IR type.
@@ -279,9 +279,9 @@ impl Lowerer {
             .get(&name)
             .expect("global was declared before it was defined");
         let mut data_desc = cranelift_module::DataDescription::new();
-        data_desc.define(st.value.as_bytes());
-        data_desc.set_align(st.align.max(1) as u64);
-        for reloc in st.value.relocs() {
+        data_desc.define(st.value.bytes.clone().into_boxed_slice());
+        data_desc.set_align(st.value.align.max(1) as u64);
+        for reloc in &st.value.relocs {
             let Reloc {
                 offset,
                 symbol,

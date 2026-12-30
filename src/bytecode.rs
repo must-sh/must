@@ -14,7 +14,6 @@ use salsa::Database;
 
 use crate::{
     common::{Binop, Unop},
-    eval,
     module::ModuleLoader,
     tp::FnSig,
 };
@@ -519,13 +518,39 @@ impl Display for Func {
     }
 }
 
-/// A statically initialized global: its value, mutability, alignment, and
-/// linkage.
+/// A relocation to be applied to a static's bytes at link time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloc {
+    /// Byte offset within the static's data.
+    pub offset: usize,
+    /// Symbol name of the function or static whose address is written at
+    /// `offset`.
+    pub symbol: String,
+    /// Addend added to the symbol's address.
+    pub addend: i64,
+}
+
+/// A statically initialized global's data: raw bytes, relocations, alignment,
+/// and a human-readable rendering for the IR dump.
+#[derive(Debug, Clone)]
+pub struct StaticData {
+    pub bytes: Vec<u8>,
+    pub relocs: Vec<Reloc>,
+    pub align: u32,
+    pub display: String,
+}
+
+impl Display for StaticData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+
+/// A statically initialized global: its value, mutability, and linkage.
 #[derive(Debug, Clone)]
 pub struct Static {
-    pub value: eval::Value,
+    pub value: StaticData,
     pub is_mut: bool,
-    pub align: u32,
     pub linkage: Linkage,
 }
 

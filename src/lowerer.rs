@@ -15,6 +15,7 @@ use crate::{
     ast::Ident,
     bytecode::{self, Block, Func, FuncSig, Inst, Terminator},
     common::Binop,
+    eval::{self, IntValue, Pointer, Value},
     hir,
     module::ModuleLoader,
     resolve::{self, ValueItem},
@@ -986,4 +987,241 @@ pub enum LoweringResult {
     Function(Func),
     /// A bodyless `extern` declaration: only its signature matters.
     Extern(FuncSig),
+}
+
+/// Serializes a typed static value into bytes and relocations.
+///
+/// This is the only place where static values are turned into raw bytes. The
+/// main value is laid out first, followed by any promoted temporaries (extra
+/// data) aligned to their own alignment.
+pub fn serialize_static<'a>(
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    symbol: &str,
+    sv: &eval::StaticValue<'a>,
+) -> Result<bytecode::StaticData, String> {
+    let main_layout = sv.tp.layout(db, loader);
+    let mut align = main_layout.align();
+    let mut offset = main_layout.size();
+    let mut extra_offsets = Vec::with_capacity(sv.extra.len());
+    for (_, extra_tp) in &sv.extra {
+        let layout = extra_tp.layout(db, loader);
+        align = align.max(layout.align());
+        offset = offset.next_multiple_of(layout.align() as usize);
+        extra_offsets.push(offset);
+        offset += layout.size();
+    }
+    let mut serializer = Serializer {
+        db,
+        loader,
+        symbol: symbol.to_string(),
+        extra_offsets,
+        bytes: vec![0u8; offset],
+        relocs: Vec::new(),
+    };
+    serializer.write(&sv.value, sv.tp, 0)?;
+    for (i, (value, tp)) in sv.extra.iter().enumerate() {
+        let offset = serializer.extra_offsets[i];
+        serializer.write(value, *tp, offset)?;
+    }
+    let display = eval::display_value(db, loader, &sv.value, sv.tp);
+    Ok(bytecode::StaticData {
+        bytes: serializer.bytes,
+        relocs: serializer.relocs,
+        align,
+        display,
+    })
+}
+
+struct Serializer<'a> {
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    symbol: String,
+    extra_offsets: Vec<usize>,
+    bytes: Vec<u8>,
+    relocs: Vec<bytecode::Reloc>,
+}
+
+impl<'a> Serializer<'a> {
+    fn write(&mut self, value: &Value, tp: TypeId<'a>, offset: usize) -> Result<(), String> {
+        let tp = tp::expand_type(self.db, self.loader, tp).unwrap_or(tp);
+        match (value, tp.data(self.db)) {
+            (
+                Value::Int {
+                    value: IntValue::Bits(bits),
+                    tp: vtp,
+                },
+                TypeData::Primitive(prim),
+            ) => {
+                if *vtp != prim {
+                    return Err(format!(
+                        "integer type mismatch: value is {:?}, expected {:?}",
+                        vtp, prim
+                    ));
+                }
+                self.write_int(*bits, prim.size() as usize, offset);
+                Ok(())
+            }
+            (
+                Value::Int {
+                    value: IntValue::Ptr(ptr),
+                    ..
+                },
+                TypeData::Primitive(prim),
+            ) => {
+                if prim.size() != 8 {
+                    return Err("pointer stored in a non-64-bit integer type".into());
+                }
+                self.write_pointer(ptr, offset)
+            }
+            (Value::Float { value, tp: vtp }, TypeData::Primitive(prim)) => {
+                if *vtp != prim {
+                    return Err(format!(
+                        "float type mismatch: value is {:?}, expected {:?}",
+                        vtp, prim
+                    ));
+                }
+                self.write_float(*value, prim, offset);
+                Ok(())
+            }
+            (Value::Bool(b), TypeData::Primitive(bytecode::Type::Bool)) => {
+                self.bytes[offset] = *b as u8;
+                Ok(())
+            }
+            (Value::Unit, TypeData::Tuple(tps)) if tps.is_empty() => Ok(()),
+            (Value::Unit, TypeData::Struct(fields)) if fields.is_empty() => Ok(()),
+            (Value::Struct(values), TypeData::Struct(fields)) => {
+                if values.len() != fields.len() {
+                    return Err("struct field count mismatch".into());
+                }
+                let offsets = match tp.layout(self.db, self.loader).fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => return Err("struct layout is not a struct".into()),
+                };
+                for (i, (value, (_, field_tp))) in values.iter().zip(fields.iter()).enumerate() {
+                    self.write(value, *field_tp, offset + offsets[i].0 as usize)?;
+                }
+                Ok(())
+            }
+            (Value::Struct(values), TypeData::Tuple(tps)) => {
+                if values.len() != tps.len() {
+                    return Err("tuple element count mismatch".into());
+                }
+                let offsets = match tp.layout(self.db, self.loader).fields {
+                    bytecode::Fields::Struct { fields } => fields,
+                    _ => return Err("tuple layout is not a struct".into()),
+                };
+                for (i, (value, elem_tp)) in values.iter().zip(tps.iter()).enumerate() {
+                    self.write(value, *elem_tp, offset + offsets[i].0 as usize)?;
+                }
+                Ok(())
+            }
+            (Value::Array(values), TypeData::Array(n, elem_tp)) => {
+                if values.len() != n {
+                    return Err("array length mismatch".into());
+                }
+                let stride = match tp.layout(self.db, self.loader).fields {
+                    bytecode::Fields::Array { stride } => stride,
+                    _ => return Err("array layout is not an array".into()),
+                };
+                for (i, value) in values.iter().enumerate() {
+                    self.write(value, elem_tp, offset + i * stride.size())?;
+                }
+                Ok(())
+            }
+            (Value::Variant { tag, payload }, TypeData::Variant(alts)) => {
+                let payload_tp = alts
+                    .get(*tag)
+                    .map(|(_, tp)| *tp)
+                    .ok_or_else(|| "invalid variant tag".to_string())?;
+                self.write_u64(*tag as u64, offset);
+                let payload_offset = match tp.layout(self.db, self.loader).fields {
+                    bytecode::Fields::Struct { fields } => {
+                        fields.get(1).map(|(off, _)| *off as usize).unwrap_or(8)
+                    }
+                    _ => return Err("variant layout is not a struct".into()),
+                };
+                self.write(payload, payload_tp, offset + payload_offset)
+            }
+            (Value::Slice { ptr, len }, TypeData::Slice(..)) => {
+                self.write_pointer(ptr, offset)?;
+                self.write_u64(*len, offset + 8);
+                Ok(())
+            }
+            (Value::Ref(ptr), TypeData::Ref(..)) => self.write_pointer(ptr, offset),
+            (Value::Fn(symbol), TypeData::Fn(_)) => {
+                self.relocs.push(bytecode::Reloc {
+                    offset,
+                    symbol: symbol.clone(),
+                    addend: 0,
+                });
+                Ok(())
+            }
+            (Value::Range { start, end }, TypeData::Range) => {
+                self.write_u64(*start, offset);
+                self.write_u64(*end, offset + 8);
+                Ok(())
+            }
+            _ => Err(format!(
+                "cannot serialize value of type `{}` in static initializer",
+                tp.to_string(self.db)
+            )),
+        }
+    }
+
+    fn write_int(&mut self, bits: u128, size: usize, offset: usize) {
+        let bytes = bits.to_le_bytes();
+        self.bytes[offset..offset + size].copy_from_slice(&bytes[..size]);
+    }
+
+    fn write_u64(&mut self, value: u64, offset: usize) {
+        self.bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_float(&mut self, value: f64, tp: bytecode::Type, offset: usize) {
+        match tp {
+            bytecode::Type::Float32 => {
+                self.bytes[offset..offset + 4].copy_from_slice(&(value as f32).to_le_bytes());
+            }
+            bytecode::Type::Float64 => {
+                self.bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            _ => unreachable!("unsupported float type"),
+        }
+    }
+
+    fn write_pointer(&mut self, ptr: &Pointer, offset: usize) -> Result<(), String> {
+        match ptr {
+            Pointer::Static {
+                symbol,
+                offset: ptr_offset,
+            } => {
+                self.relocs.push(bytecode::Reloc {
+                    offset,
+                    symbol: symbol.clone(),
+                    addend: *ptr_offset as i64,
+                });
+                Ok(())
+            }
+            Pointer::Extra {
+                index,
+                offset: ptr_offset,
+            } => {
+                let addend = self.extra_offsets[*index] + *ptr_offset;
+                self.relocs.push(bytecode::Reloc {
+                    offset,
+                    symbol: self.symbol.clone(),
+                    addend: addend as i64,
+                });
+                Ok(())
+            }
+            Pointer::Local { .. } => {
+                Err("pointer to a local variable escapes the static initializer".into())
+            }
+            Pointer::Int(addr) => {
+                self.write_u64(*addr, offset);
+                Ok(())
+            }
+        }
+    }
 }

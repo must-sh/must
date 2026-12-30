@@ -815,37 +815,6 @@ fn place_root<'a>(e: &hir::Expr<'a>) -> Option<VarRef<'a>> {
     }
 }
 
-/// Whether `e` is a place rooted at a local variable (as opposed to a place
-/// reached through a pointer or slice).
-fn is_local_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database, loader: ModuleLoader) -> bool {
-    match &e.kind {
-        hir::ExprKind::Var(VarRef::Local(_)) => true,
-        hir::ExprKind::Field { base, .. } => is_local_place(base, db, loader),
-        hir::ExprKind::Index(base, _) => {
-            let base_tp = expand_type(db, loader, base.tp).unwrap_or(base.tp);
-            if matches!(base_tp.data(db), TypeData::Slice(..)) {
-                false
-            } else {
-                is_local_place(base, db, loader)
-            }
-        }
-        _ => false,
-    }
-}
-
-/// Whether `e` is a place reached through a pointer or slice.
-fn is_indirect_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database, loader: ModuleLoader) -> bool {
-    match &e.kind {
-        hir::ExprKind::Deref(_) => true,
-        hir::ExprKind::Index(base, _) => {
-            let base_tp = expand_type(db, loader, base.tp).unwrap_or(base.tp);
-            matches!(base_tp.data(db), TypeData::Slice(..)) || is_indirect_place(base, db, loader)
-        }
-        hir::ExprKind::Field { base, .. } => is_indirect_place(base, db, loader),
-        _ => false,
-    }
-}
-
 /// Where an implicit argument resolved to (issue #45): a variable in scope,
 /// or a chain of field projections from one (e.g. `x.y.z`).
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
@@ -2321,13 +2290,6 @@ impl<'a> Env<'a> {
                         self.source,
                     ));
                 }
-                if self.in_static && is_indirect_place(&lhs.expr, db, self.loader) {
-                    self.emit(Diagnostic::assign_through_pointer_in_static(
-                        db,
-                        e1.span(db),
-                        self.source,
-                    ));
-                }
                 let rhs = self.infer_expr(e2, Some(lhs.tp));
                 (
                     TypeData::unit(db),
@@ -2337,13 +2299,6 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(inner) => {
                 let inner = self.infer_expr(inner, None);
-                if self.in_static && is_local_place(&inner.expr, db, self.loader) {
-                    self.emit(Diagnostic::address_of_local_in_static(
-                        db,
-                        span,
-                        self.source,
-                    ));
-                }
                 // `&e` takes the address of `e`, yielding `&T` / `&mut T`.
                 // This applies uniformly to slices (`&[]T` is a reference
                 // to the slice header, distinct from `[]T`), whole arrays

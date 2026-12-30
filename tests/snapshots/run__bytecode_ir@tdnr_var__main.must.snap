@@ -98,7 +98,7 @@ fn "take_i64":
     memcpy 8, 8
     get $2 +0 i64
     ret
-static "set::size" = <1 bytes>
+static "set::size" = true
 static "vec::size" = 10
 
 --- COMPILER STDERR ---
