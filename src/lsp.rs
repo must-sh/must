@@ -2026,6 +2026,7 @@ fn find_hir_node<'a, 'db>(
         hir::ExprKind::Index(a, b) => find_hir_node(db, a, offset)
             .or_else(|| find_hir_node(db, b, offset))
             .or(Some(HirNode::Expr(expr))),
+        hir::ExprKind::IndexAll(a) => find_hir_node(db, a, offset).or(Some(HirNode::Expr(expr))),
         hir::ExprKind::Range(a, b) => find_hir_node(db, a, offset)
             .or_else(|| find_hir_node(db, b, offset))
             .or(Some(HirNode::Expr(expr))),
@@ -2089,7 +2090,8 @@ fn for_each_child_expr<'a, 'db, F: FnMut(&'a hir::Expr<'db>)>(expr: &'a hir::Exp
         hir::ExprKind::Unop(_, a)
         | hir::ExprKind::AddressOf(a)
         | hir::ExprKind::Deref(a)
-        | hir::ExprKind::ArrayRepeat(a, _) => f(a),
+        | hir::ExprKind::ArrayRepeat(a, _)
+        | hir::ExprKind::IndexAll(a) => f(a),
         hir::ExprKind::Let(_, init, body) => {
             f(init);
             f(body);
@@ -2406,9 +2408,10 @@ fn find_type_in_expr<'db>(
         | ast::ExprData::Range(a, b)
         | ast::ExprData::Index(a, b) => find_type_in_expr(db, a, offset, bound)
             .or_else(|| find_type_in_expr(db, b, offset, bound)),
-        ast::ExprData::Unop(_, a) | ast::ExprData::AddressOf(a) | ast::ExprData::Deref(a) => {
-            find_type_in_expr(db, a, offset, bound)
-        }
+        ast::ExprData::Unop(_, a)
+        | ast::ExprData::AddressOf(a)
+        | ast::ExprData::Deref(a)
+        | ast::ExprData::IndexAll(a) => find_type_in_expr(db, a, offset, bound),
         ast::ExprData::Let(_, init, body) => find_type_in_expr(db, init, offset, bound)
             .or_else(|| find_type_in_expr(db, body, offset, bound)),
         ast::ExprData::FnCall(callee, type_args, args) => {
@@ -2490,9 +2493,10 @@ fn find_struct_path_at<'db>(
         | ast::ExprData::Range(a, b)
         | ast::ExprData::Index(a, b) => find_struct_path_at(db, a, offset, text)
             .or_else(|| find_struct_path_at(db, b, offset, text)),
-        ast::ExprData::Unop(_, a) | ast::ExprData::AddressOf(a) | ast::ExprData::Deref(a) => {
-            find_struct_path_at(db, a, offset, text)
-        }
+        ast::ExprData::Unop(_, a)
+        | ast::ExprData::AddressOf(a)
+        | ast::ExprData::Deref(a)
+        | ast::ExprData::IndexAll(a) => find_struct_path_at(db, a, offset, text),
         ast::ExprData::Let(_, init, body) => find_struct_path_at(db, init, offset, text)
             .or_else(|| find_struct_path_at(db, body, offset, text)),
         ast::ExprData::FnCall(callee, _, args) => find_struct_path_at(db, callee, offset, text)

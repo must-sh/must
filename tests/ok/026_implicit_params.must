@@ -148,7 +148,7 @@ fn slice_len_implicit[T](~x: []mut T) -> u64 {
 
 fn call_generic(f: fn[T](~[]mut T) -> u64) -> u64 {
     let mut arr = [1, 2] in
-    let r = &arr as []mut i64 in
+    let r = arr[] in
     f()
 }
 
@@ -219,13 +219,13 @@ fn test_ref() -> i64 {
 
 fn test_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let r = &arr as []i64 in
+    let r = arr[] in
     sum_implicit()
 }
 
 fn test_field_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let p = .{ r = &arr as []i64, n = true } in
+    let p = .{ r = arr[], n = true } in
     sum_implicit()
 }
 

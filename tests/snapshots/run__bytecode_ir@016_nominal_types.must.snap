@@ -106,7 +106,6 @@ fn "main":
   var $34: u64
   var $35: i64
   var $36: {+0: u64, +8: u64} (size 16, align 8)
-  var $37: u64
   block 0:
     push 37 u8
     set $2 +0
@@ -220,8 +219,6 @@ fn "main":
     memcpy 8, 8
     get $34 +0 u64
     addr $32 +0
-    set $37 +0
-    get $37 +0 u64
     set $36 +0
     push 3 u64
     set $36 +8

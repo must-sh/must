@@ -164,6 +164,7 @@ fn collect_static_refs<'a>(
             collect_static_refs(db, loader, a, out);
             collect_static_refs(db, loader, b, out);
         }
+        hir::ExprKind::IndexAll(a) => collect_static_refs(db, loader, a, out),
         hir::ExprKind::Range(a, b) => {
             collect_static_refs(db, loader, a, out);
             collect_static_refs(db, loader, b, out);

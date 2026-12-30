@@ -344,6 +344,7 @@ Expr40Data: ExprData<'db> = {
 
     <e: Expr40> "." <id: Ident> => ExprData::Field(e, id),
     <e1: Expr40> "[" <e2: Expr0> "]" => ExprData::Index(e1, e2),
+    <e1: Expr40> "[" "]" => ExprData::IndexAll(e1),
     <p: ExprPath> ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(Some(p), fields),
     ".{" <fields: CommaSep<StructInit>> "}" => ExprData::Struct(None, fields),
     // Array elements use `Expr3` (which excludes `let` and `;` sequences) so

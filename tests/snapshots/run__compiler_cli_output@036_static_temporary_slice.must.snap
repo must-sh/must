@@ -11,8 +11,8 @@ COMPILER EXIT CODE: 1
 Error: cannot take the address of a temporary in a static initializer
    ╭─[ [PROJECT_ROOT]/tests/err/036_static_temporary_slice.must:3:18 ]
    │
- 3 │ static S: []u8 = "hi" as []u8
-   │                  ──────┬─────  
-   │                        ╰─────── cannot take the address of a temporary in a static initializer
+ 3 │ static S: []u8 = "hi"[]
+   │                  ───┬──  
+   │                     ╰──── cannot take the address of a temporary in a static initializer
 ───╯
 error: aborting due to 1 error(s)

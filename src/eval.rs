@@ -158,19 +158,6 @@ fn field_offset(tp: &LirType, index: usize) -> usize {
             1 => 8,
             _ => unreachable!(),
         },
-        LirType::Variant(_) => match index {
-            0 => 0,
-            1 => match tp.layout().fields {
-                bytecode::Fields::Struct { fields } => fields[1].0 as usize,
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        },
-        LirType::Range => match index {
-            0 => 0,
-            1 => 8,
-            _ => unreachable!(),
-        },
         _ => unreachable!("field access on non-struct type"),
     }
 }
@@ -521,8 +508,17 @@ impl<'a> Evaluator<'a> {
                 let value = self.eval(expr);
                 ValueKind::Array(vec![value; *n])
             }
-            LirExprKind::Index(base, idx) => return self.eval_index(base, idx, &e.tp),
-            LirExprKind::Cast { expr, to } => return self.eval_cast(expr, to),
+            LirExprKind::Index(base, idx) => return self.eval_index(base, idx),
+            LirExprKind::IndexAll(base) => return self.eval_index_all(base, &e.tp),
+            LirExprKind::Slice { base, range } => return self.eval_slice(base, range, &e.tp),
+            LirExprKind::IntToInt { expr, to } => return self.eval_int_to_int(expr, *to),
+            LirExprKind::IntToFloat { expr, to } => return self.eval_int_to_float(expr, *to),
+            LirExprKind::IntToBool { expr } => return self.eval_int_to_bool(expr),
+            LirExprKind::FloatToInt { expr, to } => return self.eval_float_to_int(expr, *to),
+            LirExprKind::FloatToFloat { expr, to } => return self.eval_float_to_float(expr, *to),
+            LirExprKind::FloatToBool { expr } => return self.eval_float_to_bool(expr),
+            LirExprKind::BoolToInt { expr, to } => return self.eval_bool_to_int(expr, *to),
+            LirExprKind::BoolToFloat { expr, to } => return self.eval_bool_to_float(expr, *to),
             LirExprKind::Call { .. } | LirExprKind::CallDynamic { .. } => {
                 unreachable!("function call in static initializer")
             }
@@ -731,131 +727,205 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_cast(&mut self, expr: &LirExpr, to: &LirType) -> Value {
+    fn eval_int_to_int(&mut self, expr: &LirExpr, to: IntType) -> Value {
         let value = self.eval(expr);
-        let kind = match (&expr.tp, to) {
-            (LirType::Int(from), LirType::Int(to)) => {
-                if from.is_signed() && to.is_signed() {
-                    ValueKind::Int(to.wrap_i128(value.as_i128()))
-                } else if from.is_signed() {
-                    ValueKind::UInt(to.wrap_u128(value.as_i128() as u128))
-                } else if to.is_signed() {
-                    ValueKind::Int(to.wrap_i128(value.as_u128() as i128))
-                } else {
-                    ValueKind::UInt(to.wrap_u128(value.as_u128()))
-                }
-            }
-            (LirType::Int(from), LirType::Float(ft)) => {
-                let v = if from.is_signed() {
-                    value.as_i128() as f64
-                } else {
-                    value.as_u128() as f64
-                };
-                ValueKind::Float(match ft {
-                    FloatType::F32 => v as f32 as f64,
-                    FloatType::F64 => v,
-                })
-            }
-            (LirType::Int(_), LirType::Bool) => ValueKind::Bool(value.as_u128() != 0),
-            (LirType::Float(_), LirType::Int(to)) => {
-                let v = value.as_f64();
-                if to.is_signed() {
-                    ValueKind::Int(to.wrap_i128(v as i128))
-                } else {
-                    ValueKind::UInt(to.wrap_u128(v as u128))
-                }
-            }
-            (LirType::Float(_), LirType::Float(ft)) => ValueKind::Float(match ft {
-                FloatType::F32 => value.as_f64() as f32 as f64,
-                FloatType::F64 => value.as_f64(),
-            }),
-            (LirType::Float(_), LirType::Bool) => ValueKind::Bool(value.as_f64() != 0.0),
-            (LirType::Bool, LirType::Int(to)) => {
-                let v = if value.as_bool() { 1 } else { 0 };
-                if to.is_signed() {
-                    ValueKind::Int(v)
-                } else {
-                    ValueKind::UInt(v as u128)
-                }
-            }
-            (LirType::Bool, LirType::Float(_)) => {
-                ValueKind::Float(if value.as_bool() { 1.0 } else { 0.0 })
-            }
-            (LirType::Array(n, _), LirType::Slice(_)) => ValueKind::Slice {
-                ptr: self.pointer_to_expr(expr),
-                len: *n as u64,
-            },
-            (LirType::Ref(inner), LirType::Slice(_)) => {
-                let ValueKind::Ptr(ptr) = value.kind else {
-                    unreachable!("expected a pointer value")
-                };
-                let LirType::Array(n, _) = inner.as_ref() else {
-                    unreachable!("reference-to-slice cast requires an array")
-                };
-                ValueKind::Slice {
-                    ptr,
-                    len: *n as u64,
-                }
-            }
-            _ => unreachable!("invalid cast in static initializer"),
+        let from = match &expr.tp {
+            LirType::Int(from) => *from,
+            _ => unreachable!("expected an integer expression"),
+        };
+        let kind = if from.is_signed() && to.is_signed() {
+            ValueKind::Int(to.wrap_i128(value.as_i128()))
+        } else if from.is_signed() {
+            ValueKind::UInt(to.wrap_u128(value.as_i128() as u128))
+        } else if to.is_signed() {
+            ValueKind::Int(to.wrap_i128(value.as_u128() as i128))
+        } else {
+            ValueKind::UInt(to.wrap_u128(value.as_u128()))
         };
         Value {
             kind,
-            tp: to.clone(),
+            tp: LirType::Int(to),
         }
     }
 
-    fn eval_index(&mut self, base: &LirExpr, idx: &LirExpr, result_tp: &LirType) -> Value {
+    fn eval_int_to_float(&mut self, expr: &LirExpr, to: FloatType) -> Value {
+        let value = self.eval(expr);
+        let from = match &expr.tp {
+            LirType::Int(from) => *from,
+            _ => unreachable!("expected an integer expression"),
+        };
+        let v = if from.is_signed() {
+            value.as_i128() as f64
+        } else {
+            value.as_u128() as f64
+        };
+        let kind = ValueKind::Float(match to {
+            FloatType::F32 => v as f32 as f64,
+            FloatType::F64 => v,
+        });
+        Value {
+            kind,
+            tp: LirType::Float(to),
+        }
+    }
+
+    fn eval_int_to_bool(&mut self, expr: &LirExpr) -> Value {
+        let value = self.eval(expr);
+        Value {
+            kind: ValueKind::Bool(value.as_u128() != 0),
+            tp: LirType::Bool,
+        }
+    }
+
+    fn eval_float_to_int(&mut self, expr: &LirExpr, to: IntType) -> Value {
+        let value = self.eval(expr);
+        let v = value.as_f64();
+        let kind = if to.is_signed() {
+            ValueKind::Int(to.wrap_i128(v as i128))
+        } else {
+            ValueKind::UInt(to.wrap_u128(v as u128))
+        };
+        Value {
+            kind,
+            tp: LirType::Int(to),
+        }
+    }
+
+    fn eval_float_to_float(&mut self, expr: &LirExpr, to: FloatType) -> Value {
+        let value = self.eval(expr);
+        let kind = ValueKind::Float(match to {
+            FloatType::F32 => value.as_f64() as f32 as f64,
+            FloatType::F64 => value.as_f64(),
+        });
+        Value {
+            kind,
+            tp: LirType::Float(to),
+        }
+    }
+
+    fn eval_float_to_bool(&mut self, expr: &LirExpr) -> Value {
+        let value = self.eval(expr);
+        Value {
+            kind: ValueKind::Bool(value.as_f64() != 0.0),
+            tp: LirType::Bool,
+        }
+    }
+
+    fn eval_bool_to_int(&mut self, expr: &LirExpr, to: IntType) -> Value {
+        let value = self.eval(expr);
+        let v = if value.as_bool() { 1 } else { 0 };
+        let kind = if to.is_signed() {
+            ValueKind::Int(v)
+        } else {
+            ValueKind::UInt(v as u128)
+        };
+        Value {
+            kind,
+            tp: LirType::Int(to),
+        }
+    }
+
+    fn eval_bool_to_float(&mut self, expr: &LirExpr, to: FloatType) -> Value {
+        let value = self.eval(expr);
+        Value {
+            kind: ValueKind::Float(if value.as_bool() { 1.0 } else { 0.0 }),
+            tp: LirType::Float(to),
+        }
+    }
+
+    fn eval_index(&mut self, base: &LirExpr, idx: &LirExpr) -> Value {
         let base_value = self.eval(base);
         let idx_value = self.eval(idx);
-        let is_range = matches!(idx.tp, LirType::Range);
+        match &base.tp {
+            LirType::Array(n, _) => {
+                let idx = idx_value.as_u64() as usize;
+                assert!(idx < *n, "index out of bounds in static initializer");
+                let ValueKind::Array(elems) = base_value.kind else {
+                    unreachable!("expected an array value")
+                };
+                elems[idx].clone()
+            }
+            LirType::Slice(elem_tp) => {
+                let ValueKind::Slice { ptr, len } = base_value.kind else {
+                    unreachable!("expected a slice value")
+                };
+                let idx = idx_value.as_u64() as usize;
+                assert!(
+                    idx < len as usize,
+                    "index out of bounds in static initializer"
+                );
+                self.read_pointer(&advance_pointer(ptr, idx, elem_tp))
+            }
+            _ => unreachable!("indexing a non-array/slice"),
+        }
+    }
+
+    fn eval_index_all(&mut self, base: &LirExpr, result_tp: &LirType) -> Value {
         let kind = match &base.tp {
-            LirType::Array(n, elem_tp) => {
-                if is_range {
-                    let (start, end) = idx_value.as_range();
-                    assert!(
-                        start <= end && end <= *n as u64,
-                        "slice range out of bounds in static initializer"
-                    );
-                    let ptr = self.pointer_to_expr(base);
-                    let ptr = advance_pointer(ptr, start as usize, elem_tp);
+            LirType::Array(n, _) => ValueKind::Slice {
+                ptr: self.pointer_to_expr(base),
+                len: *n as u64,
+            },
+            LirType::Slice(_) => {
+                let value = self.eval(base);
+                return Value {
+                    kind: value.kind,
+                    tp: result_tp.clone(),
+                };
+            }
+            LirType::Ref(inner) => match inner.as_ref() {
+                LirType::Array(n, _) => {
+                    let value = self.eval(base);
+                    let ValueKind::Ptr(ptr) = value.kind else {
+                        unreachable!("expected a pointer value")
+                    };
                     ValueKind::Slice {
                         ptr,
-                        len: end - start,
+                        len: *n as u64,
                     }
-                } else {
-                    let idx = idx_value.as_u64() as usize;
-                    let ValueKind::Array(elems) = base_value.kind else {
-                        unreachable!("expected an array value")
-                    };
-                    return elems[idx].clone();
+                }
+                _ => unreachable!("indexing a non-array/slice"),
+            },
+            _ => unreachable!("indexing a non-array/slice"),
+        };
+        Value {
+            kind,
+            tp: result_tp.clone(),
+        }
+    }
+
+    fn eval_slice(&mut self, base: &LirExpr, range: &LirExpr, result_tp: &LirType) -> Value {
+        let base_value = self.eval(base);
+        let range_value = self.eval(range);
+        let (start, end) = range_value.as_range();
+        let kind = match &base.tp {
+            LirType::Array(n, elem_tp) => {
+                assert!(
+                    start <= end && end <= *n as u64,
+                    "slice range out of bounds in static initializer"
+                );
+                let ptr = self.pointer_to_expr(base);
+                let ptr = advance_pointer(ptr, start as usize, elem_tp);
+                ValueKind::Slice {
+                    ptr,
+                    len: end - start,
                 }
             }
             LirType::Slice(elem_tp) => {
                 let ValueKind::Slice { ptr, len } = base_value.kind else {
                     unreachable!("expected a slice value")
                 };
-                if is_range {
-                    let (start, end) = idx_value.as_range();
-                    assert!(
-                        start <= end && end <= len,
-                        "slice range out of bounds in static initializer"
-                    );
-                    let ptr = advance_pointer(ptr, start as usize, elem_tp);
-                    ValueKind::Slice {
-                        ptr,
-                        len: end - start,
-                    }
-                } else {
-                    let idx = idx_value.as_u64() as usize;
-                    assert!(
-                        idx < len as usize,
-                        "index out of bounds in static initializer"
-                    );
-                    return self.read_pointer(&advance_pointer(ptr, idx, elem_tp));
+                assert!(
+                    start <= end && end <= len,
+                    "slice range out of bounds in static initializer"
+                );
+                let ptr = advance_pointer(ptr, start as usize, elem_tp);
+                ValueKind::Slice {
+                    ptr,
+                    len: end - start,
                 }
             }
-            _ => unreachable!("indexing a non-array/slice"),
+            _ => unreachable!("slicing a non-array/slice"),
         };
         Value {
             kind,

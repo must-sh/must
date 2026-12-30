@@ -562,6 +562,32 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            hir::ExprKind::IndexAll(e1) => {
+                let base_tp = tp::expand_type(self.db, self.loader, e1.tp).unwrap_or(e1.tp);
+                match base_tp.data(self.db) {
+                    TypeData::Array(n, _) => {
+                        self.lower_place(e1).leave_addr(self);
+                        dest.store(self);
+                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                        dest.add_offset(8).store(self);
+                    }
+                    TypeData::Slice(..) => {
+                        self.lower(e1, dest);
+                    }
+                    TypeData::Ref(inner, _) => {
+                        let inner = tp::expand_type(self.db, self.loader, inner).unwrap_or(inner);
+                        match inner.data(self.db) {
+                            TypeData::Array(n, _) => {
+                                self.lower(e1, dest);
+                                self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                                dest.add_offset(8).store(self);
+                            }
+                            _ => panic!(),
+                        }
+                    }
+                    _ => panic!(),
+                }
+            }
             hir::ExprKind::Range(e1, e2) => {
                 self.lower(e1, dest);
                 self.lower(e2, dest.add_offset(8));
@@ -594,27 +620,6 @@ impl<'a> Builder<'a> {
                     // all one-element pointers are plain 64-bit pointers.
                     (TypeData::Ref(..), TypeData::Ref(..)) => {
                         self.lower(expr, dest);
-                    }
-                    // A reference to a whole array casts to a slice: keep the
-                    // pointer and take the length from the array type.
-                    (TypeData::Ref(inner, _), TypeData::Slice(..)) => {
-                        let n = match inner.data(self.db) {
-                            TypeData::Array(n, _) => n,
-                            _ => unreachable!("type checker rejected this cast"),
-                        };
-                        let src = self.lower_into_tmp(expr);
-                        src.load(self, bytecode::Type::UInt64);
-                        dest.store(self);
-                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
-                        dest.add_offset(8).store(self);
-                    }
-                    // An array smart-casts to a slice: a pointer to its
-                    // first element plus its length.
-                    (TypeData::Array(n, _), TypeData::Slice(..)) => {
-                        self.lower_place(expr).leave_addr(self);
-                        dest.store(self);
-                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
-                        dest.add_offset(8).store(self);
                     }
                     _ => unreachable!("type checker rejected this cast"),
                 }

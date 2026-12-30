@@ -38,14 +38,14 @@ fn main() -> i64 {
     let p = &b in
     printf(fmt, *p as i64);
 
-    # string literals (arrays) smart-cast into slices; the array type
+    # string literals (arrays) become slices with `[]`; the array type
     # includes the NUL terminator, so "xyz" has length 4
-    let s = "xyz" as []u8 in
+    let s = "xyz"[] in
     printf(fmt, s[2] as i64);
     printf(fmt, s.len as i64);
 
-    # slicing an array yields a slice; casting it again is a no-op
-    let sub = "xyz"[0..3] as []u8 in
+    # slicing an array yields a slice
+    let sub = "xyz"[0..3] in
     printf(fmt, sub[2] as i64);
     0
 }

@@ -71,6 +71,8 @@ pub enum ExprKind<'db> {
     Array(Vec<Expr<'db>>),
     ArrayRepeat(Box<Expr<'db>>, usize),
     Index(Box<Expr<'db>>, Box<Expr<'db>>),
+    /// `expr[]` — a full slice over an array, reference to an array, or slice.
+    IndexAll(Box<Expr<'db>>),
     Range(Box<Expr<'db>>, Box<Expr<'db>>),
     Cast {
         expr: Box<Expr<'db>>,

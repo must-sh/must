@@ -130,11 +130,10 @@ pub enum LirType {
     Unit,
     Struct(Vec<LirType>),
     Array(usize, Box<LirType>),
-    Variant(Vec<LirType>),
+    Union(Vec<LirType>),
     Slice(Box<LirType>),
     Ref(Box<LirType>),
     Fn(Vec<LirType>, Box<LirType>),
-    Range,
 }
 
 impl LirType {
@@ -149,20 +148,14 @@ impl LirType {
                 bytecode::Layout::strct(&fields.iter().map(|tp| tp.layout()).collect::<Vec<_>>())
             }
             LirType::Array(n, elem) => bytecode::Layout::array(*n, elem.layout()),
-            LirType::Variant(alts) => {
-                let payload =
-                    bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>());
-                bytecode::Layout::strct(&[bytecode::Layout::primitive(PrimType::UInt64), payload])
+            LirType::Union(alts) => {
+                bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>())
             }
             LirType::Slice(_) => bytecode::Layout::strct(&[
                 bytecode::Layout::ptr(),
                 bytecode::Layout::primitive(PrimType::UInt64),
             ]),
             LirType::Ref(_) | LirType::Fn(..) => bytecode::Layout::ptr(),
-            LirType::Range => bytecode::Layout::strct(&[
-                bytecode::Layout::primitive(PrimType::UInt64),
-                bytecode::Layout::primitive(PrimType::UInt64),
-            ]),
         }
     }
 
@@ -208,9 +201,42 @@ pub enum LirExprKind {
     Array(Vec<LirExpr>),
     ArrayRepeat(Box<LirExpr>, usize),
     Index(Box<LirExpr>, Box<LirExpr>),
-    Cast {
+    /// `base[]` — a full slice over an array, reference to an array, or slice.
+    IndexAll(Box<LirExpr>),
+    /// `base[start..end]` — a sub-slice.
+    Slice {
+        base: Box<LirExpr>,
+        range: Box<LirExpr>,
+    },
+    IntToInt {
         expr: Box<LirExpr>,
-        to: LirType,
+        to: IntType,
+    },
+    IntToFloat {
+        expr: Box<LirExpr>,
+        to: FloatType,
+    },
+    IntToBool {
+        expr: Box<LirExpr>,
+    },
+    FloatToInt {
+        expr: Box<LirExpr>,
+        to: IntType,
+    },
+    FloatToFloat {
+        expr: Box<LirExpr>,
+        to: FloatType,
+    },
+    FloatToBool {
+        expr: Box<LirExpr>,
+    },
+    BoolToInt {
+        expr: Box<LirExpr>,
+        to: IntType,
+    },
+    BoolToFloat {
+        expr: Box<LirExpr>,
+        to: FloatType,
     },
     /// A call to a statically named function.
     Call {
@@ -270,11 +296,14 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
                 .map(|(_, tp)| lower_type(db, loader, tp))
                 .collect(),
         ),
-        TypeData::Variant(alts) => LirType::Variant(
-            alts.into_iter()
-                .map(|(_, tp)| lower_type(db, loader, tp))
-                .collect(),
-        ),
+        TypeData::Variant(alts) => LirType::Struct(vec![
+            LirType::Int(IntType::U64),
+            LirType::Union(
+                alts.into_iter()
+                    .map(|(_, tp)| lower_type(db, loader, tp))
+                    .collect(),
+            ),
+        ]),
         TypeData::Slice(elem, _) => LirType::Slice(Box::new(lower_type(db, loader, elem))),
         TypeData::Ref(inner, _) => LirType::Ref(Box::new(lower_type(db, loader, inner))),
         TypeData::Array(n, elem) => LirType::Array(n, Box::new(lower_type(db, loader, elem))),
@@ -285,7 +314,9 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
                 .collect(),
             Box::new(lower_type(db, loader, sig.ret)),
         ),
-        TypeData::Range => LirType::Range,
+        TypeData::Range => {
+            LirType::Struct(vec![LirType::Int(IntType::U64), LirType::Int(IntType::U64)])
+        }
         TypeData::Named(_) | TypeData::NamedApp(..) => {
             unreachable!("expand_type resolves named types")
         }
@@ -425,30 +456,68 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::ArrayRepeat(expr, n) => {
                 LirExprKind::ArrayRepeat(Box::new(self.lower_expr(expr)), *n)
             }
-            hir::ExprKind::Index(base, idx) => LirExprKind::Index(
-                Box::new(self.lower_expr(base)),
-                Box::new(self.lower_expr(idx)),
-            ),
+            hir::ExprKind::Index(base, idx) => {
+                let is_range = is_range_type(self.db, self.loader, idx.tp);
+                let base = self.lower_expr(base);
+                let idx = self.lower_expr(idx);
+                if is_range {
+                    LirExprKind::Slice {
+                        base: Box::new(base),
+                        range: Box::new(idx),
+                    }
+                } else {
+                    LirExprKind::Index(Box::new(base), Box::new(idx))
+                }
+            }
+            hir::ExprKind::IndexAll(base) => LirExprKind::IndexAll(Box::new(self.lower_expr(base))),
             hir::ExprKind::Range(start, end) => {
                 LirExprKind::Struct(vec![self.lower_expr(start), self.lower_expr(end)])
             }
             hir::ExprKind::Cast { expr, to } => {
                 let to_tp = lower_type(self.db, self.loader, *to);
                 let inner = self.lower_expr(expr);
-                // Pointer-to-pointer and slice-to-slice casts are no-ops at
-                // runtime; only the type changes.
-                if matches!(
-                    (&inner.tp, &to_tp),
-                    (LirType::Ref(_), LirType::Ref(_)) | (LirType::Slice(_), LirType::Slice(_))
-                ) {
-                    return LirExpr {
-                        kind: inner.kind,
-                        tp: to_tp,
-                    };
-                }
-                LirExprKind::Cast {
-                    expr: Box::new(inner),
-                    to: to_tp,
+                match (&inner.tp, &to_tp) {
+                    // Pointer-to-pointer, slice-to-slice, and bool-to-bool
+                    // casts are no-ops at runtime; only the type changes.
+                    (LirType::Ref(_), LirType::Ref(_))
+                    | (LirType::Slice(_), LirType::Slice(_))
+                    | (LirType::Bool, LirType::Bool) => {
+                        return LirExpr {
+                            kind: inner.kind,
+                            tp: to_tp,
+                        };
+                    }
+                    (LirType::Int(_), LirType::Int(to)) => LirExprKind::IntToInt {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    (LirType::Int(_), LirType::Float(to)) => LirExprKind::IntToFloat {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    (LirType::Int(_), LirType::Bool) => LirExprKind::IntToBool {
+                        expr: Box::new(inner),
+                    },
+                    (LirType::Float(_), LirType::Int(to)) => LirExprKind::FloatToInt {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    (LirType::Float(_), LirType::Float(to)) => LirExprKind::FloatToFloat {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    (LirType::Float(_), LirType::Bool) => LirExprKind::FloatToBool {
+                        expr: Box::new(inner),
+                    },
+                    (LirType::Bool, LirType::Int(to)) => LirExprKind::BoolToInt {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    (LirType::Bool, LirType::Float(to)) => LirExprKind::BoolToFloat {
+                        expr: Box::new(inner),
+                        to: *to,
+                    },
+                    _ => unreachable!("type checker rejected this cast"),
                 }
             }
             hir::ExprKind::Match { scrutinee, arms } => {
@@ -606,6 +675,12 @@ impl<'a> Lowerer<'a> {
             hir::PatternKind::Error => unreachable!("error pattern in static initializer"),
         }
     }
+}
+
+/// Whether `tp` resolves to the built-in range type.
+fn is_range_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) -> bool {
+    let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
+    matches!(tp.data(db), TypeData::Range)
 }
 
 /// Resolves a field name to its index within a HIR type.

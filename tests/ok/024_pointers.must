@@ -125,25 +125,24 @@ fn main() -> i64 {
     let pst = &pt in
     printf(fmt, (*pst).x);
 
-    # taking the address of a whole array yields `&[N]T`; cast it to `[]T`
-    # explicitly when a slice is expected
+    # `arr[]` makes a full slice from an array or a reference to an array
     let arr3 = [5, 6, 7] in
-    printf(fmt, sum(&arr3 as []i64));
+    printf(fmt, sum(arr3[]));
     let r = &arr3 in
-    printf(fmt, sum(r as []i64));
+    printf(fmt, sum(r[]));
     printf(fmt, (*r)[2]);
 
-    # explicit cast from `&[N]T` to `[]T`
-    let sl = &arr3 as []i64 in
+    # `arr[]` on an array produces a slice of the whole array
+    let sl = arr3[] in
     printf(fmt, sl.len as i64);
 
-    # explicit casts work inside structs and tuples
-    printf(fmt, first_of(.{ a = &arr3 as []i64, b = 1 }));
-    printf(fmt, first_tuple((&arr3 as []i64, 2)));
+    # full slices work inside structs and tuples
+    printf(fmt, first_of(.{ a = arr3[], b = 1 }));
+    printf(fmt, first_tuple((arr3[], 2)));
 
-    # `&mut [N]T` casts explicitly to `[]mut T`
+    # `&mut [N]T` becomes `[]mut T` with `[]`
     let mut arr4 = [1, 2] in
-    fill(&arr4 as []mut i64);
+    fill(arr4[]);
     printf(fmt, arr4[0]);
     printf(fmt, arr4[1]);
 

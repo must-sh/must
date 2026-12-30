@@ -2677,6 +2677,41 @@ impl<'a> Env<'a> {
                     hir::ExprKind::Index(Box::new(base.expr), Box::new(idx.expr)),
                 )
             }
+            ExprData::IndexAll(e1) => {
+                let base = self.infer_expr(e1, None);
+                let base_tp = self.resolve(base.tp);
+                let (elem_tp, elem_is_mut) = match base_tp.data(db) {
+                    TypeData::Error => (TypeData::error(db), true),
+                    TypeData::Array(_, elem) => (elem, base.is_mut),
+                    TypeData::Slice(elem, is_mut) => (elem, is_mut),
+                    TypeData::Ref(inner, is_mut) => match self.resolve(inner).data(db) {
+                        TypeData::Array(_, elem) => (elem, is_mut),
+                        _ => {
+                            self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
+                            (TypeData::error(db), true)
+                        }
+                    },
+                    _ => {
+                        self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
+                        (TypeData::error(db), true)
+                    }
+                };
+                if self.in_static
+                    && matches!(base_tp.data(db), TypeData::Array(..))
+                    && !is_place(&base.expr, db)
+                {
+                    self.emit(Diagnostic::temporary_address_in_static(
+                        db,
+                        span,
+                        self.source,
+                    ));
+                }
+                (
+                    TypeData::Slice(elem_tp, elem_is_mut).wrap(db),
+                    false,
+                    hir::ExprKind::IndexAll(Box::new(base.expr)),
+                )
+            }
             ExprData::Range(e1, e2) => {
                 let start = self.infer_expr(e1, Some(TypeData::u64(db)));
                 let end = self.infer_expr(e2, Some(TypeData::u64(db)));
@@ -2711,10 +2746,8 @@ impl<'a> Env<'a> {
                     (TypeData::Error, _) | (_, TypeData::Error) => TypeData::error(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
                     (TypeData::Primitive(_), TypeData::Primitive(_)) => to_tp,
-                    // Arrays smart-cast to slices, and slices to slices of
-                    // the same element type.
-                    (TypeData::Array(_, elem_from), TypeData::Slice(elem_to, _))
-                    | (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
+                    // Slices cast to slices of the same element type.
+                    (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
                         if self.coerce_into(elem_from, elem_to)
                             && self.coerce_into(elem_to, elem_from) =>
                     {
@@ -2722,29 +2755,6 @@ impl<'a> Env<'a> {
                     }
                     // One-element pointers convert to any other pointer type.
                     (TypeData::Ref(..), TypeData::Ref(..)) => to_tp,
-                    // A reference to a whole array casts to a slice of its
-                    // elements: keep the pointer and take the length from the
-                    // array type.
-                    (TypeData::Ref(inner, _), TypeData::Slice(elem_to, _)) => {
-                        match self.resolve(inner).data(db) {
-                            TypeData::Array(_, elem_from)
-                                if self.coerce_into(elem_from, elem_to)
-                                    && self.coerce_into(elem_to, elem_from) =>
-                            {
-                                to_tp
-                            }
-                            _ => {
-                                self.emit(Diagnostic::invalid_cast(
-                                    db,
-                                    span,
-                                    from_tp,
-                                    to_tp,
-                                    self.source,
-                                ));
-                                TypeData::error(db)
-                            }
-                        }
-                    }
                     // An unresolved literal (numeric or float inference
                     // variable) can be cast to any primitive; it picks its
                     // default type later.
@@ -2765,17 +2775,6 @@ impl<'a> Env<'a> {
                         TypeData::error(db)
                     }
                 };
-                if self.in_static
-                    && matches!(from.data(db), TypeData::Array(..))
-                    && matches!(to.data(db), TypeData::Slice(..))
-                    && !is_place(&inner.expr, db)
-                {
-                    self.emit(Diagnostic::temporary_address_in_static(
-                        db,
-                        span,
-                        self.source,
-                    ));
-                }
                 (
                     result,
                     false,
@@ -4111,6 +4110,7 @@ impl<'a> Env<'a> {
                 Box::new(self.zonk_hir_expr(*a)),
                 Box::new(self.zonk_hir_expr(*b)),
             ),
+            hir::ExprKind::IndexAll(a) => hir::ExprKind::IndexAll(Box::new(self.zonk_hir_expr(*a))),
             hir::ExprKind::Range(a, b) => hir::ExprKind::Range(
                 Box::new(self.zonk_hir_expr(*a)),
                 Box::new(self.zonk_hir_expr(*b)),
