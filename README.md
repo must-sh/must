@@ -4,7 +4,7 @@
 
 A low-level, C-like systems programming language compiler built for speed, transparency, and explicit control.
 
-> ⚠️ **Status: Experimental / Early Alpha (v0.3.0)**
+> ⚠️ **Status: Experimental / Early Alpha (v0.3.1)**
 > `must` is in active early development. Syntax rules, internal IR, and compiler flags are subject to breaking changes between releases. You may encounter missing error diagnostics, codegen edge cases, or compiler panics. Bug reports and contributions are welcome via [GitHub Issues](https://github.com/must-sh/must/issues)!
 
 ---
@@ -44,11 +44,16 @@ must compile main.must --emit-ir bytecode
 must compile main.must --emit-ir cranelift
 ```
 
-Start the language server on stdin/stdout (work in progress):
+Start the language server on stdin/stdout:
 
 ```bash
 must lsp
 ```
+
+The server provides diagnostics, hover, go-to-definition, document symbols,
+completion, and inlay hints for implicit arguments. It finds the crate root
+for an open file by walking up the module tree (`module` declarations), so
+`super::` and `crate::` paths resolve relative to the real crate root.
 
 ---
 

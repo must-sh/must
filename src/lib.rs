@@ -17,6 +17,7 @@ pub mod eval;
 pub mod hir;
 pub mod input;
 pub mod lowerer;
+pub mod lsp;
 pub mod module;
 pub mod resolve;
 pub mod tp;
