@@ -29,7 +29,7 @@ fn nested(c: color) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, first_two_or_other(color .{ red }));
     printf(fmt, first_two_or_other(color .{ green }));
     printf(fmt, first_two_or_other(color .{ blue }));

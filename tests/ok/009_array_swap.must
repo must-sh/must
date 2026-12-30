@@ -8,7 +8,7 @@ fn swap(x: &mut i64, y: &mut i64) {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let mut data = [0, 1, 2, 3] in
     swap(&data[0], &data[2]);
     printf(fmt, data[0]);

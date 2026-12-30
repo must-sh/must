@@ -105,7 +105,7 @@ static LOCAL_ARR_PTR: i64 = let mut a = [1, 2, 3] in
 # (see tests/err/034_static_temporary.must)
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, ARITH); # 11
     printf(fmt, CMP as i64); # 1
     printf(fmt, BOOL as i64); # 1

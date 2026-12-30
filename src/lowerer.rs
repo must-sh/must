@@ -995,7 +995,7 @@ pub fn serialize_static(value: &eval::Value) -> Result<bytecode::StaticData, Str
         bytes: serializer.bytes,
         relocs: serializer.relocs,
         align: value.tp.align(),
-        display: eval::display_value(value),
+        display: value.to_string(),
     })
 }
 
@@ -1044,14 +1044,6 @@ impl Serializer {
                 }
                 Ok(())
             }
-            eval::ValueKind::Variant { tag, payload } => {
-                self.write_u64(*tag as u64, offset);
-                let payload_offset = match value.tp.layout().fields {
-                    bytecode::Fields::Struct { fields } => fields[1].0 as usize,
-                    _ => unreachable!("variant layout is not a struct"),
-                };
-                self.write_value(payload, offset + payload_offset)
-            }
             eval::ValueKind::Slice { ptr, len } => {
                 self.write_pointer(ptr, offset)?;
                 self.write_u64(*len, offset + 8);
@@ -1064,11 +1056,6 @@ impl Serializer {
                     symbol: symbol.clone(),
                     addend: 0,
                 });
-                Ok(())
-            }
-            eval::ValueKind::Range { start, end } => {
-                self.write_u64(*start, offset);
-                self.write_u64(*end, offset + 8);
                 Ok(())
             }
         }

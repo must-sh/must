@@ -9,7 +9,7 @@ fn make[T, A](p: &T, ~ctx: &A) -> Box[T, A] {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let x = 42 in
     let cx = &x in
     let y = 7 in

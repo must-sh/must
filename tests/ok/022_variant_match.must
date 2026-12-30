@@ -33,7 +33,7 @@ fn describe(c: color) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, run(inst .{ call = 10 }));
     printf(fmt, run(inst .{ add = (3, 4) }));
     printf(fmt, run(inst .{ push = 99 }));

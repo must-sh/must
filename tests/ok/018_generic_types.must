@@ -33,7 +33,7 @@ fn as_u64(x: U64[i64]) -> u64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     # an anonymous struct coerces into an instantiation, field by field
     let o = .{ value = 41, tag = 2 } in
     printf(fmt, get_value(o));

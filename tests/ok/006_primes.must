@@ -18,7 +18,7 @@ fn is_prime(x: i64) -> bool {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let mut i = 2 in
     while i < 30 {
         if is_prime(i) { printf(fmt, i) };

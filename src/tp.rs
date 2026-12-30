@@ -918,6 +918,10 @@ pub struct Env<'a> {
     /// function calls and some pointer operations are not allowed because the
     /// value is evaluated at compile time.
     in_static: bool,
+    /// A top-level value that must not resolve in this environment. Used to
+    /// exclude a static from its own initializer so self-reference is an
+    /// ordinary unknown-value error.
+    excluded_value: Option<DefId<'a>>,
 }
 
 impl Diagnostic {
@@ -1661,6 +1665,7 @@ impl<'a> Env<'a> {
             global_bindings_cache: vec![],
             shadowed_callee_notes: vec![],
             in_static: false,
+            excluded_value: None,
         }
     }
 
@@ -1675,6 +1680,15 @@ impl<'a> Env<'a> {
     /// Marks this environment as type-checking a `static` initializer.
     pub fn set_in_static(&mut self, in_static: bool) {
         self.in_static = in_static;
+    }
+
+    /// Excludes a top-level value from resolution in this environment.
+    pub fn set_excluded_value(&mut self, id: Option<DefId<'a>>) {
+        self.excluded_value = id;
+    }
+
+    fn is_excluded(&self, id: DefId<'a>) -> bool {
+        self.excluded_value == Some(id)
     }
 
     /// Declares the type parameters of the generic function this `Env` is
@@ -3309,7 +3323,11 @@ impl<'a> Env<'a> {
                     is_mut: binding.is_mut,
                 });
             }
-            let items = resolve::accessible_values_named(db, self.loader, self.module, name);
+            let items: Vec<ValueItem<'a>> =
+                resolve::accessible_values_named(db, self.loader, self.module, name)
+                    .into_iter()
+                    .filter(|item| !self.is_excluded(item.id()))
+                    .collect();
             if items.is_empty() {
                 let failure = match resolve::resolve_item(
                     db,
@@ -3319,6 +3337,12 @@ impl<'a> Env<'a> {
                     Namespace::Value,
                 ) {
                     Err(failure) => failure,
+                    Ok(item) if self.is_excluded(item.id()) => {
+                        resolve::ResolveFailure::UnknownItem {
+                            name: name.text(db).clone(),
+                            expected: "value",
+                        }
+                    }
                     Ok(_) => unreachable!("no accessible values with this name"),
                 };
                 self.emit(Diagnostic::resolve_error(db, span, &failure, self.source));
@@ -3379,6 +3403,18 @@ impl<'a> Env<'a> {
             }
         } else {
             match resolve::resolve_item(db, self.loader, self.module, path, Namespace::Value) {
+                Ok(ResolvedItem::Value(item)) if self.is_excluded(item.id()) => {
+                    self.emit(Diagnostic::resolve_error(
+                        db,
+                        span,
+                        &resolve::ResolveFailure::UnknownItem {
+                            name: path.display(db),
+                            expected: "value",
+                        },
+                        self.source,
+                    ));
+                    None
+                }
                 Ok(ResolvedItem::Value(item)) => Some(self.value_candidate(&item)),
                 Ok(ResolvedItem::Type(_)) => {
                     self.emit(Diagnostic::resolve_error(
@@ -3432,6 +3468,7 @@ impl<'a> Env<'a> {
         let items = resolve::accessible_values_named(self.db, self.loader, self.module, name);
         items
             .iter()
+            .filter(|item| !self.is_excluded(item.id()))
             .map(|item| {
                 let id = item.id();
                 let tp = resolve::value_tp(self.db, self.loader, id);
@@ -3884,6 +3921,9 @@ impl<'a> Env<'a> {
         let mut out = vec![];
         for item in resolve::accessible_values(self.db, self.loader, self.module) {
             let id = item.id();
+            if self.is_excluded(id) {
+                continue;
+            }
             let is_mut = matches!(item, ValueItem::Static { is_mut: true, .. });
             out.push((
                 VarRef::Global(id),

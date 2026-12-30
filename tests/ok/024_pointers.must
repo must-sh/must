@@ -60,7 +60,7 @@ fn first_tuple(p: ([]i64, i64)) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
 
     # `&x` has type `&mut i64` (x is mutable); `*p` reads it and `&mut`
     # coerces to `&` when passed to `read`

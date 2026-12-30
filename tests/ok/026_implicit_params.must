@@ -289,7 +289,7 @@ fn test_match_arm() -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, test_basic()); # 15
     printf(fmt, test_shadowing()); # 7
     printf(fmt, test_explicit()); # 95

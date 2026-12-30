@@ -23,7 +23,7 @@ fn second(xs: Ints) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     # an integer literal coerces into the named pointer type, and an
     # explicit cast reads it back as an integer
     let p = 42 as ptr[u8] in

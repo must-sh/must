@@ -6,7 +6,7 @@
 extern fn printf(s: &u8, n: i64)
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     # int -> float -> int roundtrip
     let f = 42 as f64 in
     printf(fmt, (f as i64) as u8 as i64);

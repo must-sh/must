@@ -21,7 +21,7 @@ fn or_default(o: option[i64], d: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, describe(.{ red }));
     printf(fmt, describe(make_green()));
     printf(fmt, describe(color .{ blue }));

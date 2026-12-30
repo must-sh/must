@@ -176,13 +176,13 @@ impl LirType {
 }
 
 /// A lowered expression with its concrete type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LirExpr {
     pub kind: LirExprKind,
     pub tp: LirType,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LirExprKind {
     Int(u128),
     Float(f64),
@@ -201,10 +201,6 @@ pub enum LirExprKind {
     Seq(Box<LirExpr>, Box<LirExpr>),
     /// A struct or tuple: fields in declaration order.
     Struct(Vec<LirExpr>),
-    Variant {
-        tag: usize,
-        payload: Box<LirExpr>,
-    },
     Field {
         base: Box<LirExpr>,
         index: usize,
@@ -212,10 +208,19 @@ pub enum LirExprKind {
     Array(Vec<LirExpr>),
     ArrayRepeat(Box<LirExpr>, usize),
     Index(Box<LirExpr>, Box<LirExpr>),
-    Range(Box<LirExpr>, Box<LirExpr>),
     Cast {
         expr: Box<LirExpr>,
         to: LirType,
+    },
+    /// A call to a statically named function.
+    Call {
+        callee: String,
+        args: Vec<LirExpr>,
+    },
+    /// A call through a function pointer.
+    CallDynamic {
+        callee: Box<LirExpr>,
+        args: Vec<LirExpr>,
     },
     /// Dispatches on an integer tag, selecting the matching arm or the
     /// default. Patterns are desugared before reaching this point.
@@ -226,7 +231,7 @@ pub enum LirExprKind {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LirVar {
     Local(usize),
     Static(String),
@@ -352,7 +357,27 @@ impl<'a> Lowerer<'a> {
                 return result;
             }
             hir::ExprKind::Var(var_ref) => LirExprKind::Var(self.lower_var(*var_ref)),
-            hir::ExprKind::Call { .. } => unreachable!("function call in static initializer"),
+            hir::ExprKind::Call { callee, args, .. } => {
+                let args = args.iter().map(|arg| self.lower_expr(&arg.expr)).collect();
+                match &callee.kind {
+                    hir::ExprKind::Var(VarRef::Global(id)) => {
+                        match resolve::value_by_id(self.db, self.loader, *id) {
+                            Some(ValueItem::Function { symbol, .. }) => LirExprKind::Call {
+                                callee: symbol,
+                                args,
+                            },
+                            _ => LirExprKind::CallDynamic {
+                                callee: Box::new(self.lower_expr(callee)),
+                                args,
+                            },
+                        }
+                    }
+                    _ => LirExprKind::CallDynamic {
+                        callee: Box::new(self.lower_expr(callee)),
+                        args,
+                    },
+                }
+            }
             hir::ExprKind::If(cond, th, el) => LirExprKind::If(
                 Box::new(self.lower_expr(cond)),
                 Box::new(self.lower_expr(th)),
@@ -379,10 +404,13 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::Struct(fields) => {
                 LirExprKind::Struct(fields.iter().map(|(_, e)| self.lower_expr(e)).collect())
             }
-            hir::ExprKind::Variant { tag_index, payload } => LirExprKind::Variant {
-                tag: *tag_index,
-                payload: Box::new(self.lower_expr(payload)),
-            },
+            hir::ExprKind::Variant { tag_index, payload } => LirExprKind::Struct(vec![
+                LirExpr {
+                    kind: LirExprKind::Int(*tag_index as u128),
+                    tp: LirType::Int(IntType::U64),
+                },
+                self.lower_expr(payload),
+            ]),
             hir::ExprKind::Field { base, field } => {
                 let index = hir_field_index(self.db, self.loader, base.tp, *field);
                 let base = self.lower_expr(base);
@@ -401,14 +429,28 @@ impl<'a> Lowerer<'a> {
                 Box::new(self.lower_expr(base)),
                 Box::new(self.lower_expr(idx)),
             ),
-            hir::ExprKind::Range(start, end) => LirExprKind::Range(
-                Box::new(self.lower_expr(start)),
-                Box::new(self.lower_expr(end)),
-            ),
-            hir::ExprKind::Cast { expr, to } => LirExprKind::Cast {
-                expr: Box::new(self.lower_expr(expr)),
-                to: lower_type(self.db, self.loader, *to),
-            },
+            hir::ExprKind::Range(start, end) => {
+                LirExprKind::Struct(vec![self.lower_expr(start), self.lower_expr(end)])
+            }
+            hir::ExprKind::Cast { expr, to } => {
+                let to_tp = lower_type(self.db, self.loader, *to);
+                let inner = self.lower_expr(expr);
+                // Pointer-to-pointer and slice-to-slice casts are no-ops at
+                // runtime; only the type changes.
+                if matches!(
+                    (&inner.tp, &to_tp),
+                    (LirType::Ref(_), LirType::Ref(_)) | (LirType::Slice(_), LirType::Slice(_))
+                ) {
+                    return LirExpr {
+                        kind: inner.kind,
+                        tp: to_tp,
+                    };
+                }
+                LirExprKind::Cast {
+                    expr: Box::new(inner),
+                    to: to_tp,
+                }
+            }
             hir::ExprKind::Match { scrutinee, arms } => {
                 return self.lower_match(scrutinee, arms, tp);
             }

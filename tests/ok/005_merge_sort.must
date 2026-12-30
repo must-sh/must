@@ -43,7 +43,7 @@ fn sort(arr: []mut i64, tmp: []mut i64) {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let mut arr = [4, 8, 2, 5, 3, 1, 7, 6, 9] in
     let mut tmp = arr in
     sort(arr[0..9], tmp[0..9]);

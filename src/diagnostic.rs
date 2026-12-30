@@ -138,22 +138,6 @@ impl Diagnostic {
         diag
     }
 
-    /// Reported when a static initializer refers to itself, directly or
-    /// through other statics.
-    pub fn cyclic_static(
-        db: &dyn Database,
-        span: Span,
-        name: Ident,
-        source: input::Source,
-    ) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            format!("cyclic static initializer involving `{}`", name.text(db)),
-        )
-    }
-
     /// Reported when a `static` initializer takes the address of a temporary
     /// value (e.g. `&42` or `"hi" as []u8`). The temporary has no stable
     /// storage in the static's data.

@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: cyclic static initializer involving `X`
-   ╭─[ [PROJECT_ROOT]/tests/err/037_static_cycle.must:2:8 ]
+Error: unknown value `X`
+   ╭─[ [PROJECT_ROOT]/tests/err/037_static_cycle.must:2:17 ]
    │
  2 │ static X: i64 = X + 1
-   │        ───────┬──────  
-   │               ╰──────── cyclic static initializer involving `X`
+   │                 ┬  
+   │                 ╰── unknown value `X`
 ───╯
 error: aborting due to 1 error(s)

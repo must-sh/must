@@ -10,7 +10,7 @@ type color = .{ red | green | blue }
 type inst = .{ call: ptr[u8] | add: (i32, i32) | push: i32 | dup }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     printf(fmt, 0);
     0
 }

@@ -79,7 +79,7 @@ fn via_struct(h: Holder, x: []mut i64) -> u64 {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let mut arr = [1, 2, 3] in
     let mut bytes = [4, 5] in
     printf(fmt, apply(slice_len, &arr as []mut i64) as i64);

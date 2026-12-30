@@ -36,7 +36,7 @@ fn bad_index[T](x: []mut T) {
 }
 
 fn main() -> i64 {
-    let fmt = &("%d\n" as []u8)[0] in
+    let fmt = &"%d\n"[0] in
     let mut arr = [1, 2] in
     # a call without type arguments infers them from the value arguments
     printf(fmt, slice_len(&arr as []mut i64) as i64);
