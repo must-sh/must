@@ -14,8 +14,6 @@ Error: type parameter `T` must have a known size here
  14 │ fn bad_param(f: fn[T](T) -> u64) -> u64 {
     │    ────┬────  
     │        ╰────── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:19:4 ]
@@ -23,8 +21,6 @@ Error: type parameter `T` must have a known size here
  19 │ fn bad_ret(f: fn[T]([]mut T) -> T) -> u64 {
     │    ───┬───  
     │       ╰───── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: duplicate type parameter: T
     ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:24:4 ]

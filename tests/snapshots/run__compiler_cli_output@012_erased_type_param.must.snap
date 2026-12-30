@@ -14,8 +14,6 @@ Error: type parameter `T` must have a known size here
  17 │ fn bad_param[T](x: T) -> u64 {
     │    ────┬────  
     │        ╰────── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:22:4 ]
@@ -23,8 +21,6 @@ Error: type parameter `T` must have a known size here
  22 │ fn bad_ret[T](x: []mut T) -> T {
     │    ───┬───  
     │       ╰───── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:23:5 ]
@@ -32,8 +28,6 @@ Error: type parameter `T` must have a known size here
  23 │     x[0]
     │     ──┬─  
     │       ╰─── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:28:4 ]
@@ -41,8 +35,6 @@ Error: type parameter `T` must have a known size here
  28 │ fn bad_nested[T](o: Option[T]) -> u64 {
     │    ─────┬────  
     │         ╰────── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:29:5 ]
@@ -50,8 +42,6 @@ Error: type parameter `T` must have a known size here
  29 │     o.tag
     │     ┬  
     │     ╰── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:34:13 ]
@@ -59,8 +49,6 @@ Error: type parameter `T` must have a known size here
  34 │     let v = x[0] in
     │             ──┬─  
     │               ╰─── type parameter `T` must have a known size here
-    │ 
-    │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: generic function expects 1 type argument, got 2
     ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:44:17 ]

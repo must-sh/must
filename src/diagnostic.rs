@@ -170,15 +170,10 @@ impl Diagnostic {
         )
     }
 
-    /// Reported when a `static` initializer's value contains a pointer to a
-    /// local variable, which does not exist at runtime.
+    /// Reported when a pointer to a local variable escapes into a value that
+    /// outlives the local (a static initializer or a function's return value).
     pub fn escaping_local_pointer(db: &dyn Database, span: Span, source: input::Source) -> Self {
-        Diagnostic::error(
-            db,
-            source,
-            span,
-            "pointer to a local variable escapes the static initializer",
-        )
+        Diagnostic::error(db, source, span, "pointer to a local variable escapes")
     }
 
     /// Reported when a `static` initializer assigns to a top-level static.

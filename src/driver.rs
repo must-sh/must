@@ -278,7 +278,13 @@ pub fn type_check_func<'db>(
         Diagnostic::erased_type_param(db, func.span(db), param, source).accumulate(db);
     }
     let body = match func.body(db) {
-        Some(body) => Some(env.infer_expr(body, Some(ret_tp)).expr),
+        Some(body) => {
+            let checked = env.infer_expr(body, Some(ret_tp));
+            if let Some(span) = checked.escapes {
+                Diagnostic::escaping_local_pointer(db, span, source).accumulate(db);
+            }
+            Some(checked.expr)
+        }
         None => {
             assert!(func.is_ext(db));
             None
@@ -363,8 +369,10 @@ pub fn type_check_static<'db>(
     );
     let mut env: tp::Env = tp::Env::new(db, loader, module, source, true);
     let checked = env.infer_expr(value, Some(resolved));
+    if let Some(span) = checked.escapes {
+        Diagnostic::escaping_local_pointer(db, span, source).accumulate(db);
+    }
     let value = env.finish_expr(checked.expr);
-    tp::check_static_escapes(db, loader, source, &value);
     hir::StaticDef {
         name,
         is_mut,

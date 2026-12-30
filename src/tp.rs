@@ -835,307 +835,6 @@ fn is_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database, loader: ModuleLoader) -
     }
 }
 
-/// Checks that a static initializer's value does not contain a pointer to a
-/// local variable. Locals live on the evaluator's simulated stack, so a
-/// pointer to one would dangle at runtime.
-pub fn check_static_escapes<'a>(
-    db: &'a dyn Database,
-    loader: ModuleLoader,
-    source: Source,
-    e: &hir::Expr<'a>,
-) {
-    let mut check = EscapeCheck {
-        db,
-        loader,
-        locals: HashMap::new(),
-    };
-    if let Some(span) = check.check(e) {
-        Diagnostic::escaping_local_pointer(db, span, source).accumulate(db);
-    }
-}
-
-/// Taint analysis for static initializers: tracks which locals may hold a
-/// pointer to a local variable and reports the first expression whose value
-/// may contain one.
-struct EscapeCheck<'a> {
-    db: &'a dyn Database,
-    loader: ModuleLoader,
-    locals: HashMap<Ident<'a>, bool>,
-}
-
-impl<'a> EscapeCheck<'a> {
-    /// Returns the span of a subexpression whose value may contain a pointer
-    /// to a local variable, or `None` if the value is static-safe.
-    fn check(&mut self, e: &hir::Expr<'a>) -> Option<Span<'a>> {
-        match &e.kind {
-            hir::ExprKind::AddressOf(inner) => {
-                if self.is_local_place(inner) {
-                    Some(e.span)
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::Var(VarRef::Local(name)) => {
-                if self.locals.get(name).copied().unwrap_or(false) {
-                    Some(e.span)
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::Var(VarRef::Global(_)) => None,
-            hir::ExprKind::Field { base, field } => {
-                let base_span = self.check(base);
-                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
-                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
-                    if field.text(self.db).as_str() == "valid" {
-                        None
-                    } else {
-                        base_span
-                    }
-                } else if self.type_contains_pointer(e.tp) {
-                    base_span
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::Index(base, idx) => {
-                let base_span = self.check(base);
-                let idx_span = self.check(idx);
-                if matches!(idx.tp.data(self.db), TypeData::Range) {
-                    let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
-                    if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
-                        base_span.or(idx_span)
-                    } else if self.is_local_place(base) {
-                        Some(e.span)
-                    } else {
-                        base_span.or(idx_span)
-                    }
-                } else if self.type_contains_pointer(e.tp) {
-                    base_span.or(idx_span)
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::IndexAll(base) => {
-                let base_span = self.check(base);
-                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
-                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
-                    base_span
-                } else if self.is_local_place(base) {
-                    Some(e.span)
-                } else {
-                    base_span
-                }
-            }
-            hir::ExprKind::Deref(inner) => {
-                let inner_span = self.check(inner);
-                if inner_span.is_some() && self.type_contains_pointer(self.pointee_type(inner.tp)) {
-                    Some(e.span)
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::Struct(fields) => fields.iter().find_map(|(_, f)| self.check(f)),
-            hir::ExprKind::Tuple(exprs) => exprs.iter().find_map(|f| self.check(f)),
-            hir::ExprKind::Array(exprs) => exprs.iter().find_map(|f| self.check(f)),
-            hir::ExprKind::ArrayRepeat(expr, _) => self.check(expr),
-            hir::ExprKind::Variant { payload, .. } => self.check(payload),
-            hir::ExprKind::Cast { expr, .. } => {
-                let span = self.check(expr);
-                if self.type_contains_pointer(expr.tp) {
-                    span
-                } else {
-                    None
-                }
-            }
-            hir::ExprKind::Let(pat, init, body) => {
-                let init_span = self.check(init);
-                let saved = self.bind_pattern(pat, init_span.is_some());
-                let result = self.check(body);
-                self.restore(saved);
-                result
-            }
-            hir::ExprKind::If(cond, th, el) => {
-                self.check(cond);
-                let base = self.locals.clone();
-                let th_span = self.check(th);
-                let th_locals = std::mem::replace(&mut self.locals, base.clone());
-                let el_span = el.as_ref().and_then(|e| self.check(e));
-                let el_locals = std::mem::replace(&mut self.locals, base);
-                self.merge(th_locals);
-                self.merge(el_locals);
-                th_span.or(el_span)
-            }
-            hir::ExprKind::While(cond, body) => {
-                self.check(cond);
-                let base = self.locals.clone();
-                self.check(body);
-                let body_locals = std::mem::replace(&mut self.locals, base);
-                self.merge(body_locals);
-                None
-            }
-            hir::ExprKind::Assign(lhs, rhs) => {
-                let rhs_span = self.check(rhs);
-                self.assign(lhs, rhs_span.is_some());
-                None
-            }
-            hir::ExprKind::Seq(e1, e2) => {
-                self.check(e1);
-                self.check(e2)
-            }
-            hir::ExprKind::Match { scrutinee, arms } => {
-                let scrut_span = self.check(scrutinee);
-                let base = self.locals.clone();
-                let mut result = None;
-                let mut merged = base.clone();
-                for arm in arms {
-                    self.locals = base.clone();
-                    let saved = self.bind_pattern(&arm.pat, scrut_span.is_some());
-                    let arm_span = self.check(&arm.body);
-                    self.restore(saved);
-                    if result.is_none() {
-                        result = arm_span;
-                    }
-                    for (name, tainted) in &self.locals {
-                        if *tainted {
-                            merged.insert(*name, true);
-                        }
-                    }
-                }
-                self.locals = merged;
-                result
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether `e` denotes storage in a local variable.
-    fn is_local_place(&mut self, e: &hir::Expr<'a>) -> bool {
-        match &e.kind {
-            hir::ExprKind::Var(VarRef::Local(_)) => true,
-            hir::ExprKind::Var(VarRef::Global(_)) => false,
-            hir::ExprKind::Field { base, .. } => self.is_local_place(base),
-            hir::ExprKind::Index(base, idx) => {
-                if matches!(idx.tp.data(self.db), TypeData::Range) {
-                    return false;
-                }
-                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
-                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
-                    self.check(base).is_some()
-                } else {
-                    self.is_local_place(base)
-                }
-            }
-            hir::ExprKind::Deref(inner) => self.check(inner).is_some(),
-            _ => false,
-        }
-    }
-
-    /// Records that `lhs` is assigned a value whose taint is `tainted`.
-    fn assign(&mut self, lhs: &hir::Expr<'a>, tainted: bool) {
-        match &lhs.kind {
-            hir::ExprKind::Var(VarRef::Local(name)) => {
-                self.locals.insert(*name, tainted);
-            }
-            hir::ExprKind::Field { base, .. } | hir::ExprKind::Index(base, _) => {
-                if let Some(name) = local_root(base) {
-                    let old = self.locals.get(&name).copied().unwrap_or(false);
-                    self.locals.insert(name, old || tainted);
-                }
-            }
-            hir::ExprKind::Deref(inner) if tainted && self.check(inner).is_some() => {
-                for value in self.locals.values_mut() {
-                    *value = true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Binds a pattern's variables with the given taint, returning the
-    /// previous bindings so they can be restored.
-    fn bind_pattern(
-        &mut self,
-        pat: &hir::Pattern<'a>,
-        tainted: bool,
-    ) -> Vec<(Ident<'a>, Option<bool>)> {
-        let mut saved = vec![];
-        self.bind_pattern_into(pat, tainted, &mut saved);
-        saved
-    }
-
-    fn bind_pattern_into(
-        &mut self,
-        pat: &hir::Pattern<'a>,
-        tainted: bool,
-        saved: &mut Vec<(Ident<'a>, Option<bool>)>,
-    ) {
-        match &pat.kind {
-            hir::PatternKind::Wildcard | hir::PatternKind::Error => {}
-            hir::PatternKind::Var(name, _) => {
-                let old = self.locals.insert(*name, tainted);
-                saved.push((*name, old));
-            }
-            hir::PatternKind::Tuple(pats) => {
-                for p in pats {
-                    self.bind_pattern_into(p, tainted, saved);
-                }
-            }
-            hir::PatternKind::Variant { payload, .. } => {
-                if let Some(p) = payload {
-                    self.bind_pattern_into(p, tainted, saved);
-                }
-            }
-        }
-    }
-
-    fn restore(&mut self, saved: Vec<(Ident<'a>, Option<bool>)>) {
-        for (name, old) in saved.into_iter().rev() {
-            match old {
-                Some(v) => {
-                    self.locals.insert(name, v);
-                }
-                None => {
-                    self.locals.remove(&name);
-                }
-            }
-        }
-    }
-
-    fn merge(&mut self, other: HashMap<Ident<'a>, bool>) {
-        for (name, tainted) in other {
-            if tainted {
-                self.locals.insert(name, true);
-            }
-        }
-    }
-
-    /// Whether `tp` contains a pointer, slice, or function type anywhere.
-    fn type_contains_pointer(&self, tp: TypeId<'a>) -> bool {
-        let tp = expand_type(self.db, self.loader, tp).unwrap_or(tp);
-        match tp.data(self.db) {
-            TypeData::Ref(..) | TypeData::Slice(..) | TypeData::Fn(..) => true,
-            TypeData::Struct(fields) => {
-                fields.iter().any(|(_, tp)| self.type_contains_pointer(*tp))
-            }
-            TypeData::Tuple(items) => items.iter().any(|tp| self.type_contains_pointer(*tp)),
-            TypeData::Variant(alts) => alts.iter().any(|(_, tp)| self.type_contains_pointer(*tp)),
-            TypeData::Array(_, elem) => self.type_contains_pointer(elem),
-            _ => false,
-        }
-    }
-
-    /// The pointee type of a reference type, or `tp` itself if it is not a
-    /// reference.
-    fn pointee_type(&self, tp: TypeId<'a>) -> TypeId<'a> {
-        let tp = expand_type(self.db, self.loader, tp).unwrap_or(tp);
-        match tp.data(self.db) {
-            TypeData::Ref(inner, _) => inner,
-            _ => tp,
-        }
-    }
-}
-
 /// The root local variable of a place expression, if any.
 fn local_root<'a>(e: &hir::Expr<'a>) -> Option<Ident<'a>> {
     match &e.kind {
@@ -1170,6 +869,9 @@ pub struct Checked<'a> {
     /// when no expected type was supplied.
     pub ok: bool,
     pub expr: hir::Expr<'a>,
+    /// The span of a subexpression whose value may be a pointer to a local
+    /// variable, if any.
+    pub escapes: Option<Span<'a>>,
 }
 
 impl<'a> Checked<'a> {
@@ -1186,6 +888,7 @@ impl<'a> Checked<'a> {
                 tp,
                 span,
             },
+            escapes: None,
         }
     }
 
@@ -1538,10 +1241,9 @@ impl Diagnostic {
     /// whose layout depends on it. Generic functions are type-erased —
     /// compiled once, with no per-instantiation code generation — so a
     /// parameter may only appear in size-independent positions, e.g. inside
-    /// a slice. The short message states the requirement; the note explains
-    /// why.
+    /// a slice.
     pub fn erased_type_param(db: &dyn Database, span: Span, name: Ident, source: Source) -> Self {
-        let mut diag = Diagnostic::error(
+        Diagnostic::error(
             db,
             source,
             span,
@@ -1549,13 +1251,7 @@ impl Diagnostic {
                 "type parameter `{}` must have a known size here",
                 name.text(db)
             ),
-        );
-        diag.notes.push(format!(
-            "generic functions are type-erased (compiled once, without instantiations), so `{}` may only appear in size-independent positions, e.g. inside a slice `[]mut {}`",
-            name.text(db),
-            name.text(db),
-        ));
-        diag
+        )
     }
 
     /// Reported when a call passes the wrong number of type arguments to a
@@ -2450,7 +2146,9 @@ impl<'a> Env<'a> {
                 ExprData::Struct(_, items) => items.clone(),
                 _ => unreachable!(),
             };
-            if let Some((tag_index, payload)) = self.check_variant_selection(e, &items, expected) {
+            if let Some((tag_index, payload, escapes)) =
+                self.check_variant_selection(e, &items, expected)
+            {
                 return Checked {
                     tp: expected,
                     is_mut: false,
@@ -2463,20 +2161,22 @@ impl<'a> Env<'a> {
                         tp: expected,
                         span,
                     },
+                    escapes,
                 };
             }
             return Checked::mismatch(db, span);
         }
-        let (tp, is_mut, kind) = match e.data(db) {
-            ExprData::Int(n) => (self.new_numeric_var(), false, hir::ExprKind::Int(n)),
-            ExprData::Float(s) => (self.new_float_var(), false, hir::ExprKind::Float(s)),
-            ExprData::Char(c) => (TypeData::u8(db), false, hir::ExprKind::Char(c)),
+        let (tp, is_mut, kind, escapes) = match e.data(db) {
+            ExprData::Int(n) => (self.new_numeric_var(), false, hir::ExprKind::Int(n), None),
+            ExprData::Float(s) => (self.new_float_var(), false, hir::ExprKind::Float(s), None),
+            ExprData::Char(c) => (TypeData::u8(db), false, hir::ExprKind::Char(c), None),
             ExprData::Str(s) => {
                 let n = s.text(db).len();
                 (
                     TypeData::Array(n + 1, TypeData::u8(db)).wrap(db),
                     false,
                     hir::ExprKind::Str(s),
+                    None,
                 )
             }
             ExprData::Binop(op, expr, expr1) => {
@@ -2513,7 +2213,7 @@ impl<'a> Env<'a> {
                         )
                     }
                 };
-                (tp, false, kind)
+                (tp, false, kind, None)
             }
             ExprData::Unop(op, expr) => {
                 use crate::common::Unop::*;
@@ -2529,12 +2229,15 @@ impl<'a> Env<'a> {
                         (bool_tp, hir::ExprKind::Unop(op, Box::new(a.expr)))
                     }
                 };
-                (tp, false, kind)
+                (tp, false, kind, None)
             }
             ExprData::Let(pat, e1, e2) => {
                 let init = self.infer_expr(e1, None);
                 let tp1 = init.tp;
-                let (hir_pat, bindings) = self.check_pat(pat, tp1);
+                let (hir_pat, mut bindings) = self.check_pat(pat, tp1);
+                for (_, binding) in &mut bindings {
+                    binding.escapes = init.escapes.is_some();
+                }
                 // Sequential `let`s in a block share one lexical scope, so
                 // implicit resolution sees all of them together (issue #45).
                 // Shadowed bindings are restored when the `let` ends.
@@ -2550,14 +2253,23 @@ impl<'a> Env<'a> {
             }
             ExprData::Var(path) => match self.resolve_value_use(e, &path, expected) {
                 Some((binding, var_ref)) => {
-                    (binding.tp, binding.is_mut, hir::ExprKind::Var(var_ref))
+                    let escapes = match var_ref {
+                        VarRef::Local(name) if self.local_escapes(name) => Some(span),
+                        _ => None,
+                    };
+                    (
+                        binding.tp,
+                        binding.is_mut,
+                        hir::ExprKind::Var(var_ref),
+                        escapes,
+                    )
                 }
-                None => (TypeData::error(db), true, hir::ExprKind::Error),
+                None => (TypeData::error(db), true, hir::ExprKind::Error, None),
             },
             ExprData::FnCall(fn_expr, type_args, args) => {
                 self.infer_call(e, fn_expr, type_args, args, expected)
             }
-            ExprData::Error => (TypeData::error(db), true, hir::ExprKind::Error),
+            ExprData::Error => (TypeData::error(db), true, hir::ExprKind::Error, None),
             ExprData::If(cond, th, el) => {
                 let cond = self.infer_expr(cond, Some(TypeData::bool(db)));
                 let th = self.infer_expr(th, None);
@@ -2571,6 +2283,7 @@ impl<'a> Env<'a> {
                         None
                     }
                 };
+                let escapes = th.escapes.or_else(|| el.as_ref().and_then(|e| e.escapes));
                 (
                     tp,
                     false,
@@ -2579,6 +2292,7 @@ impl<'a> Env<'a> {
                         Box::new(th.expr),
                         el.map(|e| Box::new(e.expr)),
                     ),
+                    escapes,
                 )
             }
             ExprData::While(cond, body) => {
@@ -2588,6 +2302,7 @@ impl<'a> Env<'a> {
                     TypeData::unit(db),
                     false,
                     hir::ExprKind::While(Box::new(cond.expr), Box::new(body.expr)),
+                    None,
                 )
             }
             ExprData::Assign(e1, e2) => {
@@ -2603,10 +2318,12 @@ impl<'a> Env<'a> {
                     ));
                 }
                 let rhs = self.infer_expr(e2, Some(lhs.tp));
+                self.record_assignment(&lhs.expr, rhs.escapes.is_some());
                 (
                     TypeData::unit(db),
                     false,
                     hir::ExprKind::Assign(Box::new(lhs.expr), Box::new(rhs.expr)),
+                    None,
                 )
             }
             ExprData::AddressOf(inner) => {
@@ -2628,10 +2345,18 @@ impl<'a> Env<'a> {
                     TypeData::Error => TypeData::error(db),
                     _ => TypeData::Ref(inner.tp, inner.is_mut).wrap(db),
                 };
+                let escapes = if self.in_static && !is_place(&inner.expr, db, self.loader) {
+                    None
+                } else if self.address_is_local(&inner.expr) {
+                    Some(span)
+                } else {
+                    None
+                };
                 (
                     result,
                     false,
                     hir::ExprKind::AddressOf(Box::new(inner.expr)),
+                    escapes,
                 )
             }
             ExprData::Deref(inner_expr) => {
@@ -2645,23 +2370,40 @@ impl<'a> Env<'a> {
                         (TypeData::error(db), true)
                     }
                 };
-                (tp, is_mut, hir::ExprKind::Deref(Box::new(inner.expr)))
+                let escapes = if inner.escapes.is_some()
+                    && self.type_contains_pointer(self.pointee_type(inner.tp))
+                {
+                    Some(span)
+                } else {
+                    None
+                };
+                (
+                    tp,
+                    is_mut,
+                    hir::ExprKind::Deref(Box::new(inner.expr)),
+                    escapes,
+                )
             }
             ExprData::Tuple(exprs) => {
                 let mut tps = Vec::with_capacity(exprs.len());
                 let mut hirs = Vec::with_capacity(exprs.len());
+                let mut escapes = None;
                 for expr in exprs {
                     let checked = self.infer_expr(expr, None);
                     tps.push(checked.tp);
                     hirs.push(checked.expr);
+                    if escapes.is_none() {
+                        escapes = checked.escapes;
+                    }
                 }
                 (
                     TypeData::Tuple(tps).wrap(db),
                     false,
                     hir::ExprKind::Tuple(hirs),
+                    escapes,
                 )
             }
-            ExprData::Bool(b) => (TypeData::bool(db), false, hir::ExprKind::Bool(b)),
+            ExprData::Bool(b) => (TypeData::bool(db), false, hir::ExprKind::Bool(b), None),
             ExprData::Seq(e1, e2) => {
                 let first = self.infer_expr(e1, None);
                 let result = self.infer_expr(e2, expected);
@@ -2705,17 +2447,21 @@ impl<'a> Env<'a> {
                             arity,
                             self.source,
                         ));
-                        (TypeData::error(db), false, hir::ExprKind::Error)
+                        (TypeData::error(db), false, hir::ExprKind::Error, None)
                     } else {
                         let named_tp = TypeData::Named(item.id).wrap(db);
                         match struct_fields(db, self.loader, item.id) {
                             Some(fields) => {
                                 let mut field_hirs: HashMap<Ident, hir::Expr> = HashMap::new();
+                                let mut escapes = None;
                                 for (field, tp) in fields {
                                     let mut iter = items.extract_if(.., |(name, _)| *name == field);
                                     match (iter.next(), iter.next()) {
                                         (Some((_, expr)), None) => {
                                             let checked = self.infer_expr(expr, Some(tp.1));
+                                            if escapes.is_none() {
+                                                escapes = checked.escapes;
+                                            }
                                             field_hirs.insert(field, checked.expr);
                                         }
                                         (Some(_), Some(_)) => {
@@ -2762,7 +2508,7 @@ impl<'a> Env<'a> {
                                         (name, expr)
                                     })
                                     .collect();
-                                (named_tp, false, hir::ExprKind::Struct(ordered))
+                                (named_tp, false, hir::ExprKind::Struct(ordered), escapes)
                             }
                             None => {
                                 // Issue #36: the name may name a variant type,
@@ -2772,15 +2518,18 @@ impl<'a> Env<'a> {
                                 // not a struct.
                                 if matches!(self.resolve(named_tp).data(db), TypeData::Variant(_)) {
                                     match self.check_variant_selection(e, &items, named_tp) {
-                                        Some((tag_index, payload)) => (
+                                        Some((tag_index, payload, escapes)) => (
                                             named_tp,
                                             false,
                                             hir::ExprKind::Variant {
                                                 tag_index,
                                                 payload: Box::new(payload),
                                             },
+                                            escapes,
                                         ),
-                                        None => (TypeData::error(db), false, hir::ExprKind::Error),
+                                        None => {
+                                            (TypeData::error(db), false, hir::ExprKind::Error, None)
+                                        }
                                     }
                                 } else {
                                     self.emit(Diagnostic::not_a_struct(
@@ -2789,7 +2538,7 @@ impl<'a> Env<'a> {
                                         item.id.qualified,
                                         self.source,
                                     ));
-                                    (TypeData::error(db), false, hir::ExprKind::Error)
+                                    (TypeData::error(db), false, hir::ExprKind::Error, None)
                                 }
                             }
                         }
@@ -2801,12 +2550,16 @@ impl<'a> Env<'a> {
                     let mut fields = vec![];
                     let mut hirs = vec![];
                     let mut seen: Vec<Ident> = vec![];
+                    let mut escapes = None;
                     for (field, expr) in items {
                         if seen.contains(&field) {
                             self.emit(Diagnostic::duplicate_field(db, span, field, self.source));
                         }
                         seen.push(field);
                         let checked = self.infer_expr(expr, None);
+                        if escapes.is_none() {
+                            escapes = checked.escapes;
+                        }
                         fields.push((field, checked.tp));
                         hirs.push((field, checked.expr));
                     }
@@ -2814,6 +2567,7 @@ impl<'a> Env<'a> {
                         TypeData::Struct(fields).wrap(db),
                         false,
                         hir::ExprKind::Struct(hirs),
+                        escapes,
                     )
                 }
             },
@@ -2877,6 +2631,21 @@ impl<'a> Env<'a> {
                         (TypeData::error(db), true)
                     }
                 };
+                let base_escapes = base.escapes;
+                let escapes = {
+                    let base_tp = expand_type(db, self.loader, base.tp).unwrap_or(base.tp);
+                    if matches!(base_tp.data(db), TypeData::Slice(..)) {
+                        if ident.text(db).as_str() == "valid" {
+                            None
+                        } else {
+                            base_escapes
+                        }
+                    } else if self.type_contains_pointer(tp) {
+                        base_escapes
+                    } else {
+                        None
+                    }
+                };
                 (
                     tp,
                     is_mut,
@@ -2884,11 +2653,17 @@ impl<'a> Env<'a> {
                         base: Box::new(base.expr),
                         field: ident,
                     },
+                    escapes,
                 )
             }
             ExprData::Array(exprs) => {
                 if exprs.is_empty() {
-                    (TypeData::unit(db), false, hir::ExprKind::Array(vec![]))
+                    (
+                        TypeData::unit(db),
+                        false,
+                        hir::ExprKind::Array(vec![]),
+                        None,
+                    )
                 } else {
                     let n = exprs.len();
                     let mut iter = exprs.into_iter();
@@ -2898,25 +2673,32 @@ impl<'a> Env<'a> {
                     let first_expr = iter.next().unwrap();
                     let first = self.infer_expr(first_expr, None);
                     let tp = first.tp;
+                    let mut escapes = first.escapes;
                     let mut hirs = vec![first.expr];
                     for e in iter {
                         let checked = self.infer_expr(e, Some(tp));
+                        if escapes.is_none() {
+                            escapes = checked.escapes;
+                        }
                         hirs.push(checked.expr);
                     }
                     (
                         TypeData::Array(n, tp).wrap(db),
                         false,
                         hir::ExprKind::Array(hirs),
+                        escapes,
                     )
                 }
             }
             ExprData::ArrayRepeat(elem, n) => {
                 let elem = self.infer_expr(elem, None);
                 let tp = elem.tp;
+                let escapes = elem.escapes;
                 (
                     TypeData::Array(n, tp).wrap(db),
                     false,
                     hir::ExprKind::ArrayRepeat(Box::new(elem.expr), n),
+                    escapes,
                 )
             }
             ExprData::Index(e1, e2) => {
@@ -2968,10 +2750,29 @@ impl<'a> Env<'a> {
                         self.source,
                     ));
                 }
+                let base_escapes = base.escapes;
+                let idx_escapes = idx.escapes;
+                let escapes = if matches!(idx.tp.data(db), TypeData::Range) {
+                    let base_tp = expand_type(db, self.loader, base.tp).unwrap_or(base.tp);
+                    if self.in_static && !is_place(&base.expr, db, self.loader) {
+                        None
+                    } else if matches!(base_tp.data(db), TypeData::Slice(..)) {
+                        base_escapes.or(idx_escapes)
+                    } else if self.address_is_local(&base.expr) {
+                        Some(span)
+                    } else {
+                        base_escapes.or(idx_escapes)
+                    }
+                } else if self.type_contains_pointer(tp) {
+                    base_escapes.or(idx_escapes)
+                } else {
+                    None
+                };
                 (
                     tp,
                     is_mut,
                     hir::ExprKind::Index(Box::new(base.expr), Box::new(idx.expr)),
+                    escapes,
                 )
             }
             ExprData::IndexAll(e1) => {
@@ -3009,10 +2810,26 @@ impl<'a> Env<'a> {
                         self.source,
                     ));
                 }
+                let escapes = {
+                    let base_tp = expand_type(db, self.loader, base.tp).unwrap_or(base.tp);
+                    if self.in_static
+                        && matches!(base_tp.data(db), TypeData::Array(..))
+                        && !is_place(&base.expr, db, self.loader)
+                    {
+                        None
+                    } else if matches!(base_tp.data(db), TypeData::Slice(..)) {
+                        base.escapes
+                    } else if self.address_is_local(&base.expr) {
+                        Some(span)
+                    } else {
+                        base.escapes
+                    }
+                };
                 (
                     TypeData::Slice(elem_tp, elem_is_mut).wrap(db),
                     false,
                     hir::ExprKind::IndexAll(Box::new(base.expr)),
+                    escapes,
                 )
             }
             ExprData::Range(e1, e2) => {
@@ -3022,6 +2839,7 @@ impl<'a> Env<'a> {
                     TypeData::Range.wrap(db),
                     false,
                     hir::ExprKind::Range(Box::new(start.expr), Box::new(end.expr)),
+                    None,
                 )
             }
             ExprData::Cast(expr, tp_expr) => {
@@ -3079,6 +2897,11 @@ impl<'a> Env<'a> {
                         TypeData::error(db)
                     }
                 };
+                let escapes = if self.type_contains_pointer(inner.tp) {
+                    inner.escapes
+                } else {
+                    None
+                };
                 (
                     result,
                     false,
@@ -3086,6 +2909,7 @@ impl<'a> Env<'a> {
                         expr: Box::new(inner.expr),
                         to: to_tp,
                     },
+                    escapes,
                 )
             }
             ExprData::Match(scrutinee, arms) => {
@@ -3115,6 +2939,7 @@ impl<'a> Env<'a> {
                 // exhaustiveness check below.
                 let mut covered: Vec<usize> = vec![];
                 let mut hir_arms = Vec::with_capacity(arms.len());
+                let mut escapes = None;
                 for (pat, body) in arms {
                     // A variant pattern dispatches on its tag and destructures
                     // the payload through the sub-pattern. Every other pattern
@@ -3122,7 +2947,7 @@ impl<'a> Env<'a> {
                     // wildcard binds nothing, a variable binds the whole
                     // scrutinee, and a tuple pattern is a type error against a
                     // variant (reported by `check_pat`).
-                    let (hir_pat, bindings) = match pat.data(db) {
+                    let (hir_pat, mut bindings) = match pat.data(db) {
                         PatternData::Variant(tag, sub) => {
                             let alt_idx = match alts.iter().position(|(n, _)| *n == tag) {
                                 Some(i) => i,
@@ -3163,9 +2988,15 @@ impl<'a> Env<'a> {
                         }
                     };
                     // Bind the arm's pattern variables for the arm body only.
+                    for (_, binding) in &mut bindings {
+                        binding.escapes = scrut.escapes.is_some();
+                    }
                     let saved = self.push_bindings(bindings);
                     let body = self.infer_expr(body, Some(ret_tp));
                     self.pop_bindings(saved);
+                    if escapes.is_none() {
+                        escapes = body.escapes;
+                    }
                     hir_arms.push(hir::MatchArm {
                         pat: hir_pat,
                         body: body.expr,
@@ -3193,6 +3024,7 @@ impl<'a> Env<'a> {
                         scrutinee: Box::new(scrut.expr),
                         arms: hir_arms,
                     },
+                    escapes,
                 )
             }
         };
@@ -3210,6 +3042,7 @@ impl<'a> Env<'a> {
                 is_mut,
                 ok: true,
                 expr: hir::Expr { kind, tp, span },
+                escapes,
             };
         }
         let expr = hir::Expr { kind, tp, span };
@@ -3236,6 +3069,7 @@ impl<'a> Env<'a> {
             is_mut,
             ok,
             expr,
+            escapes,
         }
     }
 
@@ -3251,7 +3085,14 @@ impl<'a> Env<'a> {
     /// body.
     pub fn bind_unnamed_param(&mut self, index: usize, tp: TypeId<'a>) {
         let name = unnamed_param_name(self.db, index);
-        self.add_var(name, VarBinding { tp, is_mut: false });
+        self.add_var(
+            name,
+            VarBinding {
+                tp,
+                is_mut: false,
+                escapes: false,
+            },
+        );
     }
 
     /// Inserts `bindings` into the current scope, returning the previous
@@ -3296,7 +3137,7 @@ impl<'a> Env<'a> {
         e: ExprId<'a>,
         items: &[(Ident<'a>, ExprId<'a>)],
         variant_tp: TypeId<'a>,
-    ) -> Option<(usize, hir::Expr<'a>)> {
+    ) -> Option<(usize, hir::Expr<'a>, Option<Span<'a>>)> {
         let db = self.db;
         let alts = match self.resolve(variant_tp).data(db) {
             TypeData::Variant(alts) => alts,
@@ -3325,8 +3166,8 @@ impl<'a> Env<'a> {
             }
         };
         let payload_tp = alts[alt_idx].1;
-        let payload = self.infer_expr(expr, Some(payload_tp)).expr;
-        Some((alt_idx, payload))
+        let checked = self.infer_expr(expr, Some(payload_tp));
+        Some((alt_idx, checked.expr, checked.escapes))
     }
 
     /// Type-checks a call expression. When the callee is a path to a
@@ -3340,7 +3181,7 @@ impl<'a> Env<'a> {
         type_args: Vec<TypeExprId<'a>>,
         args: Vec<CallArg<'a>>,
         expected: Option<TypeId<'a>>,
-    ) -> (TypeId<'a>, bool, hir::ExprKind<'a>) {
+    ) -> (TypeId<'a>, bool, hir::ExprKind<'a>, Option<Span<'a>>) {
         let db = self.db;
         let span = e.span(db);
         if self.in_static {
@@ -3359,7 +3200,7 @@ impl<'a> Env<'a> {
                 };
                 let candidate = match self.resolve_value(fn_expr.span(db), &path, &mode) {
                     Some(candidate) => candidate,
-                    None => return (TypeData::error(db), false, hir::ExprKind::Error),
+                    None => return (TypeData::error(db), false, hir::ExprKind::Error, None),
                 };
                 let implicit_names = self.candidate_implicit_names(&candidate);
                 let var_ref = match candidate.kind {
@@ -3373,14 +3214,14 @@ impl<'a> Env<'a> {
                 let sig = match self.resolve(candidate.tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => {
-                        return (TypeData::error(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error, None);
                     }
                     _ => {
                         let mut diag =
                             Diagnostic::not_a_function(db, fn_expr.span(db), self.source);
                         diag.notes.extend(local_notes.clone());
                         self.emit(diag);
-                        return (TypeData::error(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error, None);
                     }
                 };
                 let callee_hir = hir::Expr {
@@ -3396,7 +3237,7 @@ impl<'a> Env<'a> {
                 let sig = match self.resolve(fn_tp).data(db) {
                     TypeData::Fn(sig) => sig,
                     TypeData::Error => {
-                        return (TypeData::error(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error, None);
                     }
                     _ => {
                         self.emit(Diagnostic::not_a_function(
@@ -3404,7 +3245,7 @@ impl<'a> Env<'a> {
                             fn_expr.span(db),
                             self.source,
                         ));
-                        return (TypeData::error(db), true, hir::ExprKind::Error);
+                        return (TypeData::error(db), true, hir::ExprKind::Error, None);
                     }
                 };
                 // Function values carry no parameter names, so their implicit
@@ -3431,7 +3272,7 @@ impl<'a> Env<'a> {
                     resolved_type_args.len(),
                     self.source,
                 ));
-                return (TypeData::error(db), false, hir::ExprKind::Error);
+                return (TypeData::error(db), false, hir::ExprKind::Error, None);
             }
             // The type arguments are types: validate their names,
             // arity, and acyclicity. They may name the caller's own
@@ -3467,6 +3308,7 @@ impl<'a> Env<'a> {
         // explicit implicit arguments (`~name = expr`) match implicit
         // parameters by name.
         let mut provided: Vec<Option<hir::CallArg>> = (0..param_tps.len()).map(|_| None).collect();
+        let mut arg_escapes = None;
         let mut positional_index = 0;
         let mut positional_count = 0;
         for arg in args {
@@ -3486,6 +3328,9 @@ impl<'a> Env<'a> {
                         continue;
                     }
                     let checked = self.infer_expr(arg.expr, Some(param_tps[positional_index]));
+                    if arg_escapes.is_none() {
+                        arg_escapes = checked.escapes;
+                    }
                     provided[positional_index] = Some(hir::CallArg {
                         expr: checked.expr,
                         tp: param_tps[positional_index],
@@ -3540,6 +3385,9 @@ impl<'a> Env<'a> {
                         continue;
                     }
                     let checked = self.infer_expr(arg.expr, Some(param_tps[i]));
+                    if arg_escapes.is_none() {
+                        arg_escapes = checked.escapes;
+                    }
                     provided[i] = Some(hir::CallArg {
                         expr: checked.expr,
                         tp: param_tps[i],
@@ -3559,6 +3407,9 @@ impl<'a> Env<'a> {
             } else if sig.is_implicit(i) {
                 let param_name = implicit_names.get(i).copied().flatten();
                 if let Some(arg) = self.resolve_implicit(*param_tp, span, param_name) {
+                    if arg_escapes.is_none() && self.value_escapes(&arg.expr) {
+                        arg_escapes = Some(span);
+                    }
                     resolved_args.push(arg);
                 }
             } else if !reported_missing {
@@ -3573,6 +3424,11 @@ impl<'a> Env<'a> {
             }
         }
         self.shadowed_callee_notes = saved_callee_notes;
+        let escapes = if self.type_contains_pointer(ret_tp) {
+            arg_escapes
+        } else {
+            None
+        };
         (
             ret_tp,
             false,
@@ -3581,6 +3437,7 @@ impl<'a> Env<'a> {
                 type_args: resolved_type_args,
                 args: resolved_args,
             },
+            escapes,
         )
     }
 
@@ -3724,6 +3581,7 @@ impl<'a> Env<'a> {
             VarBinding {
                 tp: candidate.tp,
                 is_mut: candidate.is_mut,
+                escapes: false,
             },
             var_ref,
         ))
@@ -4193,6 +4051,7 @@ impl<'a> Env<'a> {
                 VarBinding {
                     tp: resolve::value_tp(self.db, self.loader, id),
                     is_mut,
+                    escapes: false,
                 },
             ));
         }
@@ -4202,6 +4061,162 @@ impl<'a> Env<'a> {
     /// Adds a single variable binding to the innermost scope.
     pub(crate) fn add_var(&mut self, arg: Ident<'a>, binding: VarBinding<'a>) {
         self.scopes.last_mut().unwrap().insert(arg, binding);
+    }
+
+    /// Whether the local binding `name` may hold a pointer to a local
+    /// variable.
+    fn local_escapes(&self, name: Ident<'a>) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name))
+            .map(|b| b.escapes)
+            .unwrap_or(false)
+    }
+
+    /// Marks the local binding `name` as possibly holding a pointer to a
+    /// local variable. Taint is monotonic: once tainted, a binding stays
+    /// tainted, which keeps assignments inside branches and loops sound.
+    fn set_local_escapes(&mut self, name: Ident<'a>) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(binding) = scope.get_mut(&name) {
+                binding.escapes = true;
+                return;
+            }
+        }
+    }
+
+    /// Marks every local binding as possibly holding a pointer to a local
+    /// variable.
+    fn mark_all_escapes(&mut self) {
+        for scope in &mut self.scopes {
+            for binding in scope.values_mut() {
+                binding.escapes = true;
+            }
+        }
+    }
+
+    /// Records that `lhs` is assigned a value that may be a pointer to a
+    /// local variable.
+    fn record_assignment(&mut self, lhs: &hir::Expr<'a>, escapes: bool) {
+        if !escapes {
+            return;
+        }
+        match &lhs.kind {
+            hir::ExprKind::Var(VarRef::Local(name)) => self.set_local_escapes(*name),
+            hir::ExprKind::Field { base, .. } | hir::ExprKind::Index(base, _) => {
+                if let Some(name) = local_root(base) {
+                    self.set_local_escapes(name);
+                }
+            }
+            hir::ExprKind::Deref(inner) if self.address_is_local(inner) => {
+                self.mark_all_escapes();
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether taking the address of `e` yields a pointer to local storage
+    /// (a local variable or a temporary) rather than to a static.
+    fn address_is_local(&self, e: &hir::Expr<'a>) -> bool {
+        match &e.kind {
+            hir::ExprKind::Var(VarRef::Local(_)) => true,
+            hir::ExprKind::Var(VarRef::Global(_)) => false,
+            hir::ExprKind::Field { base, .. } => self.address_is_local(base),
+            hir::ExprKind::Index(base, idx) => {
+                if matches!(idx.tp.data(self.db), TypeData::Range) {
+                    return true;
+                }
+                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
+                    self.value_escapes(base)
+                } else {
+                    self.address_is_local(base)
+                }
+            }
+            hir::ExprKind::Deref(inner) => self.value_escapes(inner),
+            // Any other expression is a temporary on the stack.
+            _ => true,
+        }
+    }
+
+    /// Whether the value of `e` may be or contain a pointer to local storage.
+    fn value_escapes(&self, e: &hir::Expr<'a>) -> bool {
+        match &e.kind {
+            hir::ExprKind::Var(VarRef::Local(name)) => self.local_escapes(*name),
+            hir::ExprKind::Var(VarRef::Global(_)) => false,
+            hir::ExprKind::Field { base, field } => {
+                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
+                    field.text(self.db).as_str() != "valid" && self.value_escapes(base)
+                } else {
+                    self.type_contains_pointer(e.tp) && self.value_escapes(base)
+                }
+            }
+            hir::ExprKind::Index(base, idx) => {
+                if matches!(idx.tp.data(self.db), TypeData::Range) {
+                    let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                    if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
+                        self.value_escapes(base)
+                    } else {
+                        self.address_is_local(base) || self.value_escapes(base)
+                    }
+                } else {
+                    self.type_contains_pointer(e.tp) && self.value_escapes(base)
+                }
+            }
+            hir::ExprKind::IndexAll(base) => {
+                let base_tp = expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                if matches!(base_tp.data(self.db), TypeData::Slice(..)) {
+                    self.value_escapes(base)
+                } else {
+                    self.address_is_local(base) || self.value_escapes(base)
+                }
+            }
+            hir::ExprKind::Deref(inner) => {
+                self.value_escapes(inner) && self.type_contains_pointer(self.pointee_type(inner.tp))
+            }
+            hir::ExprKind::AddressOf(inner) => self.address_is_local(inner),
+            hir::ExprKind::Struct(fields) => fields.iter().any(|(_, f)| self.value_escapes(f)),
+            hir::ExprKind::Tuple(exprs) => exprs.iter().any(|f| self.value_escapes(f)),
+            hir::ExprKind::Array(exprs) => exprs.iter().any(|f| self.value_escapes(f)),
+            hir::ExprKind::ArrayRepeat(expr, _) => self.value_escapes(expr),
+            hir::ExprKind::Variant { payload, .. } => self.value_escapes(payload),
+            hir::ExprKind::Cast { expr, .. } => {
+                self.type_contains_pointer(expr.tp) && self.value_escapes(expr)
+            }
+            hir::ExprKind::If(_, th, el) => {
+                self.value_escapes(th) || el.as_ref().is_some_and(|e| self.value_escapes(e))
+            }
+            hir::ExprKind::Seq(_, e2) => self.value_escapes(e2),
+            hir::ExprKind::Match { arms, .. } => arms.iter().any(|a| self.value_escapes(&a.body)),
+            _ => false,
+        }
+    }
+
+    /// Whether `tp` contains a pointer, slice, or function type anywhere.
+    fn type_contains_pointer(&self, tp: TypeId<'a>) -> bool {
+        let tp = expand_type(self.db, self.loader, tp).unwrap_or(tp);
+        match tp.data(self.db) {
+            TypeData::Ref(..) | TypeData::Slice(..) | TypeData::Fn(..) => true,
+            TypeData::Struct(fields) => {
+                fields.iter().any(|(_, tp)| self.type_contains_pointer(*tp))
+            }
+            TypeData::Tuple(items) => items.iter().any(|tp| self.type_contains_pointer(*tp)),
+            TypeData::Variant(alts) => alts.iter().any(|(_, tp)| self.type_contains_pointer(*tp)),
+            TypeData::Array(_, elem) => self.type_contains_pointer(elem),
+            _ => false,
+        }
+    }
+
+    /// The pointee type of a reference type, or `tp` itself if it is not a
+    /// reference.
+    fn pointee_type(&self, tp: TypeId<'a>) -> TypeId<'a> {
+        let tp = expand_type(self.db, self.loader, tp).unwrap_or(tp);
+        match tp.data(self.db) {
+            TypeData::Ref(inner, _) => inner,
+            _ => tp,
+        }
     }
 
     /// Type-checks a pattern against `tp`, returning its typed HIR node and
@@ -4228,7 +4243,14 @@ impl<'a> Env<'a> {
                     tp,
                     span,
                 },
-                vec![(name, VarBinding { tp, is_mut })],
+                vec![(
+                    name,
+                    VarBinding {
+                        tp,
+                        is_mut,
+                        escapes: false,
+                    },
+                )],
             ),
             PatternData::Tuple(pats) => {
                 if let TypeData::Tuple(tps) = tp.data(self.db)
@@ -4557,4 +4579,6 @@ impl<'a> Env<'a> {
 pub struct VarBinding<'a> {
     tp: TypeId<'a>,
     is_mut: bool,
+    /// Whether this binding's value may be a pointer to a local variable.
+    escapes: bool,
 }

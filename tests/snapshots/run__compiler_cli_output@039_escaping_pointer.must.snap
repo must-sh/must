@@ -8,11 +8,11 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: pointer to a local variable escapes the static initializer
+Error: pointer to a local variable escapes
    ╭─[ [PROJECT_ROOT]/tests/err/039_escaping_pointer.must:3:31 ]
    │
  3 │ static X: &i64 = let y = 1 in &y
    │                               ─┬  
-   │                                ╰── pointer to a local variable escapes the static initializer
+   │                                ╰── pointer to a local variable escapes
 ───╯
 error: aborting due to 1 error(s)
