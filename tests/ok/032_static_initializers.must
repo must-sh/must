@@ -110,6 +110,11 @@ static TEMP_SLICE_SECOND: i64 = TEMP_SLICE[1]
 static TEMP_PTR: &i64 = &42
 static TEMP_PTR_VAL: i64 = *TEMP_PTR
 
+# --- pointer arithmetic on slice pointers ---
+static MSG_PTR: u64 = MSG.ptr
+static MSG_PTR_PLUS: u64 = MSG.ptr + 1
+static MSG_PTR_DIFF: u64 = MSG.ptr - MSG.ptr
+
 fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
     printf(fmt, ARITH); # 11
@@ -152,5 +157,7 @@ fn main() -> i64 {
     printf(fmt, LOCAL_ARR_PTR); # 24
     printf(fmt, TEMP_SLICE_SECOND); # 2
     printf(fmt, TEMP_PTR_VAL); # 42
+    printf(fmt, MSG_PTR_DIFF as i64); # 0
+    printf(fmt, MSG_PTR_PLUS as i64 - MSG_PTR as i64); # 1
     0
 }

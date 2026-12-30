@@ -219,6 +219,20 @@ fn "main":
   var $178: u64
   var $179: i64
   var $180: u64
+  var $181: ()
+  var $182: u64
+  var $183: i64
+  var $184: u64
+  var $185: u64
+  var $186: ()
+  var $187: u64
+  var $188: i64
+  var $189: i64
+  var $190: u64
+  var $191: u64
+  var $192: i64
+  var $193: u64
+  var $194: u64
   block 0:
     push 37 u8
     set $3 +0
@@ -814,6 +828,52 @@ fn "main":
     memcpy 8, 8
     get $179 +0 i64
     call "printf"
+    addr $182 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $182 +0 u64
+    global "MSG_PTR_DIFF"
+    set $185 +0
+    addr $184 +0
+    get $185 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $184 +0 u64
+    cast u64 -> i64
+    set $183 +0
+    get $183 +0 i64
+    call "printf"
+    addr $187 +0
+    addr $4 +0
+    memcpy 8, 8
+    get $187 +0 u64
+    global "MSG_PTR_PLUS"
+    set $191 +0
+    addr $190 +0
+    get $191 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $190 +0 u64
+    cast u64 -> i64
+    set $189 +0
+    global "MSG_PTR"
+    set $194 +0
+    addr $193 +0
+    get $194 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $193 +0 u64
+    cast u64 -> i64
+    set $192 +0
+    get $189 +0 i64
+    get $192 +0 i64
+    sub i64
+    set $188 +0
+    get $188 +0 i64
+    call "printf"
     push 0 i64
     set $0 +0
     get $0 +0 i64
@@ -851,6 +911,9 @@ static "MATCHED" = 43
 static "MSG" = <16 bytes>
 static "MSG_FIRST" = 104
 static "MSG_LEN" = 3
+static "MSG_PTR" = <8 bytes>
+static "MSG_PTR_DIFF" = 0
+static "MSG_PTR_PLUS" = <8 bytes>
 static "MSG_SECOND" = 105
 static "MSG_SECOND_PTR" = <8 bytes>
 static "NEG" = -5

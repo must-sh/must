@@ -1231,7 +1231,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Reads `size` bytes at `offset` from the memory pointed to by `ptr`.
+    /// Reads a typed value at `offset` from the memory pointed to by `ptr`.
     fn read_pointer(
         &mut self,
         ptr: &Pointer,
