@@ -102,8 +102,10 @@ pub enum LirExprKind {
     },
     Array(Vec<LirExpr>),
     ArrayRepeat(Box<LirExpr>, usize),
-    /// `base[idx]`, `base[start..end]`, or `base[]` when the index is absent.
-    Index(Box<LirExpr>, Option<Box<LirExpr>>),
+    /// `base[idx]` or `base[start..end]`.
+    Index(Box<LirExpr>, Box<LirExpr>),
+    /// `base[]` — a full slice over an array, reference to an array, or slice.
+    IndexAll(Box<LirExpr>),
     /// A primitive conversion; the target type is the expression's `tp`.
     Cast(Box<LirExpr>),
     /// A call to a statically named function.
@@ -384,11 +386,9 @@ impl<'a> Lowerer<'a> {
             }
             hir::ExprKind::Index(base, idx) => LirExprKind::Index(
                 Box::new(self.lower_expr(base)),
-                Some(Box::new(self.lower_expr(idx))),
+                Box::new(self.lower_expr(idx)),
             ),
-            hir::ExprKind::IndexAll(base) => {
-                LirExprKind::Index(Box::new(self.lower_expr(base)), None)
-            }
+            hir::ExprKind::IndexAll(base) => LirExprKind::IndexAll(Box::new(self.lower_expr(base))),
             hir::ExprKind::Range(start, end) => {
                 LirExprKind::Struct(vec![self.lower_expr(start), self.lower_expr(end)])
             }

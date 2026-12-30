@@ -8,22 +8,22 @@ COMPILER EXIT CODE: 1
 --- COMPILER STDOUT ---
 
 --- COMPILER STDERR ---
-Error: cannot determine the element size of a generic type here
+Error: type parameter `T` must have a known size here
    ╭─[ [PROJECT_ROOT]/tests/err/025_generic_slice_offset.must:4:7 ]
    │
  4 │     s[0..i]
    │       ──┬─  
-   │         ╰─── cannot determine the element size of a generic type here
+   │         ╰─── type parameter `T` must have a known size here
    │ 
-   │ Note: use a type with a known size, e.g. `[]&T` or `[]u8`
+   │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ───╯
-Error: cannot determine the element size of a generic type here
+Error: type parameter `T` must have a known size here
    ╭─[ [PROJECT_ROOT]/tests/err/025_generic_slice_offset.must:8:7 ]
    │
  8 │     s[1..i]
    │       ──┬─  
-   │         ╰─── cannot determine the element size of a generic type here
+   │         ╰─── type parameter `T` must have a known size here
    │ 
-   │ Note: use a type with a known size, e.g. `[]&T` or `[]u8`
+   │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ───╯
 error: aborting due to 2 error(s)

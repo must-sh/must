@@ -202,7 +202,7 @@ impl Builder {
                     offset: 0,
                 }
             }
-            LirExprKind::Index(base, Some(idx)) if !matches!(idx.tp, LirType::Struct(_)) => {
+            LirExprKind::Index(base, idx) if !matches!(idx.tp, LirType::Struct(_)) => {
                 let elem_layout = e.tp.layout();
                 match &base.tp {
                     LirType::Slice(_) => {
@@ -403,7 +403,109 @@ impl Builder {
                     x += elem_size as u32;
                 }
             }
-            LirExprKind::Index(base, idx) => self.lower_index(base, idx.as_deref(), dest),
+            LirExprKind::Index(base, idx) => {
+                let is_range = matches!(idx.tp, LirType::Struct(_));
+                let zero_start = matches!(
+                    &idx.kind,
+                    LirExprKind::Struct(fields)
+                        if matches!(fields.first().map(|f| &f.kind), Some(LirExprKind::Int(0)))
+                );
+                let is_slice = matches!(base.tp, LirType::Slice(_));
+                let (elem_tp, base_place) = match &base.tp {
+                    LirType::Slice(elem) => (elem.as_ref(), self.lower_into_tmp(base)),
+                    LirType::Array(_, elem) => (elem.as_ref(), self.lower_place(base)),
+                    _ => panic!(),
+                };
+                let elem_layout = elem_tp.layout();
+                let elem_size = elem_layout.size() as u64;
+                let idx_place = self.lower_into_tmp(idx);
+
+                if is_range {
+                    if zero_start {
+                        // new_start = base_start
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        dest.store(self);
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
+                        dest.add_offset(8).store(self);
+                    } else {
+                        // new_start = base_start + start * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
+                        dest.store(self);
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
+                        dest.add_offset(8).store(self);
+                    }
+                } else {
+                    if is_slice {
+                        base_place.load(self, bytecode::Type::UInt64);
+                    } else {
+                        base_place.leave_addr(self);
+                    }
+                    idx_place.load(self, bytecode::Type::UInt64);
+                    self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                    self.push_inst(Inst::CapOffset);
+                    let place = self.store_ptr();
+                    place.copy_to(self, dest, &elem_layout);
+                }
+            }
+            LirExprKind::IndexAll(base) => match &base.tp {
+                LirType::Array(n, elem) => {
+                    let elem_size = elem.layout().size() as u64;
+                    let base_place = self.lower_place(base);
+                    base_place.leave_addr(self);
+                    dest.store(self);
+                    base_place.leave_addr(self);
+                    self.push_inst(Inst::PushInt(*n as u64 * elem_size, bytecode::Type::UInt64));
+                    self.push_inst(Inst::CapOffset);
+                    dest.add_offset(8).store(self);
+                }
+                LirType::Slice(_) => self.lower(base, dest),
+                LirType::Ref(inner) => match inner.as_ref() {
+                    LirType::Array(n, elem) => {
+                        let elem_size = elem.layout().size() as u64;
+                        self.lower(base, dest);
+                        dest.load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(
+                            *n as u64 * elem_size,
+                            bytecode::Type::UInt64,
+                        ));
+                        self.push_inst(Inst::CapOffset);
+                        dest.add_offset(8).store(self);
+                    }
+                    _ => panic!(),
+                },
+                _ => panic!(),
+            },
             LirExprKind::Cast(expr) => {
                 let from = primitive_type(&expr.tp);
                 let to = primitive_type(&e.tp);
@@ -472,117 +574,6 @@ impl Builder {
             bytecode::Abi::Scalar(_) => dest.store(self),
             bytecode::Abi::Struct => (),
         };
-    }
-
-    /// Lowers an indexing or slicing expression.
-    fn lower_index(&mut self, base: &LirExpr, idx: Option<&LirExpr>, dest: Place) {
-        let Some(idx) = idx else {
-            self.lower_index_all(base, dest);
-            return;
-        };
-        let is_range = matches!(idx.tp, LirType::Struct(_));
-        let zero_start = matches!(
-            &idx.kind,
-            LirExprKind::Struct(fields)
-                if matches!(fields.first().map(|f| &f.kind), Some(LirExprKind::Int(0)))
-        );
-        let is_slice = matches!(base.tp, LirType::Slice(_));
-        let (elem_tp, base_place) = match &base.tp {
-            LirType::Slice(elem) => (elem.as_ref(), self.lower_into_tmp(base)),
-            LirType::Array(_, elem) => (elem.as_ref(), self.lower_place(base)),
-            _ => panic!(),
-        };
-        let elem_layout = elem_tp.layout();
-        let elem_size = elem_layout.size() as u64;
-        let idx_place = self.lower_into_tmp(idx);
-
-        if is_range {
-            if zero_start {
-                // new_start = base_start
-                if is_slice {
-                    base_place.load(self, bytecode::Type::UInt64);
-                } else {
-                    base_place.leave_addr(self);
-                }
-                dest.store(self);
-                // new_end = base_start + end * elem_size
-                if is_slice {
-                    base_place.load(self, bytecode::Type::UInt64);
-                } else {
-                    base_place.leave_addr(self);
-                }
-                idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
-                self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
-                self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-                self.push_inst(Inst::CapOffset);
-                dest.add_offset(8).store(self);
-            } else {
-                // new_start = base_start + start * elem_size
-                if is_slice {
-                    base_place.load(self, bytecode::Type::UInt64);
-                } else {
-                    base_place.leave_addr(self);
-                }
-                idx_place.load(self, bytecode::Type::UInt64);
-                self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
-                self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-                self.push_inst(Inst::CapOffset);
-                dest.store(self);
-                // new_end = base_start + end * elem_size
-                if is_slice {
-                    base_place.load(self, bytecode::Type::UInt64);
-                } else {
-                    base_place.leave_addr(self);
-                }
-                idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
-                self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
-                self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-                self.push_inst(Inst::CapOffset);
-                dest.add_offset(8).store(self);
-            }
-        } else {
-            if is_slice {
-                base_place.load(self, bytecode::Type::UInt64);
-            } else {
-                base_place.leave_addr(self);
-            }
-            idx_place.load(self, bytecode::Type::UInt64);
-            self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
-            self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-            self.push_inst(Inst::CapOffset);
-            let place = self.store_ptr();
-            place.copy_to(self, dest, &elem_layout);
-        }
-    }
-
-    /// Lowers `base[]` — a full slice over an array, reference to an array,
-    /// or slice.
-    fn lower_index_all(&mut self, base: &LirExpr, dest: Place) {
-        match &base.tp {
-            LirType::Array(n, elem) => {
-                let elem_size = elem.layout().size() as u64;
-                let base_place = self.lower_place(base);
-                base_place.leave_addr(self);
-                dest.store(self);
-                base_place.leave_addr(self);
-                self.push_inst(Inst::PushInt(*n as u64 * elem_size, bytecode::Type::UInt64));
-                self.push_inst(Inst::CapOffset);
-                dest.add_offset(8).store(self);
-            }
-            LirType::Slice(_) => self.lower(base, dest),
-            LirType::Ref(inner) => match inner.as_ref() {
-                LirType::Array(n, elem) => {
-                    let elem_size = elem.layout().size() as u64;
-                    self.lower(base, dest);
-                    dest.load(self, bytecode::Type::UInt64);
-                    self.push_inst(Inst::PushInt(*n as u64 * elem_size, bytecode::Type::UInt64));
-                    self.push_inst(Inst::CapOffset);
-                    dest.add_offset(8).store(self);
-                }
-                _ => panic!(),
-            },
-            _ => panic!(),
-        }
     }
 
     /// Creates a new empty basic block and returns its id.

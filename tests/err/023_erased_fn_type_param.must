@@ -6,15 +6,8 @@
 
 extern fn printf(s: &u8, n: i64)
 
-type typeinfo[T] = .{ size: u64, align: u64 }
-static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
-
-fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
-    (slice.end - slice.start) / ti.size
-}
-
-fn slice_len[T](x: []mut T, ~ti: typeinfo[T]) -> u64 {
-    len(x)
+fn slice_len[T](x: []mut T) -> u64 {
+    x.end - x.start
 }
 
 # T by value in a generic function type: its layout would matter.
@@ -33,7 +26,7 @@ fn bad_dup(f: fn[T, T]([]mut T) -> u64) -> u64 {
 }
 
 # Instantiating `slice_len` gives `fn([]mut i64) -> u64`, not `-> i64`.
-fn wrong_ret(f: fn([]mut i64, ~typeinfo[i64]) -> i64, x: []mut i64, ~ti: typeinfo[i64]) -> i64 {
+fn wrong_ret(f: fn([]mut i64) -> i64, x: []mut i64) -> i64 {
     f(x)
 }
 

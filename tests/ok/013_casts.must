@@ -2,13 +2,7 @@
 # One-element pointers (`&T` / `&mut T`) are plain pointers (issue #40),
 # `&s[0]` takes the address of a slice element, and `*p` dereferences a
 # one-element pointer.
-
-type typeinfo[T] = .{ size: u64, align: u64 }
-static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
-
-fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
-    (slice.end - slice.start) / ti.size
-}
+module common
 
 extern fn printf(s: &u8, n: i64)
 

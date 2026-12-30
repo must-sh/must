@@ -5,18 +5,18 @@
 use crate::{bytecode, eval, lir};
 
 /// Serializes a typed static value into bytes and relocations.
-pub fn serialize_static(value: &eval::Value) -> Result<bytecode::StaticData, String> {
+pub fn serialize_static(value: &eval::Value) -> bytecode::StaticData {
     let mut serializer = Serializer {
         bytes: vec![0u8; value.tp.size()],
         relocs: Vec::new(),
     };
-    serializer.write_value(value, 0)?;
-    Ok(bytecode::StaticData {
+    serializer.write_value(value, 0);
+    bytecode::StaticData {
         bytes: serializer.bytes,
         relocs: serializer.relocs,
         align: value.tp.align(),
         display: value.to_string(),
-    })
+    }
 }
 
 struct Serializer {
@@ -25,34 +25,21 @@ struct Serializer {
 }
 
 impl Serializer {
-    fn write_value(&mut self, value: &eval::Value, offset: usize) -> Result<(), String> {
+    fn write_value(&mut self, value: &eval::Value, offset: usize) {
         match &value.kind {
-            eval::ValueKind::Int(v) => {
-                self.write_int(*v as u128, value.tp.size(), offset);
-                Ok(())
-            }
-            eval::ValueKind::UInt(v) => {
-                self.write_int(*v, value.tp.size(), offset);
-                Ok(())
-            }
-            eval::ValueKind::Float(v) => {
-                self.write_float(*v, &value.tp, offset);
-                Ok(())
-            }
-            eval::ValueKind::Bool(b) => {
-                self.bytes[offset] = *b as u8;
-                Ok(())
-            }
-            eval::ValueKind::Unit => Ok(()),
+            eval::ValueKind::Int(v) => self.write_int(*v as u128, value.tp.size(), offset),
+            eval::ValueKind::UInt(v) => self.write_int(*v, value.tp.size(), offset),
+            eval::ValueKind::Float(v) => self.write_float(*v, &value.tp, offset),
+            eval::ValueKind::Bool(b) => self.bytes[offset] = *b as u8,
+            eval::ValueKind::Unit => {}
             eval::ValueKind::Struct(values) => {
                 let offsets = match value.tp.layout().fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => unreachable!("struct layout is not a struct"),
                 };
                 for (i, value) in values.iter().enumerate() {
-                    self.write_value(value, offset + offsets[i].0 as usize)?;
+                    self.write_value(value, offset + offsets[i].0 as usize);
                 }
-                Ok(())
             }
             eval::ValueKind::Array(values) => {
                 let lir::LirType::Array(_, elem_tp) = &value.tp else {
@@ -60,15 +47,13 @@ impl Serializer {
                 };
                 let stride = elem_tp.size();
                 for (i, value) in values.iter().enumerate() {
-                    self.write_value(value, offset + i * stride)?;
+                    self.write_value(value, offset + i * stride);
                 }
-                Ok(())
             }
             eval::ValueKind::Slice { ptr, byte_len } => {
-                self.write_pointer(ptr, offset)?;
+                self.write_pointer(ptr, offset);
                 let end = eval::pointer_add_bytes(ptr, *byte_len);
-                self.write_pointer(&end, offset + 8)?;
-                Ok(())
+                self.write_pointer(&end, offset + 8);
             }
             eval::ValueKind::Ptr(ptr) => self.write_pointer(ptr, offset),
             eval::ValueKind::Fn(symbol) => {
@@ -77,12 +62,11 @@ impl Serializer {
                     symbol: symbol.clone(),
                     addend: 0,
                 });
-                Ok(())
             }
         }
     }
 
-    fn write_pointer(&mut self, ptr: &eval::Pointer, offset: usize) -> Result<(), String> {
+    fn write_pointer(&mut self, ptr: &eval::Pointer, offset: usize) {
         match ptr {
             eval::Pointer::Static {
                 symbol,
@@ -94,10 +78,9 @@ impl Serializer {
                     symbol: symbol.clone(),
                     addend: *ptr_offset as i64,
                 });
-                Ok(())
             }
             eval::Pointer::Local { .. } => {
-                Err("pointer to a local variable escapes the static initializer".into())
+                unreachable!("type checker rejected an escaping local pointer")
             }
         }
     }

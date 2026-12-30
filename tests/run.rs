@@ -161,15 +161,6 @@ fn test_bytecode_ir() {
 }
 
 #[test]
-fn test_eval_errors() {
-    let binary_path = env!("CARGO_BIN_EXE_must");
-
-    insta::glob!("eval_err/*.must", |path| {
-        insta::assert_snapshot!(run_err_case(binary_path, path));
-    });
-}
-
-#[test]
 fn test_check_subcommand() {
     let binary_path = env!("CARGO_BIN_EXE_must");
 

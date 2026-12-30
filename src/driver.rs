@@ -211,7 +211,7 @@ pub fn type_check_func<'db>(
     let module = loader
         .module_for_source(db, source)
         .expect("function's module is loaded");
-    let mut env: tp::Env = tp::Env::new(db, loader, module, source);
+    let mut env: tp::Env = tp::Env::new(db, loader, module, source, false);
     let params = func.params(db);
     // Report duplicate type parameters, mirroring the check for type
     // definitions.
@@ -361,10 +361,10 @@ pub fn type_check_static<'db>(
         &mut vec![],
         &[],
     );
-    let mut env: tp::Env = tp::Env::new(db, loader, module, source);
-    env.set_in_static(true);
+    let mut env: tp::Env = tp::Env::new(db, loader, module, source, true);
     let checked = env.infer_expr(value, Some(resolved));
     let value = env.finish_expr(checked.expr);
+    tp::check_static_escapes(db, loader, source, &value);
     hir::StaticDef {
         name,
         is_mut,
@@ -459,8 +459,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                     let symbol = id.qualified.text(db).clone();
                     let lir = lir::lower_expr(db, loader, &hir_static.value);
                     let value = eval::eval_expr(db, loader, &lir);
-                    let data = serialize::serialize_static(&value)
-                        .map_err(|e| format!("static `{symbol}`: {e}"))?;
+                    let data = serialize::serialize_static(&value);
                     let linkage = if is_root {
                         bytecode::Linkage::Export
                     } else {

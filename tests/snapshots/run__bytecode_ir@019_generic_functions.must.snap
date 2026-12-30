@@ -6,6 +6,59 @@ input_file: tests/ok/019_generic_functions.must
 COMPILER EXIT CODE: 0
 
 --- COMPILER STDOUT ---
+fn "common::len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
+  var $4: u64
+  var $5: u64
+  var $6: u64
+  block 0:
+    set $0 +0
+    set $1 +0
+    addr $4 +0
+    addr $1 +8
+    memcpy 8, 8
+    addr $5 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $4 +0 u64
+    get $5 +0 u64
+    sub u64
+    set $3 +0
+    addr $6 +0
+    addr $0 +0
+    memcpy 8, 8
+    get $3 +0 u64
+    get $6 +0 u64
+    div u64
+    set $2 +0
+    get $2 +0 u64
+    ret
+fn "common::slice_len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    set $1 +0
+    addr $3 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $3 +0 i128
+    addr $4 +0
+    addr $0 +0
+    memcpy 16, 8
+    get $4 +0 i128
+    call "common::len"
+    set $2 +0
+    get $2 +0 u64
+    ret
 fn "double":
   sig: fn(i64) -> i64
   var $0: i64
@@ -69,38 +122,7 @@ fn "inner":
     addr $0 +0
     memcpy 16, 8
     get $4 +0 i128
-    call "slice_len"
-    set $2 +0
-    get $2 +0 u64
-    ret
-fn "len":
-  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
-  var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: u64
-  var $3: u64
-  var $4: u64
-  var $5: u64
-  var $6: u64
-  block 0:
-    set $0 +0
-    set $1 +0
-    addr $4 +0
-    addr $1 +8
-    memcpy 8, 8
-    addr $5 +0
-    addr $1 +0
-    memcpy 8, 8
-    get $4 +0 u64
-    get $5 +0 u64
-    sub u64
-    set $3 +0
-    addr $6 +0
-    addr $0 +0
-    memcpy 8, 8
-    get $3 +0 u64
-    get $6 +0 u64
-    div u64
+    call "common::slice_len"
     set $2 +0
     get $2 +0 u64
     ret
@@ -219,7 +241,7 @@ fn "main":
     capoffset
     set $10 +8
     get $10 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $12 +0
     addr $11 +0
     get $12 +0 u64
@@ -227,7 +249,7 @@ fn "main":
     capoffset
     memcpy 16, 8
     get $11 +0 i128
-    call "slice_len"
+    call "common::slice_len"
     set $9 +0
     get $9 +0 u64
     cast u64 -> i64
@@ -245,7 +267,7 @@ fn "main":
     capoffset
     set $17 +8
     get $17 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $19 +0
     addr $18 +0
     get $19 +0 u64
@@ -253,7 +275,7 @@ fn "main":
     capoffset
     memcpy 16, 8
     get $18 +0 i128
-    call "slice_len"
+    call "common::slice_len"
     set $16 +0
     get $16 +0 u64
     cast u64 -> i64
@@ -274,7 +296,7 @@ fn "main":
     call "wrap"
     set $24 +0
     get $24 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $27 +0
     addr $26 +0
     get $27 +0 u64
@@ -282,7 +304,7 @@ fn "main":
     capoffset
     memcpy 16, 8
     get $26 +0 i128
-    call "slice_len"
+    call "common::slice_len"
     set $23 +0
     get $23 +0 u64
     cast u64 -> i64
@@ -311,7 +333,7 @@ fn "main":
     capoffset
     set $34 +8
     get $34 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $36 +0
     addr $35 +0
     get $36 +0 u64
@@ -319,7 +341,7 @@ fn "main":
     capoffset
     memcpy 16, 8
     get $35 +0 i128
-    global "TI_U8"
+    global "common::TI_U8"
     set $38 +0
     addr $37 +0
     get $38 +0 u64
@@ -352,7 +374,7 @@ fn "main":
     capoffset
     set $44 +8
     get $44 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $46 +0
     addr $45 +0
     get $46 +0 u64
@@ -360,7 +382,7 @@ fn "main":
     capoffset
     memcpy 16, 8
     get $45 +0 i128
-    global "TI_U8"
+    global "common::TI_U8"
     set $48 +0
     addr $47 +0
     get $48 +0 u64
@@ -386,7 +408,7 @@ fn "main":
     capoffset
     set $53 +8
     get $53 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $55 +0
     addr $54 +0
     get $55 +0 u64
@@ -509,7 +531,7 @@ fn "outer":
     addr $1 +0
     memcpy 16, 8
     get $7 +0 i128
-    call "slice_len"
+    call "common::slice_len"
     set $5 +0
     addr $9 +0
     addr $2 +0
@@ -519,7 +541,7 @@ fn "outer":
     addr $0 +0
     memcpy 16, 8
     get $10 +0 i128
-    call "slice_len"
+    call "common::slice_len"
     set $8 +0
     get $5 +0 u64
     get $8 +0 u64
@@ -537,28 +559,6 @@ fn "phantom":
     addr $0 +0
     memcpy 8, 8
     get $1 +0 u64
-    ret
-fn "slice_len":
-  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
-  var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: u64
-  var $3: {+0: u64, +8: u64} (size 16, align 8)
-  var $4: {+0: u64, +8: u64} (size 16, align 8)
-  block 0:
-    set $0 +0
-    set $1 +0
-    addr $3 +0
-    addr $1 +0
-    memcpy 16, 8
-    get $3 +0 i128
-    addr $4 +0
-    addr $0 +0
-    memcpy 16, 8
-    get $4 +0 i128
-    call "len"
-    set $2 +0
-    get $2 +0 u64
     ret
 fn "triple":
   sig: fn(i64) -> i64
@@ -591,7 +591,7 @@ fn "wrap":
     get $1 +0 i128
     ret
 extern "printf": fn(u64, i64) -> ()
-static "TI_I64" = <16 bytes>
-static "TI_U8" = <16 bytes>
+static "common::TI_I64" = <16 bytes>
+static "common::TI_U8" = <16 bytes>
 
 --- COMPILER STDERR ---

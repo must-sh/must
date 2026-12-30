@@ -5,16 +5,10 @@
 # compiled once, with no per-instantiation code — so a type parameter may
 # only appear where its layout does not matter, e.g. inside a slice (see
 # err/012 for the rejected forms).
+module common
+
 # A phantom type parameter: `U64[T]` is just `u64` underneath.
 type U64[T] = u64
-
-type typeinfo[T] = .{ size: u64, align: u64 }
-static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
-static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
-
-fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
-    (slice.end - slice.start) / ti.size
-}
 
 extern fn printf(s: &u8, n: i64)
 
@@ -26,21 +20,17 @@ fn triple(x: i64) -> i64 {
     x * 3
 }
 
-fn slice_len[T](x: []mut T, ~ti: typeinfo[T]) -> u64 {
-    len(x)
-}
-
 fn wrap[T](x: []mut T) -> []mut T {
     x
 }
 
 # A generic function may forward its own parameters to another generic one.
-fn outer[T, U](x: []mut T, y: []mut U, ~ti_t: typeinfo[T], ~ti_u: typeinfo[U]) -> u64 {
+fn outer[T, U](x: []mut T, y: []mut U, ~ti_t: common::typeinfo[T], ~ti_u: common::typeinfo[U]) -> u64 {
     slice_len::[T](x) + slice_len::[U](y)
 }
 
 # ...or let the calls infer them from this function's own parameters.
-fn inner[T](x: []mut T, ~ti: typeinfo[T]) -> u64 {
+fn inner[T](x: []mut T, ~ti: common::typeinfo[T]) -> u64 {
     slice_len(x)
 }
 

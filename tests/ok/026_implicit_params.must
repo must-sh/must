@@ -8,15 +8,9 @@
 # passed explicitly as `~name = value`. Unnamed parameters (`_: T` or
 # `~_: T`) are still bound under a synthetic name and can be resolved as
 # implicits inside the function body.
+module common
+
 extern fn printf(s: &u8, n: i64)
-
-type typeinfo[T] = .{ size: u64, align: u64 }
-static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
-static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
-
-fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
-    (slice.end - slice.start) / ti.size
-}
 
 type inner_box = .{ x: i64, y: bool }
 type outer_box = .{ inner: inner_box, z: bool }
@@ -150,11 +144,11 @@ fn read_field(~x: i64) -> i64 {
 }
 
 # --- a generic function type with an implicit parameter ---
-fn slice_len_implicit[T](~x: []mut T, ~ti: typeinfo[T]) -> u64 {
+fn slice_len_implicit[T](~x: []mut T, ~ti: common::typeinfo[T]) -> u64 {
     len(x)
 }
 
-fn call_generic(f: fn[T](~[]mut T, ~typeinfo[T]) -> u64, ~ti: typeinfo[i64]) -> u64 {
+fn call_generic(f: fn[T](~[]mut T, ~common::typeinfo[T]) -> u64, ~ti: common::typeinfo[i64]) -> u64 {
     let mut arr = [1, 2] in
     let r = arr[] in
     f()

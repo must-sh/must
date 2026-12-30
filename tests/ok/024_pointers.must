@@ -3,15 +3,10 @@
 # `&[]T` / `&mut []T` (a reference to the slice header, distinct from the
 # slice itself). Taking the address of a whole array yields `&[N]T`, which
 # can be cast explicitly to `[]T` with `as`.
+module common
+
 type Point = .{ x: i64, y: i64 }
 type SlicePair = .{ a: []i64, b: i64 }
-
-type typeinfo[T] = .{ size: u64, align: u64 }
-static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
-
-fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
-    (slice.end - slice.start) / ti.size
-}
 
 extern fn printf(s: &u8, n: i64)
 

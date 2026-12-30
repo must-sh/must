@@ -6,7 +6,7 @@ input_file: tests/ok/005_merge_sort.must
 COMPILER EXIT CODE: 0
 
 --- COMPILER STDOUT ---
-fn "len":
+fn "common::len":
   sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
   var $0: {+0: u64, +8: u64} (size 16, align 8)
   var $1: {+0: u64, +8: u64} (size 16, align 8)
@@ -34,6 +34,28 @@ fn "len":
     get $3 +0 u64
     get $6 +0 u64
     div u64
+    set $2 +0
+    get $2 +0 u64
+    ret
+fn "common::slice_len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: {+0: u64, +8: u64} (size 16, align 8)
+  block 0:
+    set $0 +0
+    set $1 +0
+    addr $3 +0
+    addr $1 +0
+    memcpy 16, 8
+    get $3 +0 i128
+    addr $4 +0
+    addr $0 +0
+    memcpy 16, 8
+    get $4 +0 i128
+    call "common::len"
     set $2 +0
     get $2 +0 u64
     ret
@@ -304,7 +326,7 @@ fn "sort":
     addr $1 +0
     memcpy 16, 8
     get $4 +0 i128
-    global "TI_I64"
+    global "common::TI_I64"
     set $6 +0
     addr $5 +0
     get $6 +0 u64
@@ -312,7 +334,7 @@ fn "sort":
     capoffset
     memcpy 16, 8
     get $5 +0 i128
-    call "len"
+    call "common::len"
     set $3 +0
     addr $8 +0
     addr $3 +0
@@ -781,6 +803,7 @@ fn "sort":
   block 18:
     jmp blk3
 extern "printf": fn(u64, i64) -> ()
-static "TI_I64" = <16 bytes>
+static "common::TI_I64" = <16 bytes>
+static "common::TI_U8" = <16 bytes>
 
 --- COMPILER STDERR ---

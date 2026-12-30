@@ -533,7 +533,8 @@ impl<'a> Evaluator<'a> {
                 let value = self.eval(expr);
                 ValueKind::Array(vec![value; *n])
             }
-            LirExprKind::Index(base, idx) => return self.eval_index(base, idx.as_deref(), &e.tp),
+            LirExprKind::Index(base, idx) => return self.eval_index(base, idx, &e.tp),
+            LirExprKind::IndexAll(base) => return self.eval_index_all(base, &e.tp),
             LirExprKind::Cast(expr) => return self.eval_cast(expr, &e.tp),
             LirExprKind::Call { .. } | LirExprKind::CallDynamic { .. } => {
                 unreachable!("function call in static initializer")
@@ -806,10 +807,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_index(&mut self, base: &LirExpr, idx: Option<&LirExpr>, result_tp: &LirType) -> Value {
-        let Some(idx) = idx else {
-            return self.eval_index_all(base, result_tp);
-        };
+    fn eval_index(&mut self, base: &LirExpr, idx: &LirExpr, result_tp: &LirType) -> Value {
         let idx_value = self.eval(idx);
         if matches!(idx.tp, LirType::Struct(_)) {
             return self.eval_slice(base, &idx_value, result_tp);
@@ -947,9 +945,6 @@ impl<'a> Evaluator<'a> {
                 Some(place.push(Access::Field(*index), delta))
             }
             LirExprKind::Index(base, idx) => {
-                let Some(idx) = idx else {
-                    return None;
-                };
                 if matches!(idx.tp, LirType::Struct(_)) {
                     return None;
                 }
