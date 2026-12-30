@@ -1,0 +1,3 @@
+# Mutual recursion between static initializers is a cycle.
+static X: i32 = Y
+static Y: i32 = X
