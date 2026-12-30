@@ -6,16 +6,17 @@
 //! checking produces typed HIR ([`crate::hir`]), which the lowerer then walks
 //! to emit one flat program keyed by symbol name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use salsa::{Accumulator, Database};
 
 use crate::{
     ast, bytecode,
     diagnostic::Diagnostic,
-    eval, hir, input, lowerer,
+    eval, hir, input, lir, lowerer,
     module::{DefId, ModuleId, ModuleLoader},
-    resolve, tp,
+    resolve,
+    tp::{self, VarRef},
 };
 
 /// Type-checks every module reachable from the root.
@@ -52,6 +53,148 @@ pub fn type_check(db: &dyn Database, loader: ModuleLoader) {
                 }
             }
         }
+    }
+
+    check_static_cycles(db, loader);
+}
+
+/// Reports cycles in static initializers (e.g. `static A: i64 = B` and
+/// `static B: i64 = A`).
+fn check_static_cycles(db: &dyn Database, loader: ModuleLoader) {
+    let mut statics: Vec<(DefId, ast::StaticDef, hir::StaticDef)> = vec![];
+    for i in 0..loader.module_count(db) {
+        let module = ModuleId(i as u32);
+        let source = loader.source(db, module);
+        let file = input::parse_file(db, source);
+        for def in file.defs(db) {
+            if let ast::Def::Static { def, is_pub } = def {
+                let hir = type_check_static(db, loader, module, def, is_pub).clone();
+                let id = DefId::new(db, loader, module, hir.name);
+                statics.push((id, def, hir));
+            }
+        }
+    }
+    let mut defs: HashMap<DefId, ast::StaticDef> = HashMap::new();
+    let mut adj: HashMap<DefId, Vec<DefId>> = HashMap::new();
+    for (id, def, hir) in &statics {
+        defs.insert(*id, *def);
+        let mut refs = vec![];
+        collect_static_refs(db, loader, &hir.value, &mut refs);
+        adj.insert(*id, refs);
+    }
+    let mut visited: HashSet<DefId> = HashSet::new();
+    let mut stack: Vec<DefId> = vec![];
+    for (id, _, _) in &statics {
+        if !visited.contains(id) {
+            dfs_static_cycle(db, *id, &adj, &defs, &mut visited, &mut stack);
+        }
+    }
+}
+
+fn dfs_static_cycle<'a>(
+    db: &dyn Database,
+    id: DefId<'a>,
+    adj: &HashMap<DefId<'a>, Vec<DefId<'a>>>,
+    defs: &HashMap<DefId<'a>, ast::StaticDef<'a>>,
+    visited: &mut HashSet<DefId<'a>>,
+    stack: &mut Vec<DefId<'a>>,
+) {
+    if stack.contains(&id) {
+        if let Some(def) = defs.get(&id) {
+            Diagnostic::cyclic_static(db, def.span(db), def.name(db), def.sf(db)).accumulate(db);
+        }
+        return;
+    }
+    if !visited.insert(id) {
+        return;
+    }
+    stack.push(id);
+    if let Some(nexts) = adj.get(&id) {
+        for next in nexts {
+            dfs_static_cycle(db, *next, adj, defs, visited, stack);
+        }
+    }
+    stack.pop();
+}
+
+fn collect_static_refs<'a>(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    e: &hir::Expr<'a>,
+    out: &mut Vec<DefId<'a>>,
+) {
+    match &e.kind {
+        hir::ExprKind::Var(VarRef::Global(id)) => {
+            if matches!(
+                resolve::value_by_id(db, loader, *id),
+                Some(resolve::ValueItem::Static { .. })
+            ) {
+                out.push(*id);
+            }
+        }
+        hir::ExprKind::Binop(_, a, b) => {
+            collect_static_refs(db, loader, a, out);
+            collect_static_refs(db, loader, b, out);
+        }
+        hir::ExprKind::Unop(_, a) | hir::ExprKind::AddressOf(a) | hir::ExprKind::Deref(a) => {
+            collect_static_refs(db, loader, a, out);
+        }
+        hir::ExprKind::Let(_, init, body) => {
+            collect_static_refs(db, loader, init, out);
+            collect_static_refs(db, loader, body, out);
+        }
+        hir::ExprKind::Call { callee, args, .. } => {
+            collect_static_refs(db, loader, callee, out);
+            for arg in args {
+                collect_static_refs(db, loader, &arg.expr, out);
+            }
+        }
+        hir::ExprKind::If(cond, th, el) => {
+            collect_static_refs(db, loader, cond, out);
+            collect_static_refs(db, loader, th, out);
+            if let Some(el) = el {
+                collect_static_refs(db, loader, el, out);
+            }
+        }
+        hir::ExprKind::While(cond, body) => {
+            collect_static_refs(db, loader, cond, out);
+            collect_static_refs(db, loader, body, out);
+        }
+        hir::ExprKind::Assign(a, b) | hir::ExprKind::Seq(a, b) | hir::ExprKind::Index(a, b) => {
+            collect_static_refs(db, loader, a, out);
+            collect_static_refs(db, loader, b, out);
+        }
+        hir::ExprKind::Range(a, b) => {
+            collect_static_refs(db, loader, a, out);
+            collect_static_refs(db, loader, b, out);
+        }
+        hir::ExprKind::Tuple(exprs) | hir::ExprKind::Array(exprs) => {
+            for e in exprs {
+                collect_static_refs(db, loader, e, out);
+            }
+        }
+        hir::ExprKind::Struct(fields) => {
+            for (_, e) in fields {
+                collect_static_refs(db, loader, e, out);
+            }
+        }
+        hir::ExprKind::Variant { payload, .. } => collect_static_refs(db, loader, payload, out),
+        hir::ExprKind::Field { base, .. } => collect_static_refs(db, loader, base, out),
+        hir::ExprKind::ArrayRepeat(e, _) => collect_static_refs(db, loader, e, out),
+        hir::ExprKind::Cast { expr, .. } => collect_static_refs(db, loader, expr, out),
+        hir::ExprKind::Match { scrutinee, arms } => {
+            collect_static_refs(db, loader, scrutinee, out);
+            for arm in arms {
+                collect_static_refs(db, loader, &arm.body, out);
+            }
+        }
+        hir::ExprKind::Int(_)
+        | hir::ExprKind::Float(_)
+        | hir::ExprKind::Bool(_)
+        | hir::ExprKind::Char(_)
+        | hir::ExprKind::Str(_)
+        | hir::ExprKind::Var(VarRef::Local(_))
+        | hir::ExprKind::Error => {}
     }
 }
 
@@ -299,9 +442,9 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                     let hir_static = type_check_static(db, loader, module, def, is_pub);
                     let id = DefId::new(db, loader, module, hir_static.name);
                     let symbol = id.qualified.text(db).clone();
-                    let value = eval::eval_expr(db, loader, &hir_static.value)
-                        .map_err(|e| format!("static `{symbol}`: {e}"))?;
-                    let data = lowerer::serialize_static(db, loader, &symbol, &value)
+                    let lir = lir::lower_expr(db, loader, &hir_static.value);
+                    let value = eval::eval_expr(db, loader, &lir);
+                    let data = lowerer::serialize_static(&value)
                         .map_err(|e| format!("static `{symbol}`: {e}"))?;
                     let linkage = if is_root {
                         bytecode::Linkage::Export

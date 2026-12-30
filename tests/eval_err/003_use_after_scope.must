@@ -1,2 +1,0 @@
-# A pointer to a local cannot be dereferenced after the local's scope ends.
-static X: i64 = let mut p = &0 in let z = (let y = 1 in p = &y) in *p

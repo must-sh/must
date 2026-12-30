@@ -815,6 +815,19 @@ fn place_root<'a>(e: &hir::Expr<'a>) -> Option<VarRef<'a>> {
     }
 }
 
+/// Whether `e` is a place expression (a variable, field, element, or deref),
+/// as opposed to a temporary value.
+fn is_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database) -> bool {
+    match &e.kind {
+        hir::ExprKind::Var(_) | hir::ExprKind::Deref(_) => true,
+        hir::ExprKind::Field { base, .. } => is_place(base, db),
+        hir::ExprKind::Index(base, idx) => {
+            !matches!(idx.tp.data(db), TypeData::Range) && is_place(base, db)
+        }
+        _ => false,
+    }
+}
+
 /// Where an implicit argument resolved to (issue #45): a variable in scope,
 /// or a chain of field projections from one (e.g. `x.y.z`).
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
@@ -2299,6 +2312,13 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(inner) => {
                 let inner = self.infer_expr(inner, None);
+                if self.in_static && !is_place(&inner.expr, db) {
+                    self.emit(Diagnostic::temporary_address_in_static(
+                        db,
+                        span,
+                        self.source,
+                    ));
+                }
                 // `&e` takes the address of `e`, yielding `&T` / `&mut T`.
                 // This applies uniformly to slices (`&[]T` is a reference
                 // to the slice header, distinct from `[]T`), whole arrays
@@ -2642,6 +2662,16 @@ impl<'a> Env<'a> {
                         (TypeData::error(db), true)
                     }
                 };
+                if self.in_static
+                    && matches!(idx.tp.data(db), TypeData::Range)
+                    && !is_place(&base.expr, db)
+                {
+                    self.emit(Diagnostic::temporary_address_in_static(
+                        db,
+                        span,
+                        self.source,
+                    ));
+                }
                 (
                     tp,
                     is_mut,
@@ -2761,6 +2791,17 @@ impl<'a> Env<'a> {
                         TypeData::error(db)
                     }
                 };
+                if self.in_static
+                    && matches!(from.data(db), TypeData::Array(..))
+                    && matches!(to.data(db), TypeData::Slice(..))
+                    && !is_place(&inner.expr, db)
+                {
+                    self.emit(Diagnostic::temporary_address_in_static(
+                        db,
+                        span,
+                        self.source,
+                    ));
+                }
                 (
                     result,
                     false,

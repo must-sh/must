@@ -73,9 +73,11 @@ static ELEM_PTR: &i64 = &ARR[2]
 static ELEM_VIA_PTR: i64 = *ELEM_PTR
 
 # --- slices in statics ---
-static MSG: []u8 = "hi" as []u8
-static MSG_LEN: u64 = MSG.len
-static MSG_FIRST: u8 = MSG[0]
+static BYTES: [3]u8 = [104, 105, 0]
+static BYTES_SLICE: []u8 = &BYTES as []u8
+static BYTES_FIRST: u8 = BYTES_SLICE[0]
+static BYTES_SECOND_PTR: &u8 = &BYTES_SLICE[1]
+static BYTES_SECOND: u8 = *BYTES_SECOND_PTR
 static SUB: []i64 = ARR[1..3]
 static SUB_FIRST: i64 = SUB[0]
 static SUB_LEN: u64 = SUB.len
@@ -87,8 +89,6 @@ static STRUCT_SLICE: []i64 = .{ ptr = &ARR[0], len = 2 } as []i64
 static STRUCT_SLICE_SECOND: i64 = STRUCT_SLICE[1]
 static SUB_ELEM_PTR: &i64 = &SUB[1]
 static SUB_ELEM_VAL: i64 = *SUB_ELEM_PTR
-static MSG_SECOND_PTR: &u8 = &MSG[1]
-static MSG_SECOND: u8 = *MSG_SECOND_PTR
 static PAIR_PTR: &Pair = &PAIR
 static PAIR_PTR_A: i64 = (*PAIR_PTR).a
 
@@ -104,16 +104,8 @@ static LOCAL_ARR_PTR: i64 = let mut a = [1, 2, 3] in
     *p = 20;
     a[0] + a[1] + a[2]
 
-# --- temporaries promoted to the static's extra data ---
-static TEMP_SLICE: []i64 = [1, 2, 3] as []i64
-static TEMP_SLICE_SECOND: i64 = TEMP_SLICE[1]
-static TEMP_PTR: &i64 = &42
-static TEMP_PTR_VAL: i64 = *TEMP_PTR
-
-# --- pointer arithmetic on slice pointers ---
-static MSG_PTR: u64 = MSG.ptr
-static MSG_PTR_PLUS: u64 = MSG.ptr + 1
-static MSG_PTR_DIFF: u64 = MSG.ptr - MSG.ptr
+# --- temporaries are not allowed to have their address taken ---
+# (see tests/err/034_static_temporary.must)
 
 fn main() -> i64 {
     let fmt = ("%d\n" as []u8).ptr in
@@ -141,23 +133,18 @@ fn main() -> i64 {
     printf(fmt, BASE_VIA_PTR); # 7
     printf(fmt, FIELD_VIA_PTR); # 4
     printf(fmt, ELEM_VIA_PTR); # 30
-    printf(fmt, MSG_LEN as i64); # 3 (includes the trailing NUL)
-    printf(fmt, MSG_FIRST as i64); # 104 ('h')
+    printf(fmt, BYTES_FIRST as i64); # 104 ('h')
     printf(fmt, SUB_FIRST); # 20
     printf(fmt, SUB_LEN as i64); # 2
     printf(fmt, REF_SLICE_LAST); # 40
     printf(fmt, SUB2_FIRST); # 20
     printf(fmt, STRUCT_SLICE_SECOND); # 20
     printf(fmt, SUB_ELEM_VAL); # 30
-    printf(fmt, MSG_SECOND as i64); # 105 ('i')
+    printf(fmt, BYTES_SECOND as i64); # 105 ('i')
     printf(fmt, PAIR_PTR_A); # 3
     printf(fmt, LOCAL_PTR); # 13
     printf(fmt, LOCAL_PTR_READ); # 42
     printf(fmt, LOCAL_FIELD_PTR); # 12
     printf(fmt, LOCAL_ARR_PTR); # 24
-    printf(fmt, TEMP_SLICE_SECOND); # 2
-    printf(fmt, TEMP_PTR_VAL); # 42
-    printf(fmt, MSG_PTR_DIFF as i64); # 0
-    printf(fmt, MSG_PTR_PLUS as i64 - MSG_PTR as i64); # 1
     0
 }

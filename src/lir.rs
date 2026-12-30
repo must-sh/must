@@ -1,0 +1,500 @@
+//! A simplified typed intermediate representation for constant evaluation.
+//!
+//! HIR carries rich types (named types, generic instantiations, inference
+//! variables) and high-level constructs (implicit arguments, TDNR, field
+//! names). The LIR resolves all of that: types are concrete and structural,
+//! field accesses use indices, locals use unique indices, and calls are
+//! absent (static initializers cannot call functions).
+
+use std::collections::HashMap;
+
+use salsa::Database;
+
+use crate::{
+    ast::Ident,
+    bytecode::{self, Type as PrimType},
+    common::{Binop, Unop},
+    hir,
+    module::ModuleLoader,
+    resolve::{self, ValueItem},
+    tp::{self, TypeData, TypeId, VarRef},
+};
+
+/// A concrete integer type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntType {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+}
+
+impl IntType {
+    pub fn is_signed(self) -> bool {
+        matches!(
+            self,
+            IntType::I8 | IntType::I16 | IntType::I32 | IntType::I64 | IntType::I128
+        )
+    }
+
+    pub fn size(self) -> usize {
+        match self {
+            IntType::I8 | IntType::U8 => 1,
+            IntType::I16 | IntType::U16 => 2,
+            IntType::I32 | IntType::U32 => 4,
+            IntType::I64 | IntType::U64 => 8,
+            IntType::I128 | IntType::U128 => 16,
+        }
+    }
+
+    /// Truncates `value` to this type's width and sign-extends signed types.
+    pub fn wrap_i128(self, value: i128) -> i128 {
+        let size = self.size();
+        let bits = value as u128;
+        let bits = if size >= 16 {
+            bits
+        } else {
+            bits & ((1u128 << (size * 8)) - 1)
+        };
+        if self.is_signed() && size < 16 {
+            let shift = 128 - size * 8;
+            ((bits << shift) as i128) >> shift
+        } else {
+            bits as i128
+        }
+    }
+
+    /// Truncates `value` to this type's width.
+    pub fn wrap_u128(self, value: u128) -> u128 {
+        let size = self.size();
+        if size >= 16 {
+            value
+        } else {
+            value & ((1u128 << (size * 8)) - 1)
+        }
+    }
+
+    pub fn to_bytecode(self) -> PrimType {
+        match self {
+            IntType::I8 => PrimType::Int8,
+            IntType::I16 => PrimType::Int16,
+            IntType::I32 => PrimType::Int32,
+            IntType::I64 => PrimType::Int64,
+            IntType::I128 => PrimType::Int128,
+            IntType::U8 => PrimType::UInt8,
+            IntType::U16 => PrimType::UInt16,
+            IntType::U32 => PrimType::UInt32,
+            IntType::U64 => PrimType::UInt64,
+            IntType::U128 => PrimType::UInt128,
+        }
+    }
+}
+
+/// A concrete floating-point type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatType {
+    F32,
+    F64,
+}
+
+impl FloatType {
+    pub fn size(self) -> usize {
+        match self {
+            FloatType::F32 => 4,
+            FloatType::F64 => 8,
+        }
+    }
+
+    pub fn to_bytecode(self) -> PrimType {
+        match self {
+            FloatType::F32 => PrimType::Float32,
+            FloatType::F64 => PrimType::Float64,
+        }
+    }
+}
+
+/// A concrete, structural type: no named types, generics, or inference
+/// variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LirType {
+    Int(IntType),
+    Float(FloatType),
+    Bool,
+    Unit,
+    Struct(Vec<LirType>),
+    Array(usize, Box<LirType>),
+    Variant(Vec<LirType>),
+    Slice(Box<LirType>),
+    Ref(Box<LirType>),
+    Fn(Vec<LirType>, Box<LirType>),
+    Range,
+}
+
+impl LirType {
+    /// The memory layout of this type.
+    pub fn layout(&self) -> bytecode::Layout {
+        match self {
+            LirType::Int(tp) => bytecode::Layout::primitive(tp.to_bytecode()),
+            LirType::Float(tp) => bytecode::Layout::primitive(tp.to_bytecode()),
+            LirType::Bool => bytecode::Layout::primitive(PrimType::Bool),
+            LirType::Unit => bytecode::Layout::strct(&[]),
+            LirType::Struct(fields) => {
+                bytecode::Layout::strct(&fields.iter().map(|tp| tp.layout()).collect::<Vec<_>>())
+            }
+            LirType::Array(n, elem) => bytecode::Layout::array(*n, elem.layout()),
+            LirType::Variant(alts) => {
+                let payload =
+                    bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>());
+                bytecode::Layout::strct(&[bytecode::Layout::primitive(PrimType::UInt64), payload])
+            }
+            LirType::Slice(_) => bytecode::Layout::strct(&[
+                bytecode::Layout::ptr(),
+                bytecode::Layout::primitive(PrimType::UInt64),
+            ]),
+            LirType::Ref(_) | LirType::Fn(..) => bytecode::Layout::ptr(),
+            LirType::Range => bytecode::Layout::strct(&[
+                bytecode::Layout::primitive(PrimType::UInt64),
+                bytecode::Layout::primitive(PrimType::UInt64),
+            ]),
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.layout().size()
+    }
+
+    pub fn align(&self) -> u32 {
+        self.layout().align()
+    }
+}
+
+/// A lowered expression with its concrete type.
+#[derive(Debug, Clone)]
+pub struct LirExpr {
+    pub kind: LirExprKind,
+    pub tp: LirType,
+}
+
+#[derive(Debug, Clone)]
+pub enum LirExprKind {
+    Int(u128),
+    Float(f64),
+    Bool(bool),
+    Char(u8),
+    Str(String),
+    Binop(Binop, Box<LirExpr>, Box<LirExpr>),
+    Unop(Unop, Box<LirExpr>),
+    Let(LirPat, Box<LirExpr>, Box<LirExpr>),
+    Var(LirVar),
+    If(Box<LirExpr>, Box<LirExpr>, Option<Box<LirExpr>>),
+    While(Box<LirExpr>, Box<LirExpr>),
+    Assign(Box<LirExpr>, Box<LirExpr>),
+    AddressOf(Box<LirExpr>),
+    Deref(Box<LirExpr>),
+    Tuple(Vec<LirExpr>),
+    Seq(Box<LirExpr>, Box<LirExpr>),
+    Struct(Vec<LirExpr>),
+    Variant {
+        tag: usize,
+        payload: Box<LirExpr>,
+    },
+    Field {
+        base: Box<LirExpr>,
+        index: usize,
+    },
+    Array(Vec<LirExpr>),
+    ArrayRepeat(Box<LirExpr>, usize),
+    Index(Box<LirExpr>, Box<LirExpr>),
+    Range(Box<LirExpr>, Box<LirExpr>),
+    Cast {
+        expr: Box<LirExpr>,
+        to: LirType,
+    },
+    Match {
+        scrutinee: Box<LirExpr>,
+        arms: Vec<LirMatchArm>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct LirMatchArm {
+    pub pat: LirPat,
+    pub body: LirExpr,
+}
+
+#[derive(Debug, Clone)]
+pub enum LirPat {
+    Wildcard,
+    Var(usize),
+    Tuple(Vec<LirPat>),
+    Variant {
+        tag: usize,
+        payload: Option<Box<LirPat>>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum LirVar {
+    Local(usize),
+    Static(String),
+    Fn(String),
+}
+
+/// Lowers a resolved type to a concrete LIR type.
+pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) -> LirType {
+    let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
+    match tp.data(db) {
+        TypeData::Primitive(prim) => match prim {
+            PrimType::Bool => LirType::Bool,
+            PrimType::Int8 => LirType::Int(IntType::I8),
+            PrimType::Int16 => LirType::Int(IntType::I16),
+            PrimType::Int32 => LirType::Int(IntType::I32),
+            PrimType::Int64 => LirType::Int(IntType::I64),
+            PrimType::Int128 => LirType::Int(IntType::I128),
+            PrimType::UInt8 => LirType::Int(IntType::U8),
+            PrimType::UInt16 => LirType::Int(IntType::U16),
+            PrimType::UInt32 => LirType::Int(IntType::U32),
+            PrimType::UInt64 => LirType::Int(IntType::U64),
+            PrimType::UInt128 => LirType::Int(IntType::U128),
+            PrimType::Float32 => LirType::Float(FloatType::F32),
+            PrimType::Float64 => LirType::Float(FloatType::F64),
+            other => unreachable!("unsupported primitive type in static initializer: {other:?}"),
+        },
+        TypeData::Tuple(tps) if tps.is_empty() => LirType::Unit,
+        TypeData::Tuple(tps) => LirType::Struct(
+            tps.into_iter()
+                .map(|tp| lower_type(db, loader, tp))
+                .collect(),
+        ),
+        TypeData::Struct(fields) => LirType::Struct(
+            fields
+                .into_iter()
+                .map(|(_, tp)| lower_type(db, loader, tp))
+                .collect(),
+        ),
+        TypeData::Variant(alts) => LirType::Variant(
+            alts.into_iter()
+                .map(|(_, tp)| lower_type(db, loader, tp))
+                .collect(),
+        ),
+        TypeData::Slice(elem, _) => LirType::Slice(Box::new(lower_type(db, loader, elem))),
+        TypeData::Ref(inner, _) => LirType::Ref(Box::new(lower_type(db, loader, inner))),
+        TypeData::Array(n, elem) => LirType::Array(n, Box::new(lower_type(db, loader, elem))),
+        TypeData::Fn(sig) => LirType::Fn(
+            sig.args
+                .into_iter()
+                .map(|tp| lower_type(db, loader, tp))
+                .collect(),
+            Box::new(lower_type(db, loader, sig.ret)),
+        ),
+        TypeData::Range => LirType::Range,
+        TypeData::Named(_) | TypeData::NamedApp(..) => {
+            unreachable!("expand_type resolves named types")
+        }
+        TypeData::Error | TypeData::Infer(_) | TypeData::Param(_) => {
+            unreachable!("invalid type in static initializer")
+        }
+    }
+}
+
+/// Lowers a type-checked expression to a LIR expression.
+pub fn lower_expr<'a>(db: &'a dyn Database, loader: ModuleLoader, e: &hir::Expr<'a>) -> LirExpr {
+    let mut lowerer = Lowerer {
+        db,
+        loader,
+        scopes: vec![HashMap::new()],
+        next_local: 0,
+    };
+    lowerer.lower_expr(e)
+}
+
+struct Lowerer<'a> {
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    scopes: Vec<HashMap<Ident<'a>, usize>>,
+    next_local: usize,
+}
+
+impl<'a> Lowerer<'a> {
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn lookup(&self, name: Ident<'a>) -> Option<usize> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name).copied())
+    }
+
+    fn lower_expr(&mut self, e: &hir::Expr<'a>) -> LirExpr {
+        let tp = lower_type(self.db, self.loader, e.tp);
+        let kind = match &e.kind {
+            hir::ExprKind::Int(n) => LirExprKind::Int(*n as u128),
+            hir::ExprKind::Float(s) => LirExprKind::Float(s.text(self.db).parse().unwrap()),
+            hir::ExprKind::Bool(b) => LirExprKind::Bool(*b),
+            hir::ExprKind::Char(c) => LirExprKind::Char(*c),
+            hir::ExprKind::Str(s) => LirExprKind::Str(s.text(self.db).clone()),
+            hir::ExprKind::Binop(op, e1, e2) => LirExprKind::Binop(
+                *op,
+                Box::new(self.lower_expr(e1)),
+                Box::new(self.lower_expr(e2)),
+            ),
+            hir::ExprKind::Unop(op, e1) => LirExprKind::Unop(*op, Box::new(self.lower_expr(e1))),
+            hir::ExprKind::Let(pat, init, body) => {
+                let init = self.lower_expr(init);
+                self.push_scope();
+                let pat = self.lower_pat(pat);
+                let body = self.lower_expr(body);
+                self.pop_scope();
+                LirExprKind::Let(pat, Box::new(init), Box::new(body))
+            }
+            hir::ExprKind::Var(var_ref) => LirExprKind::Var(self.lower_var(*var_ref)),
+            hir::ExprKind::Call { .. } => unreachable!("function call in static initializer"),
+            hir::ExprKind::If(cond, th, el) => LirExprKind::If(
+                Box::new(self.lower_expr(cond)),
+                Box::new(self.lower_expr(th)),
+                el.as_ref().map(|el| Box::new(self.lower_expr(el))),
+            ),
+            hir::ExprKind::While(cond, body) => LirExprKind::While(
+                Box::new(self.lower_expr(cond)),
+                Box::new(self.lower_expr(body)),
+            ),
+            hir::ExprKind::Assign(lhs, rhs) => LirExprKind::Assign(
+                Box::new(self.lower_expr(lhs)),
+                Box::new(self.lower_expr(rhs)),
+            ),
+            hir::ExprKind::AddressOf(inner) => {
+                LirExprKind::AddressOf(Box::new(self.lower_expr(inner)))
+            }
+            hir::ExprKind::Deref(inner) => LirExprKind::Deref(Box::new(self.lower_expr(inner))),
+            hir::ExprKind::Tuple(exprs) => {
+                LirExprKind::Tuple(exprs.iter().map(|e| self.lower_expr(e)).collect())
+            }
+            hir::ExprKind::Seq(e1, e2) => {
+                LirExprKind::Seq(Box::new(self.lower_expr(e1)), Box::new(self.lower_expr(e2)))
+            }
+            hir::ExprKind::Struct(fields) => {
+                LirExprKind::Struct(fields.iter().map(|(_, e)| self.lower_expr(e)).collect())
+            }
+            hir::ExprKind::Variant { tag_index, payload } => LirExprKind::Variant {
+                tag: *tag_index,
+                payload: Box::new(self.lower_expr(payload)),
+            },
+            hir::ExprKind::Field { base, field } => {
+                let index = hir_field_index(self.db, self.loader, base.tp, *field);
+                let base = self.lower_expr(base);
+                LirExprKind::Field {
+                    base: Box::new(base),
+                    index,
+                }
+            }
+            hir::ExprKind::Array(exprs) => {
+                LirExprKind::Array(exprs.iter().map(|e| self.lower_expr(e)).collect())
+            }
+            hir::ExprKind::ArrayRepeat(expr, n) => {
+                LirExprKind::ArrayRepeat(Box::new(self.lower_expr(expr)), *n)
+            }
+            hir::ExprKind::Index(base, idx) => LirExprKind::Index(
+                Box::new(self.lower_expr(base)),
+                Box::new(self.lower_expr(idx)),
+            ),
+            hir::ExprKind::Range(start, end) => LirExprKind::Range(
+                Box::new(self.lower_expr(start)),
+                Box::new(self.lower_expr(end)),
+            ),
+            hir::ExprKind::Cast { expr, to } => LirExprKind::Cast {
+                expr: Box::new(self.lower_expr(expr)),
+                to: lower_type(self.db, self.loader, *to),
+            },
+            hir::ExprKind::Match { scrutinee, arms } => {
+                let scrutinee = self.lower_expr(scrutinee);
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        self.push_scope();
+                        let pat = self.lower_pat(&arm.pat);
+                        let body = self.lower_expr(&arm.body);
+                        self.pop_scope();
+                        LirMatchArm { pat, body }
+                    })
+                    .collect();
+                LirExprKind::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms,
+                }
+            }
+            hir::ExprKind::Error => unreachable!("error expression in static initializer"),
+        };
+        LirExpr { kind, tp }
+    }
+
+    fn lower_var(&mut self, var_ref: VarRef<'a>) -> LirVar {
+        match var_ref {
+            VarRef::Local(name) => {
+                let index = self.lookup(name).expect("local was bound");
+                LirVar::Local(index)
+            }
+            VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id) {
+                Some(ValueItem::Function { symbol, .. }) => LirVar::Fn(symbol),
+                Some(ValueItem::Static { symbol, .. }) => LirVar::Static(symbol),
+                None => unreachable!("unresolved global in static initializer"),
+            },
+        }
+    }
+
+    fn lower_pat(&mut self, pat: &hir::Pattern<'a>) -> LirPat {
+        match &pat.kind {
+            hir::PatternKind::Wildcard => LirPat::Wildcard,
+            hir::PatternKind::Var(name, _) => {
+                let index = self.next_local;
+                self.next_local += 1;
+                self.scopes
+                    .last_mut()
+                    .expect("at least one scope")
+                    .insert(*name, index);
+                LirPat::Var(index)
+            }
+            hir::PatternKind::Tuple(pats) => {
+                LirPat::Tuple(pats.iter().map(|p| self.lower_pat(p)).collect())
+            }
+            hir::PatternKind::Variant { tag_index, payload } => LirPat::Variant {
+                tag: *tag_index,
+                payload: payload.as_ref().map(|p| Box::new(self.lower_pat(p))),
+            },
+            hir::PatternKind::Error => unreachable!("error pattern in static initializer"),
+        }
+    }
+}
+
+/// Resolves a field name to its index within a HIR type.
+fn hir_field_index<'a>(
+    db: &'a dyn Database,
+    loader: ModuleLoader,
+    tp: TypeId<'a>,
+    field: Ident<'a>,
+) -> usize {
+    let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
+    match tp.data(db) {
+        TypeData::Struct(fields) => fields
+            .iter()
+            .position(|(name, _)| *name == field)
+            .expect("field was resolved during type checking"),
+        TypeData::Slice(..) => match field.text(db).as_str() {
+            "ptr" => 0,
+            "len" => 1,
+            _ => unreachable!("slice has no field `{}`", field.text(db)),
+        },
+        _ => unreachable!("field access on non-struct type"),
+    }
+}

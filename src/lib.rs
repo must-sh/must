@@ -16,6 +16,7 @@ pub mod driver;
 pub mod eval;
 pub mod hir;
 pub mod input;
+pub mod lir;
 pub mod lowerer;
 pub mod lsp;
 pub mod module;

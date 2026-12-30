@@ -1,0 +1,3 @@
+# Creating a slice from a temporary array in a static initializer is not
+# allowed: the array has no stable storage in the static's data.
+static S: []u8 = "hi" as []u8
