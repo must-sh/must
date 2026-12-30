@@ -13,10 +13,9 @@ fn "main":
   var $2: [4]u8 (size 4, align 1)
   var $3: u64
   var $4: u64
-  var $5: u64
-  var $6: ()
-  var $7: u64
-  var $8: i64
+  var $5: ()
+  var $6: u64
+  var $7: i64
   block 0:
     push 37 u8
     set $2 +0
@@ -38,16 +37,13 @@ fn "main":
     push 0 i64
     capoffset
     set $1 +0
-    addr $5 +0
+    addr $6 +0
     addr $1 +0
     memcpy 8, 8
-    addr $7 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $7 +0 u64
+    get $6 +0 u64
     push 0 i64
-    set $8 +0
-    get $8 +0 i64
+    set $7 +0
+    get $7 +0 i64
     call "printf"
     push 0 i64
     set $0 +0

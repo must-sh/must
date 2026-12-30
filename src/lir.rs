@@ -1,11 +1,12 @@
-//! A simplified typed intermediate representation for constant evaluation.
+//! A simplified typed intermediate representation for lowering and constant
+//! evaluation.
 //!
 //! HIR carries rich types (named types, generic instantiations, inference
 //! variables) and high-level constructs (implicit arguments, TDNR, field
 //! names, patterns). The LIR resolves all of that: types are concrete and
 //! structural, field accesses use indices, locals use unique indices, and
-//! patterns are desugared into `let`s and `Switch`es. Calls are absent
-//! (static initializers cannot call functions).
+//! patterns are desugared into `let`s and `Switch`es. Both the bytecode
+//! lowerer and the static evaluator consume LIR, never HIR.
 
 use std::collections::HashMap;
 
@@ -131,26 +132,29 @@ pub enum LirVar {
     Fn(String),
 }
 
+/// A lowered function definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LirFn {
+    /// The local index and type of each parameter, in declaration order.
+    pub params: Vec<LirParam>,
+    pub ret: LirType,
+    pub body: Option<LirExpr>,
+}
+
+/// One lowered function parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LirParam {
+    /// The local index the incoming argument is stored in.
+    pub local: usize,
+    pub tp: LirType,
+}
+
 /// Lowers a resolved type to a concrete LIR type.
 pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) -> LirType {
     let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
     match tp.data(db) {
-        TypeData::Primitive(prim) => match prim {
-            PrimType::Bool
-            | PrimType::Int8
-            | PrimType::Int16
-            | PrimType::Int32
-            | PrimType::Int64
-            | PrimType::Int128
-            | PrimType::UInt8
-            | PrimType::UInt16
-            | PrimType::UInt32
-            | PrimType::UInt64
-            | PrimType::UInt128
-            | PrimType::Float32
-            | PrimType::Float64 => LirType::Prim(prim),
-            other => unreachable!("unsupported primitive type in static initializer: {other:?}"),
-        },
+        TypeData::Primitive(prim) => LirType::Prim(prim),
+        TypeData::Param(_) => LirType::Prim(PrimType::Irrelevant),
         TypeData::Tuple(tps) if tps.is_empty() => LirType::Unit,
         TypeData::Tuple(tps) => LirType::Struct(
             tps.into_iter()
@@ -185,10 +189,67 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
         TypeData::Named(_) | TypeData::NamedApp(..) => {
             unreachable!("expand_type resolves named types")
         }
-        TypeData::Error | TypeData::Infer(_) | TypeData::Param(_) => {
-            unreachable!("invalid type in static initializer")
+        TypeData::Error | TypeData::Infer(_) => {
+            unreachable!("invalid type in LIR lowering")
         }
     }
+}
+
+/// Lowers a type-checked function definition to LIR.
+pub fn lower_fn<'a>(db: &'a dyn Database, loader: ModuleLoader, func: &hir::FnDef<'a>) -> LirFn {
+    let mut lowerer = Lowerer {
+        db,
+        loader,
+        scopes: vec![HashMap::new()],
+        next_local: 0,
+    };
+    let mut params = vec![];
+    let mut bindings = vec![];
+    for (index, param) in func.params.iter().enumerate() {
+        let local = lowerer.new_local();
+        let tp = lower_type(db, loader, param.pat.tp);
+        params.push(LirParam {
+            local,
+            tp: tp.clone(),
+        });
+        match &param.pat.kind {
+            hir::PatternKind::Wildcard => {
+                let name = tp::unnamed_param_name(db, index);
+                lowerer
+                    .scopes
+                    .last_mut()
+                    .expect("at least one scope")
+                    .insert(name, local);
+            }
+            hir::PatternKind::Var(name, _) => {
+                lowerer
+                    .scopes
+                    .last_mut()
+                    .expect("at least one scope")
+                    .insert(*name, local);
+            }
+            _ => {
+                let value = LirExpr {
+                    kind: LirExprKind::Var(LirVar::Local(local)),
+                    tp,
+                };
+                lowerer.flatten_pat(&param.pat, value, &mut bindings);
+            }
+        }
+    }
+    let ret = lower_type(db, loader, func.ret);
+    let body = func.body.as_ref().map(|body| {
+        let mut result = lowerer.lower_expr(body);
+        for (index, value) in bindings.into_iter().rev() {
+            let tp = result.tp.clone();
+            result = LirExpr {
+                kind: LirExprKind::Let(index, Box::new(value), Box::new(result)),
+                tp,
+            };
+        }
+        result
+    });
+    LirFn { params, ret, body }
 }
 
 /// Lowers a type-checked expression to a LIR expression.
@@ -356,7 +417,7 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::Match { scrutinee, arms } => {
                 return self.lower_match(scrutinee, arms, tp);
             }
-            hir::ExprKind::Error => unreachable!("error expression in static initializer"),
+            hir::ExprKind::Error => unreachable!("error expression in LIR lowering"),
         };
         LirExpr { kind, tp }
     }
@@ -370,7 +431,7 @@ impl<'a> Lowerer<'a> {
             VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id) {
                 Some(ValueItem::Function { symbol, .. }) => LirVar::Fn(symbol),
                 Some(ValueItem::Static { symbol, .. }) => LirVar::Static(symbol),
-                None => unreachable!("unresolved global in static initializer"),
+                None => unreachable!("unresolved global in LIR lowering"),
             },
         }
     }
@@ -485,14 +546,20 @@ impl<'a> Lowerer<'a> {
                 bindings.push((index, value));
             }
             hir::PatternKind::Tuple(pats) => {
-                let temp = self.new_local();
-                let temp_tp = value.tp.clone();
-                bindings.push((temp, value));
+                let (base_local, temp_tp) =
+                    if let LirExprKind::Var(LirVar::Local(local)) = &value.kind {
+                        (*local, value.tp.clone())
+                    } else {
+                        let temp = self.new_local();
+                        let temp_tp = value.tp.clone();
+                        bindings.push((temp, value));
+                        (temp, temp_tp)
+                    };
                 for (i, sub) in pats.iter().enumerate() {
                     let field = LirExpr {
                         kind: LirExprKind::Field {
                             base: Box::new(LirExpr {
-                                kind: LirExprKind::Var(LirVar::Local(temp)),
+                                kind: LirExprKind::Var(LirVar::Local(base_local)),
                                 tp: temp_tp.clone(),
                             }),
                             index: i,
@@ -505,7 +572,7 @@ impl<'a> Lowerer<'a> {
             hir::PatternKind::Variant { .. } => {
                 unreachable!("variant patterns are handled by match lowering")
             }
-            hir::PatternKind::Error => unreachable!("error pattern in static initializer"),
+            hir::PatternKind::Error => unreachable!("error pattern in LIR lowering"),
         }
     }
 }

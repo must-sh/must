@@ -342,14 +342,6 @@ impl Layout {
             }
         }
     }
-
-    /// If this layout is a primitive, returns its [`Type`].
-    pub(crate) fn as_primitive(&self) -> Option<Type> {
-        match self.fields {
-            Fields::Primitive(tp) => Some(tp),
-            _ => None,
-        }
-    }
 }
 
 impl Display for Type {

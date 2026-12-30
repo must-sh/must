@@ -9,343 +9,311 @@ COMPILER EXIT CODE: 0
 fn "bump":
   sig: fn(u64) -> ()
   var $0: u64
-  var $1: u64
-  var $2: ()
-  var $3: u64
-  var $4: i64
-  var $5: u64
-  var $6: i64
-  block 0:
-    set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 8, 8
-    addr $3 +0
-    addr $1 +0
-    memcpy 8, 8
-    addr $5 +0
-    addr $1 +0
-    memcpy 8, 8
-    addr $4 +0
-    get $5 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    push 1 i64
-    set $6 +0
-    get $4 +0 i64
-    get $6 +0 i64
-    add i64
-    get $3 +0 u64
-    store +0
-    ret
-fn "double_first":
-  sig: fn(u64) -> ()
-  var $0: u64
-  var $1: u64
-  var $2: ()
-  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: ()
+  var $2: u64
+  var $3: i64
   var $4: u64
-  var $5: u64
-  var $6: u64
-  var $7: i64
-  var $8: {+0: u64, +8: u64} (size 16, align 8)
-  var $9: u64
-  var $10: u64
-  var $11: u64
-  var $12: i64
+  var $5: i64
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $2 +0
     addr $0 +0
     memcpy 8, 8
     addr $4 +0
-    addr $1 +0
+    addr $0 +0
     memcpy 8, 8
     addr $3 +0
     get $4 +0 u64
     push 0 i64
     capoffset
-    memcpy 16, 8
-    get $3 +0 u64
-    push 0 u64
+    memcpy 8, 8
+    push 1 i64
     set $5 +0
-    get $5 +0 u64
+    get $3 +0 i64
+    get $5 +0 i64
+    add i64
+    get $2 +0 u64
+    store +0
+    ret
+fn "double_first":
+  sig: fn(u64) -> ()
+  var $0: u64
+  var $1: ()
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: u64
+  var $4: u64
+  var $5: u64
+  var $6: i64
+  var $7: {+0: u64, +8: u64} (size 16, align 8)
+  var $8: u64
+  var $9: u64
+  var $10: u64
+  var $11: i64
+  block 0:
+    set $0 +0
+    addr $3 +0
+    addr $0 +0
+    memcpy 8, 8
+    addr $2 +0
+    get $3 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 16, 8
+    get $2 +0 u64
+    push 0 u64
+    set $4 +0
+    get $4 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $6 +0
-    addr $9 +0
-    addr $1 +0
-    memcpy 8, 8
+    set $5 +0
     addr $8 +0
-    get $9 +0 u64
+    addr $0 +0
+    memcpy 8, 8
+    addr $7 +0
+    get $8 +0 u64
     push 0 i64
     capoffset
     memcpy 16, 8
     push 0 u64
-    set $10 +0
-    get $8 +0 u64
-    get $10 +0 u64
+    set $9 +0
+    get $7 +0 u64
+    get $9 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $11 +0
-    addr $7 +0
-    get $11 +0 u64
+    set $10 +0
+    addr $6 +0
+    get $10 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
     push 2 i64
-    set $12 +0
-    get $7 +0 i64
-    get $12 +0 i64
+    set $11 +0
+    get $6 +0 i64
+    get $11 +0 i64
     mul i64
-    get $6 +0 u64
+    get $5 +0 u64
     store +0
     ret
 fn "fill":
   sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> ()
   var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: ()
-  var $3: u64
+  var $1: ()
+  var $2: u64
+  var $3: bool
   var $4: u64
-  var $5: bool
-  var $6: u64
-  var $7: u64
-  var $8: {+0: u64, +8: u64} (size 16, align 8)
-  var $9: {+0: u64, +8: u64} (size 16, align 8)
-  var $10: u64
-  var $11: ()
-  var $12: {+0: u64, +8: u64} (size 16, align 8)
-  var $13: u64
-  var $14: u64
-  var $15: i64
-  var $16: {+0: u64, +8: u64} (size 16, align 8)
-  var $17: u64
+  var $5: u64
+  var $6: {+0: u64, +8: u64} (size 16, align 8)
+  var $7: {+0: u64, +8: u64} (size 16, align 8)
+  var $8: u64
+  var $9: ()
+  var $10: {+0: u64, +8: u64} (size 16, align 8)
+  var $11: u64
+  var $12: u64
+  var $13: i64
+  var $14: {+0: u64, +8: u64} (size 16, align 8)
+  var $15: u64
+  var $16: u64
+  var $17: i64
   var $18: u64
-  var $19: i64
-  var $20: u64
-  var $21: u64
+  var $19: u64
   block 0:
     set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 16, 8
     push 0 u64
-    set $3 +0
-    addr $4 +0
-    addr $3 +0
-    memcpy 8, 8
+    set $2 +0
     jmp blk1
   block 1:
-    addr $6 +0
     addr $4 +0
+    addr $2 +0
     memcpy 8, 8
-    addr $8 +0
-    addr $1 +0
+    addr $6 +0
+    addr $0 +0
     memcpy 16, 8
-    get $8 +0 i128
+    get $6 +0 i128
     global "TI_I64"
-    set $10 +0
-    addr $9 +0
-    get $10 +0 u64
+    set $8 +0
+    addr $7 +0
+    get $8 +0 u64
     push 0 i64
     capoffset
     memcpy 16, 8
-    get $9 +0 i128
+    get $7 +0 i128
     call "len"
-    set $7 +0
-    get $6 +0 u64
-    get $7 +0 u64
-    lt u64
     set $5 +0
-    get $5 +0 bool
+    get $4 +0 u64
+    get $5 +0 u64
+    lt u64
+    set $3 +0
+    get $3 +0 bool
     br blk2 blk3
   block 2:
-    addr $12 +0
-    addr $1 +0
+    addr $10 +0
+    addr $0 +0
     memcpy 16, 8
-    get $12 +0 u64
-    addr $13 +0
-    addr $4 +0
+    get $10 +0 u64
+    addr $11 +0
+    addr $2 +0
     memcpy 8, 8
-    get $13 +0 u64
+    get $11 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $14 +0
-    addr $16 +0
-    addr $1 +0
+    set $12 +0
+    addr $14 +0
+    addr $0 +0
     memcpy 16, 8
-    addr $17 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $16 +0 u64
-    get $17 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $18 +0
     addr $15 +0
-    get $18 +0 u64
+    addr $2 +0
+    memcpy 8, 8
+    get $14 +0 u64
+    get $15 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $16 +0
+    addr $13 +0
+    get $16 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
     push 2 i64
-    set $19 +0
-    get $15 +0 i64
-    get $19 +0 i64
+    set $17 +0
+    get $13 +0 i64
+    get $17 +0 i64
     mul i64
-    get $14 +0 u64
+    get $12 +0 u64
     store +0
-    addr $20 +0
-    addr $4 +0
+    addr $18 +0
+    addr $2 +0
     memcpy 8, 8
     push 1 u64
-    set $21 +0
-    get $20 +0 u64
-    get $21 +0 u64
+    set $19 +0
+    get $18 +0 u64
+    get $19 +0 u64
     add u64
-    set $4 +0
+    set $2 +0
     jmp blk1
   block 3:
     ret
 fn "first_of":
   sig: fn({+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)) -> i64
   var $0: u64
-  var $1: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
+  var $1: i64
   var $2: i64
-  var $3: i64
-  var $4: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: u64
   var $5: u64
-  var $6: u64
-  var $7: i64
+  var $6: i64
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $3 +0
     get $0 +0 u64
     push 0 i64
     capoffset
-    memcpy 24, 8
-    addr $4 +0
-    addr $1 +0
     memcpy 16, 8
     push 0 u64
-    set $5 +0
+    set $4 +0
+    get $3 +0 u64
     get $4 +0 u64
-    get $5 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $6 +0
-    addr $3 +0
-    get $6 +0 u64
+    set $5 +0
+    addr $2 +0
+    get $5 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    addr $7 +0
-    addr $1 +16
+    addr $6 +0
+    get $0 +0 u64
+    push 16 i64
+    capoffset
     memcpy 8, 8
-    get $3 +0 i64
-    get $7 +0 i64
-    add i64
-    set $2 +0
     get $2 +0 i64
+    get $6 +0 i64
+    add i64
+    set $1 +0
+    get $1 +0 i64
     ret
 fn "first_tuple":
   sig: fn({+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)) -> i64
   var $0: u64
-  var $1: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
-  var $2: i64
-  var $3: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
-  var $4: {+0: u64, +8: u64} (size 16, align 8)
-  var $5: i64
-  var $6: i64
-  var $7: {+0: u64, +8: u64} (size 16, align 8)
-  var $8: u64
-  var $9: u64
-  var $10: i64
+  var $1: i64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: i64
+  var $4: i64
+  var $5: {+0: u64, +8: u64} (size 16, align 8)
+  var $6: u64
+  var $7: u64
+  var $8: i64
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $2 +0
     get $0 +0 u64
     push 0 i64
     capoffset
-    memcpy 24, 8
-    addr $3 +0
-    addr $1 +0
-    memcpy 24, 8
-    addr $4 +0
-    addr $3 +0
     memcpy 16, 8
-    addr $5 +0
-    addr $3 +16
+    addr $3 +0
+    get $0 +0 u64
+    push 16 i64
+    capoffset
     memcpy 8, 8
-    addr $7 +0
-    addr $4 +0
+    addr $5 +0
+    addr $2 +0
     memcpy 16, 8
     push 1 u64
-    set $8 +0
-    get $7 +0 u64
-    get $8 +0 u64
+    set $6 +0
+    get $5 +0 u64
+    get $6 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $9 +0
-    addr $6 +0
-    get $9 +0 u64
+    set $7 +0
+    addr $4 +0
+    get $7 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    addr $10 +0
-    addr $5 +0
+    addr $8 +0
+    addr $3 +0
     memcpy 8, 8
-    get $6 +0 i64
-    get $10 +0 i64
+    get $4 +0 i64
+    get $8 +0 i64
     add i64
-    set $2 +0
-    get $2 +0 i64
+    set $1 +0
+    get $1 +0 i64
     ret
 fn "len":
   sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
   var $0: {+0: u64, +8: u64} (size 16, align 8)
   var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: {+0: u64, +8: u64} (size 16, align 8)
-  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: u64
+  var $3: u64
   var $4: u64
   var $5: u64
   var $6: u64
-  var $7: u64
-  var $8: u64
   block 0:
     set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 16, 8
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
-    memcpy 16, 8
-    addr $6 +0
-    addr $3 +8
+    set $1 +0
+    addr $4 +0
+    addr $1 +8
     memcpy 8, 8
-    addr $7 +0
-    addr $3 +0
-    memcpy 8, 8
-    get $6 +0 u64
-    get $7 +0 u64
-    sub u64
-    set $5 +0
-    addr $8 +0
+    addr $5 +0
     addr $1 +0
     memcpy 8, 8
-    get $5 +0 u64
-    get $8 +0 u64
-    div u64
-    set $4 +0
     get $4 +0 u64
+    get $5 +0 u64
+    sub u64
+    set $3 +0
+    addr $6 +0
+    addr $0 +0
+    memcpy 8, 8
+    get $3 +0 u64
+    get $6 +0 u64
+    div u64
+    set $2 +0
+    get $2 +0 u64
     ret
 fn "main":
   sig: fn() -> i64
@@ -354,228 +322,201 @@ fn "main":
   var $2: [4]u8 (size 4, align 1)
   var $3: u64
   var $4: u64
-  var $5: u64
-  var $6: i64
-  var $7: i64
+  var $5: i64
+  var $6: u64
+  var $7: ()
   var $8: u64
-  var $9: u64
-  var $10: ()
-  var $11: u64
-  var $12: i64
-  var $13: u64
-  var $14: ()
-  var $15: u64
-  var $16: i64
-  var $17: u64
-  var $18: ()
-  var $19: u64
-  var $20: ()
-  var $21: u64
-  var $22: i64
-  var $23: [4]i64 (size 32, align 8)
-  var $24: [4]i64 (size 32, align 8)
-  var $25: {+0: u64, +8: u64} (size 16, align 8)
+  var $9: i64
+  var $10: u64
+  var $11: ()
+  var $12: u64
+  var $13: i64
+  var $14: u64
+  var $15: ()
+  var $16: u64
+  var $17: ()
+  var $18: u64
+  var $19: i64
+  var $20: [4]i64 (size 32, align 8)
+  var $21: {+0: u64, +8: u64} (size 16, align 8)
+  var $22: {+0: u64, +8: u64} (size 16, align 8)
+  var $23: ()
+  var $24: u64
+  var $25: i64
   var $26: {+0: u64, +8: u64} (size 16, align 8)
-  var $27: {+0: u64, +8: u64} (size 16, align 8)
-  var $28: ()
-  var $29: u64
-  var $30: i64
-  var $31: {+0: u64, +8: u64} (size 16, align 8)
+  var $27: ()
+  var $28: u64
+  var $29: i64
+  var $30: u64
+  var $31: u64
   var $32: ()
   var $33: u64
-  var $34: i64
+  var $34: ()
   var $35: u64
-  var $36: u64
-  var $37: ()
+  var $36: i64
+  var $37: u64
   var $38: u64
-  var $39: ()
-  var $40: u64
-  var $41: i64
-  var $42: u64
-  var $43: u64
-  var $44: {+0: u64, +8: u64} (size 16, align 8)
+  var $39: {+0: u64, +8: u64} (size 16, align 8)
+  var $40: {+0: u64, +8: u64} (size 16, align 8)
+  var $41: {+0: u64, +8: u64} (size 16, align 8)
+  var $42: {+0: u64, +8: u64} (size 16, align 8)
+  var $43: ()
+  var $44: u64
   var $45: {+0: u64, +8: u64} (size 16, align 8)
-  var $46: {+0: u64, +8: u64} (size 16, align 8)
-  var $47: {+0: u64, +8: u64} (size 16, align 8)
-  var $48: {+0: u64, +8: u64} (size 16, align 8)
+  var $46: ()
+  var $47: u64
+  var $48: i64
   var $49: {+0: u64, +8: u64} (size 16, align 8)
-  var $50: ()
+  var $50: u64
   var $51: u64
-  var $52: {+0: u64, +8: u64} (size 16, align 8)
-  var $53: ()
-  var $54: u64
-  var $55: i64
+  var $52: ()
+  var $53: u64
+  var $54: i64
+  var $55: u64
   var $56: {+0: u64, +8: u64} (size 16, align 8)
-  var $57: u64
+  var $57: {+0: u64, +8: u64} (size 16, align 8)
   var $58: u64
-  var $59: ()
-  var $60: u64
-  var $61: i64
-  var $62: u64
+  var $59: [3]i64 (size 24, align 8)
+  var $60: {+0: u64, +8: u64} (size 16, align 8)
+  var $61: {+0: u64, +8: u64} (size 16, align 8)
+  var $62: {+0: u64, +8: u64} (size 16, align 8)
   var $63: {+0: u64, +8: u64} (size 16, align 8)
-  var $64: {+0: u64, +8: u64} (size 16, align 8)
+  var $64: ()
   var $65: u64
-  var $66: [3]i64 (size 24, align 8)
-  var $67: [3]i64 (size 24, align 8)
-  var $68: {+0: u64, +8: u64} (size 16, align 8)
-  var $69: {+0: u64, +8: u64} (size 16, align 8)
+  var $66: {+0: u64, +8: u64} (size 16, align 8)
+  var $67: ()
+  var $68: u64
+  var $69: i64
   var $70: {+0: u64, +8: u64} (size 16, align 8)
-  var $71: {+0: u64, +8: u64} (size 16, align 8)
-  var $72: {+0: u64, +8: u64} (size 16, align 8)
+  var $71: u64
+  var $72: u64
   var $73: {+0: u64, +8: u64} (size 16, align 8)
-  var $74: ()
-  var $75: u64
-  var $76: {+0: u64, +8: u64} (size 16, align 8)
-  var $77: ()
+  var $74: {+0: u64, +8: u64} (size 16, align 8)
+  var $75: ()
+  var $76: u64
+  var $77: i64
   var $78: u64
-  var $79: i64
-  var $80: {+0: u64, +8: u64} (size 16, align 8)
-  var $81: u64
+  var $79: u64
+  var $80: u64
+  var $81: {+0: u64, +8: u64} (size 16, align 8)
   var $82: u64
-  var $83: {+0: u64, +8: u64} (size 16, align 8)
-  var $84: {+0: u64, +8: u64} (size 16, align 8)
-  var $85: {+0: u64, +8: u64} (size 16, align 8)
-  var $86: ()
+  var $83: u64
+  var $84: ()
+  var $85: u64
+  var $86: i64
   var $87: u64
-  var $88: i64
-  var $89: u64
-  var $90: u64
+  var $88: ()
+  var $89: {+0: u64, +8: u64} (size 16, align 8)
+  var $90: ()
   var $91: u64
-  var $92: {+0: u64, +8: u64} (size 16, align 8)
+  var $92: i64
   var $93: u64
   var $94: u64
-  var $95: u64
-  var $96: ()
-  var $97: u64
-  var $98: i64
+  var $95: ()
+  var $96: u64
+  var $97: i64
+  var $98: u64
   var $99: u64
-  var $100: ()
+  var $100: [2]i64 (size 16, align 8)
   var $101: {+0: u64, +8: u64} (size 16, align 8)
-  var $102: ()
+  var $102: {+0: u64, +8: u64} (size 16, align 8)
   var $103: u64
-  var $104: i64
+  var $104: {+0: u64, +8: u64} (size 16, align 8)
   var $105: u64
   var $106: u64
   var $107: ()
   var $108: u64
-  var $109: i64
+  var $109: ()
   var $110: u64
-  var $111: u64
-  var $112: [2]i64 (size 16, align 8)
-  var $113: [2]i64 (size 16, align 8)
-  var $114: {+0: u64, +8: u64} (size 16, align 8)
-  var $115: {+0: u64, +8: u64} (size 16, align 8)
-  var $116: {+0: u64, +8: u64} (size 16, align 8)
-  var $117: u64
-  var $118: {+0: u64, +8: u64} (size 16, align 8)
-  var $119: u64
+  var $111: i64
+  var $112: u64
+  var $113: u64
+  var $114: u64
+  var $115: u64
+  var $116: u64
+  var $117: ()
+  var $118: u64
+  var $119: i64
   var $120: u64
-  var $121: u64
-  var $122: ()
+  var $121: [3]i64 (size 24, align 8)
+  var $122: u64
   var $123: u64
-  var $124: ()
-  var $125: u64
-  var $126: i64
-  var $127: u64
+  var $124: u64
+  var $125: ()
+  var $126: u64
+  var $127: ()
   var $128: u64
-  var $129: u64
+  var $129: i64
   var $130: u64
   var $131: u64
-  var $132: u64
-  var $133: ()
-  var $134: u64
-  var $135: i64
-  var $136: u64
-  var $137: [3]i64 (size 24, align 8)
-  var $138: [3]i64 (size 24, align 8)
-  var $139: u64
+  var $132: {+0: i64, +8: i64} (size 16, align 8)
+  var $133: u64
+  var $134: ()
+  var $135: u64
+  var $136: i64
+  var $137: u64
+  var $138: u64
+  var $139: ()
   var $140: u64
-  var $141: u64
+  var $141: ()
   var $142: u64
-  var $143: ()
+  var $143: i64
   var $144: u64
   var $145: ()
   var $146: u64
   var $147: i64
   var $148: u64
-  var $149: u64
-  var $150: {+0: i64, +8: i64} (size 16, align 8)
-  var $151: {+0: i64, +8: i64} (size 16, align 8)
-  var $152: u64
-  var $153: u64
-  var $154: ()
-  var $155: u64
-  var $156: i64
-  var $157: u64
-  var $158: u64
-  var $159: u64
-  var $160: ()
-  var $161: u64
-  var $162: ()
+  var $149: [3]i64 (size 24, align 8)
+  var $150: ()
+  var $151: u64
+  var $152: i64
+  var $153: {+0: u64, +8: u64} (size 16, align 8)
+  var $154: u64
+  var $155: ()
+  var $156: u64
+  var $157: i64
+  var $158: {+0: u64, +8: u64} (size 16, align 8)
+  var $159: ()
+  var $160: u64
+  var $161: i64
+  var $162: u64
   var $163: u64
-  var $164: i64
-  var $165: u64
-  var $166: u64
-  var $167: ()
-  var $168: u64
-  var $169: i64
-  var $170: u64
-  var $171: [3]i64 (size 24, align 8)
-  var $172: [3]i64 (size 24, align 8)
+  var $164: u64
+  var $165: {+0: u64, +8: u64} (size 16, align 8)
+  var $166: ()
+  var $167: u64
+  var $168: i64
+  var $169: u64
+  var $170: {+0: u64, +8: u64} (size 16, align 8)
+  var $171: {+0: u64, +8: u64} (size 16, align 8)
+  var $172: u64
   var $173: ()
   var $174: u64
   var $175: i64
-  var $176: {+0: u64, +8: u64} (size 16, align 8)
-  var $177: u64
+  var $176: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
+  var $177: ()
   var $178: u64
-  var $179: ()
-  var $180: u64
-  var $181: i64
-  var $182: {+0: u64, +8: u64} (size 16, align 8)
-  var $183: ()
-  var $184: u64
-  var $185: i64
-  var $186: u64
+  var $179: i64
+  var $180: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
+  var $181: [2]i64 (size 16, align 8)
+  var $182: ()
+  var $183: {+0: u64, +8: u64} (size 16, align 8)
+  var $184: ()
+  var $185: u64
+  var $186: i64
   var $187: u64
   var $188: u64
-  var $189: {+0: u64, +8: u64} (size 16, align 8)
-  var $190: {+0: u64, +8: u64} (size 16, align 8)
-  var $191: ()
+  var $189: ()
+  var $190: u64
+  var $191: i64
   var $192: u64
-  var $193: i64
+  var $193: u64
   var $194: u64
-  var $195: {+0: u64, +8: u64} (size 16, align 8)
-  var $196: {+0: u64, +8: u64} (size 16, align 8)
-  var $197: u64
-  var $198: ()
+  var $195: ()
+  var $196: u64
+  var $197: i64
+  var $198: u64
   var $199: u64
-  var $200: i64
-  var $201: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
-  var $202: ()
-  var $203: u64
-  var $204: i64
-  var $205: {+0: {+0: u64, +8: u64} (size 16, align 8), +16: i64} (size 24, align 8)
-  var $206: [2]i64 (size 16, align 8)
-  var $207: [2]i64 (size 16, align 8)
-  var $208: ()
-  var $209: {+0: u64, +8: u64} (size 16, align 8)
-  var $210: ()
-  var $211: u64
-  var $212: i64
-  var $213: u64
-  var $214: u64
-  var $215: ()
-  var $216: u64
-  var $217: i64
-  var $218: u64
-  var $219: u64
-  var $220: u64
-  var $221: u64
-  var $222: ()
-  var $223: u64
-  var $224: i64
-  var $225: u64
-  var $226: u64
   block 0:
     push 37 u8
     set $2 +0
@@ -597,815 +538,734 @@ fn "main":
     push 0 i64
     capoffset
     set $1 +0
+    push 42 i64
+    set $5 +0
     addr $5 +0
+    set $6 +0
+    addr $8 +0
     addr $1 +0
     memcpy 8, 8
-    push 42 i64
-    set $6 +0
-    addr $7 +0
+    get $8 +0 u64
+    addr $10 +0
     addr $6 +0
     memcpy 8, 8
-    addr $7 +0
-    set $8 +0
     addr $9 +0
-    addr $8 +0
-    memcpy 8, 8
-    addr $11 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $11 +0 u64
-    addr $13 +0
-    addr $9 +0
-    memcpy 8, 8
-    addr $12 +0
-    get $13 +0 u64
+    get $10 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $12 +0 i64
+    get $9 +0 i64
     call "printf"
-    addr $15 +0
-    addr $5 +0
+    addr $12 +0
+    addr $1 +0
     memcpy 8, 8
-    get $15 +0 u64
-    addr $7 +0
-    set $17 +0
-    get $17 +0 u64
+    get $12 +0 u64
+    addr $5 +0
+    set $14 +0
+    get $14 +0 u64
     call "read"
-    set $16 +0
-    get $16 +0 i64
+    set $13 +0
+    get $13 +0 i64
     call "printf"
-    addr $7 +0
-    set $19 +0
-    get $19 +0 u64
+    addr $5 +0
+    set $16 +0
+    get $16 +0 u64
     call "bump"
-    addr $21 +0
+    addr $18 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $18 +0 u64
+    addr $19 +0
     addr $5 +0
     memcpy 8, 8
-    get $21 +0 u64
-    addr $22 +0
-    addr $7 +0
-    memcpy 8, 8
-    get $22 +0 i64
+    get $19 +0 i64
     call "printf"
     push 1 i64
-    set $23 +0
+    set $20 +0
     push 2 i64
-    set $23 +8
+    set $20 +8
     push 3 i64
-    set $23 +16
+    set $20 +16
     push 4 i64
-    set $23 +24
-    addr $24 +0
-    addr $23 +0
-    memcpy 32, 8
+    set $20 +24
     push 0 u64
-    set $26 +0
+    set $22 +0
     push 4 u64
-    set $26 +8
-    addr $24 +0
-    set $25 +0
-    addr $24 +0
-    get $26 +8 u64
+    set $22 +8
+    addr $20 +0
+    set $21 +0
+    addr $20 +0
+    get $22 +8 u64
     push 8 u64
     mul u64
     capoffset
-    set $25 +8
-    addr $27 +0
-    addr $25 +0
-    memcpy 16, 8
-    addr $29 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $29 +0 u64
-    addr $31 +0
-    addr $27 +0
-    memcpy 16, 8
-    get $31 +0 i128
-    call "sum"
-    set $30 +0
-    get $30 +0 i64
-    call "printf"
-    addr $33 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $33 +0 u64
-    addr $27 +0
-    set $36 +0
-    get $36 +0 u64
-    call "slice_len_ref"
-    set $35 +0
-    get $35 +0 u64
-    cast u64 -> i64
-    set $34 +0
-    get $34 +0 i64
-    call "printf"
-    addr $27 +0
-    set $38 +0
-    get $38 +0 u64
-    call "double_first"
-    addr $40 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $40 +0 u64
-    push 0 u64
-    set $42 +0
+    set $21 +8
     addr $24 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $24 +0 u64
+    addr $26 +0
+    addr $21 +0
+    memcpy 16, 8
+    get $26 +0 i128
+    call "sum"
+    set $25 +0
+    get $25 +0 i64
+    call "printf"
+    addr $28 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $28 +0 u64
+    addr $21 +0
+    set $31 +0
+    get $31 +0 u64
+    call "slice_len_ref"
+    set $30 +0
+    get $30 +0 u64
+    cast u64 -> i64
+    set $29 +0
+    get $29 +0 i64
+    call "printf"
+    addr $21 +0
+    set $33 +0
+    get $33 +0 u64
+    call "double_first"
+    addr $35 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $35 +0 u64
+    push 0 u64
+    set $37 +0
+    addr $20 +0
+    get $37 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $38 +0
+    addr $36 +0
+    get $38 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $36 +0 i64
+    call "printf"
+    push 0 u64
+    set $40 +0
+    push 2 u64
+    set $40 +8
+    addr $20 +0
+    set $39 +0
+    addr $20 +0
+    get $40 +8 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $39 +8
+    push 2 u64
+    set $42 +0
+    push 4 u64
+    set $42 +8
+    addr $20 +0
     get $42 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $43 +0
+    set $41 +0
+    addr $20 +0
+    get $42 +8 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $41 +8
+    addr $39 +0
+    set $44 +0
+    get $44 +0 u64
+    addr $45 +0
     addr $41 +0
-    get $43 +0 u64
+    memcpy 16, 8
+    get $45 +0 i128
+    call "reset_slice"
+    addr $47 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $47 +0 u64
+    addr $49 +0
+    addr $39 +0
+    memcpy 16, 8
+    push 0 u64
+    set $50 +0
+    get $49 +0 u64
+    get $50 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $51 +0
+    addr $48 +0
+    get $51 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $41 +0 i64
+    get $48 +0 i64
     call "printf"
-    push 0 u64
-    set $45 +0
-    push 2 u64
-    set $45 +8
-    addr $24 +0
-    set $44 +0
-    addr $24 +0
-    get $45 +8 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $44 +8
-    addr $46 +0
-    addr $44 +0
-    memcpy 16, 8
-    push 2 u64
-    set $48 +0
-    push 4 u64
-    set $48 +8
-    addr $24 +0
-    get $48 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $47 +0
-    addr $24 +0
-    get $48 +8 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $47 +8
-    addr $49 +0
-    addr $47 +0
-    memcpy 16, 8
-    addr $46 +0
-    set $51 +0
-    get $51 +0 u64
-    addr $52 +0
-    addr $49 +0
-    memcpy 16, 8
-    get $52 +0 i128
-    call "reset_slice"
-    addr $54 +0
-    addr $5 +0
+    addr $53 +0
+    addr $1 +0
     memcpy 8, 8
-    get $54 +0 u64
+    get $53 +0 u64
     addr $56 +0
-    addr $46 +0
+    addr $39 +0
     memcpy 16, 8
-    push 0 u64
-    set $57 +0
-    get $56 +0 u64
-    get $57 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
+    get $56 +0 i128
+    global "TI_I64"
     set $58 +0
-    addr $55 +0
+    addr $57 +0
     get $58 +0 u64
     push 0 i64
     capoffset
-    memcpy 8, 8
-    get $55 +0 i64
-    call "printf"
-    addr $60 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $60 +0 u64
-    addr $63 +0
-    addr $46 +0
     memcpy 16, 8
-    get $63 +0 i128
-    global "TI_I64"
-    set $65 +0
-    addr $64 +0
-    get $65 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 16, 8
-    get $64 +0 i128
+    get $57 +0 i128
     call "len"
-    set $62 +0
-    get $62 +0 u64
+    set $55 +0
+    get $55 +0 u64
     cast u64 -> i64
-    set $61 +0
-    get $61 +0 i64
+    set $54 +0
+    get $54 +0 i64
     call "printf"
     push 5 i64
-    set $66 +0
+    set $59 +0
     push 6 i64
-    set $66 +8
+    set $59 +8
     push 7 i64
-    set $66 +16
-    addr $67 +0
-    addr $66 +0
-    memcpy 24, 8
+    set $59 +16
     push 0 u64
-    set $69 +0
+    set $61 +0
     push 2 u64
-    set $69 +8
-    addr $67 +0
-    set $68 +0
-    addr $67 +0
-    get $69 +8 u64
+    set $61 +8
+    addr $59 +0
+    set $60 +0
+    addr $59 +0
+    get $61 +8 u64
     push 8 u64
     mul u64
     capoffset
-    set $68 +8
-    addr $70 +0
-    addr $68 +0
-    memcpy 16, 8
+    set $60 +8
     push 1 u64
-    set $72 +0
+    set $63 +0
     push 3 u64
-    set $72 +8
-    addr $67 +0
-    get $72 +0 u64
+    set $63 +8
+    addr $59 +0
+    get $63 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $71 +0
-    addr $67 +0
-    get $72 +8 u64
+    set $62 +0
+    addr $59 +0
+    get $63 +8 u64
     push 8 u64
     mul u64
     capoffset
-    set $71 +8
-    addr $73 +0
-    addr $71 +0
+    set $62 +8
+    addr $60 +0
+    set $65 +0
+    get $65 +0 u64
+    addr $66 +0
+    addr $62 +0
     memcpy 16, 8
-    addr $70 +0
-    set $75 +0
-    get $75 +0 u64
-    addr $76 +0
-    addr $73 +0
-    memcpy 16, 8
-    get $76 +0 i128
+    get $66 +0 i128
     call "reassign_slice"
-    addr $78 +0
-    addr $5 +0
+    addr $68 +0
+    addr $1 +0
     memcpy 8, 8
-    get $78 +0 u64
-    addr $80 +0
+    get $68 +0 u64
     addr $70 +0
+    addr $60 +0
     memcpy 16, 8
     push 0 u64
-    set $81 +0
-    get $80 +0 u64
-    get $81 +0 u64
+    set $71 +0
+    get $70 +0 u64
+    get $71 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $82 +0
-    addr $79 +0
-    get $82 +0 u64
+    set $72 +0
+    addr $69 +0
+    get $72 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $79 +0 i64
+    get $69 +0 i64
     call "printf"
     push 0 u64
-    set $84 +0
+    set $74 +0
     push 2 u64
-    set $84 +8
-    addr $67 +0
-    set $83 +0
-    addr $67 +0
-    get $84 +8 u64
+    set $74 +8
+    addr $59 +0
+    set $73 +0
+    addr $59 +0
+    get $74 +8 u64
     push 8 u64
     mul u64
     capoffset
-    set $83 +8
-    addr $85 +0
-    addr $83 +0
-    memcpy 16, 8
-    addr $87 +0
-    addr $5 +0
+    set $73 +8
+    addr $76 +0
+    addr $1 +0
     memcpy 8, 8
-    get $87 +0 u64
-    addr $85 +0
-    set $90 +0
-    get $90 +0 u64
+    get $76 +0 u64
+    addr $73 +0
+    set $79 +0
+    get $79 +0 u64
     call "slice_len_ref"
-    set $89 +0
-    get $89 +0 u64
+    set $78 +0
+    get $78 +0 u64
     cast u64 -> i64
-    set $88 +0
-    get $88 +0 i64
+    set $77 +0
+    get $77 +0 i64
     call "printf"
-    addr $92 +0
-    addr $27 +0
+    addr $81 +0
+    addr $21 +0
     memcpy 16, 8
-    get $92 +0 u64
+    get $81 +0 u64
     push 1 u64
+    set $82 +0
+    get $82 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $83 +0
+    get $83 +0 u64
+    push 0 i64
+    capoffset
+    set $80 +0
+    addr $85 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $85 +0 u64
+    addr $87 +0
+    addr $80 +0
+    memcpy 8, 8
+    addr $86 +0
+    get $87 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $86 +0 i64
+    call "printf"
+    addr $89 +0
+    addr $21 +0
+    memcpy 16, 8
+    get $89 +0 i128
+    call "fill"
+    addr $91 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $91 +0 u64
+    push 0 u64
     set $93 +0
+    addr $20 +0
     get $93 +0 u64
     push 8 u64
     mul u64
     capoffset
     set $94 +0
+    addr $92 +0
     get $94 +0 u64
     push 0 i64
     capoffset
-    set $91 +0
-    addr $95 +0
-    addr $91 +0
     memcpy 8, 8
+    get $92 +0 i64
+    call "printf"
+    addr $96 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $96 +0 u64
+    push 3 u64
+    set $98 +0
+    addr $20 +0
+    get $98 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $99 +0
     addr $97 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $97 +0 u64
-    addr $99 +0
-    addr $95 +0
-    memcpy 8, 8
-    addr $98 +0
     get $99 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $98 +0 i64
+    get $97 +0 i64
     call "printf"
-    addr $101 +0
-    addr $27 +0
-    memcpy 16, 8
-    get $101 +0 i128
-    call "fill"
-    addr $103 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $103 +0 u64
+    push 1 i64
+    set $100 +0
+    push 2 i64
+    set $100 +8
     push 0 u64
+    set $102 +0
+    push 2 u64
+    set $102 +8
+    addr $100 +0
+    set $101 +0
+    addr $100 +0
+    get $102 +8 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $101 +8
+    addr $104 +0
+    addr $101 +0
+    memcpy 16, 8
+    get $104 +0 u64
+    push 1 u64
     set $105 +0
-    addr $24 +0
     get $105 +0 u64
     push 8 u64
     mul u64
     capoffset
     set $106 +0
-    addr $104 +0
     get $106 +0 u64
     push 0 i64
     capoffset
-    memcpy 8, 8
-    get $104 +0 i64
-    call "printf"
+    set $103 +0
     addr $108 +0
-    addr $5 +0
+    addr $103 +0
     memcpy 8, 8
+    push 8 i64
     get $108 +0 u64
-    push 3 u64
-    set $110 +0
-    addr $24 +0
+    store +0
+    addr $110 +0
+    addr $1 +0
+    memcpy 8, 8
     get $110 +0 u64
+    push 1 u64
+    set $112 +0
+    addr $100 +0
+    get $112 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $111 +0
-    addr $109 +0
-    get $111 +0 u64
+    set $113 +0
+    addr $111 +0
+    get $113 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $109 +0 i64
+    get $111 +0 i64
     call "printf"
-    push 1 i64
-    set $112 +0
-    push 2 i64
-    set $112 +8
-    addr $113 +0
-    addr $112 +0
-    memcpy 16, 8
-    push 0 u64
-    set $115 +0
-    push 2 u64
-    set $115 +8
-    addr $113 +0
-    set $114 +0
-    addr $113 +0
-    get $115 +8 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $114 +8
-    addr $116 +0
-    addr $114 +0
-    memcpy 16, 8
-    addr $118 +0
-    addr $116 +0
-    memcpy 16, 8
-    get $118 +0 u64
+    addr $20 +0
     push 1 u64
-    set $119 +0
-    get $119 +0 u64
+    set $115 +0
+    get $115 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $120 +0
+    set $116 +0
+    get $116 +0 u64
+    push 0 i64
+    capoffset
+    set $114 +0
+    addr $118 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $118 +0 u64
+    addr $120 +0
+    addr $114 +0
+    memcpy 8, 8
+    addr $119 +0
     get $120 +0 u64
     push 0 i64
     capoffset
-    set $117 +0
+    memcpy 8, 8
+    get $119 +0 i64
+    call "printf"
+    push 10 i64
+    set $121 +0
+    push 20 i64
+    set $121 +8
+    push 30 i64
+    set $121 +16
     addr $121 +0
-    addr $117 +0
-    memcpy 8, 8
-    addr $123 +0
-    addr $121 +0
-    memcpy 8, 8
-    push 8 i64
-    get $123 +0 u64
-    store +0
-    addr $125 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $125 +0 u64
     push 1 u64
-    set $127 +0
-    addr $113 +0
-    get $127 +0 u64
+    set $123 +0
+    get $123 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $128 +0
-    addr $126 +0
-    get $128 +0 u64
+    set $124 +0
+    get $124 +0 u64
     push 0 i64
     capoffset
+    set $122 +0
+    addr $126 +0
+    addr $122 +0
     memcpy 8, 8
-    get $126 +0 i64
-    call "printf"
-    addr $24 +0
+    push 99 i64
+    get $126 +0 u64
+    store +0
+    addr $128 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $128 +0 u64
     push 1 u64
     set $130 +0
+    addr $121 +0
     get $130 +0 u64
     push 8 u64
     mul u64
     capoffset
     set $131 +0
+    addr $129 +0
     get $131 +0 u64
     push 0 i64
     capoffset
-    set $129 +0
-    addr $132 +0
-    addr $129 +0
     memcpy 8, 8
-    addr $134 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $134 +0 u64
-    addr $136 +0
-    addr $132 +0
-    memcpy 8, 8
-    addr $135 +0
-    get $136 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $135 +0 i64
+    get $129 +0 i64
     call "printf"
-    push 10 i64
-    set $137 +0
-    push 20 i64
-    set $137 +8
-    push 30 i64
-    set $137 +16
-    addr $138 +0
+    push 3 i64
+    set $132 +0
+    push 4 i64
+    set $132 +8
+    addr $132 +0
+    set $133 +0
+    addr $135 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $135 +0 u64
     addr $137 +0
-    memcpy 24, 8
-    addr $138 +0
-    push 1 u64
-    set $140 +0
-    get $140 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $141 +0
-    get $141 +0 u64
+    addr $133 +0
+    memcpy 8, 8
+    addr $136 +0
+    get $137 +0 u64
     push 0 i64
     capoffset
-    set $139 +0
-    addr $142 +0
-    addr $139 +0
     memcpy 8, 8
-    addr $144 +0
-    addr $142 +0
+    get $136 +0 i64
+    call "printf"
+    addr $132 +8
+    set $138 +0
+    addr $140 +0
+    addr $138 +0
     memcpy 8, 8
-    push 99 i64
-    get $144 +0 u64
+    push 13 i64
+    get $140 +0 u64
     store +0
+    addr $142 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $142 +0 u64
+    addr $143 +0
+    addr $132 +8
+    memcpy 8, 8
+    get $143 +0 i64
+    call "printf"
+    addr $132 +0
+    set $144 +0
     addr $146 +0
-    addr $5 +0
+    addr $1 +0
     memcpy 8, 8
     get $146 +0 u64
-    push 1 u64
-    set $148 +0
-    addr $138 +0
-    get $148 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $149 +0
+    addr $148 +0
+    addr $144 +0
+    memcpy 8, 8
     addr $147 +0
-    get $149 +0 u64
+    get $148 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
     get $147 +0 i64
     call "printf"
-    push 3 i64
-    set $150 +0
-    push 4 i64
-    set $150 +8
-    addr $151 +0
-    addr $150 +0
-    memcpy 16, 8
-    addr $151 +0
-    set $152 +0
-    addr $153 +0
-    addr $152 +0
-    memcpy 8, 8
-    addr $155 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $155 +0 u64
-    addr $157 +0
-    addr $153 +0
-    memcpy 8, 8
-    addr $156 +0
-    get $157 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $156 +0 i64
-    call "printf"
-    addr $151 +8
-    set $158 +0
-    addr $159 +0
-    addr $158 +0
-    memcpy 8, 8
-    addr $161 +0
-    addr $159 +0
-    memcpy 8, 8
-    push 13 i64
-    get $161 +0 u64
-    store +0
-    addr $163 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $163 +0 u64
-    addr $164 +0
-    addr $151 +8
-    memcpy 8, 8
-    get $164 +0 i64
-    call "printf"
-    addr $151 +0
-    set $165 +0
-    addr $166 +0
-    addr $165 +0
-    memcpy 8, 8
-    addr $168 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $168 +0 u64
-    addr $170 +0
-    addr $166 +0
-    memcpy 8, 8
-    addr $169 +0
-    get $170 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $169 +0 i64
-    call "printf"
     push 5 i64
-    set $171 +0
+    set $149 +0
     push 6 i64
-    set $171 +8
+    set $149 +8
     push 7 i64
-    set $171 +16
-    addr $172 +0
+    set $149 +16
+    addr $151 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $151 +0 u64
+    addr $149 +0
+    set $153 +0
+    addr $149 +0
+    push 24 u64
+    capoffset
+    set $153 +8
+    get $153 +0 i128
+    call "sum"
+    set $152 +0
+    get $152 +0 i64
+    call "printf"
+    addr $149 +0
+    set $154 +0
+    addr $156 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $156 +0 u64
+    addr $158 +0
+    addr $154 +0
+    memcpy 8, 8
+    get $158 +0 u64
+    push 24 u64
+    capoffset
+    set $158 +8
+    get $158 +0 i128
+    call "sum"
+    set $157 +0
+    get $157 +0 i64
+    call "printf"
+    addr $160 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $160 +0 u64
+    addr $162 +0
+    addr $154 +0
+    memcpy 8, 8
+    push 2 u64
+    set $163 +0
+    get $162 +0 u64
+    push 0 i64
+    capoffset
+    get $163 +0 u64
+    push 8 u64
+    mul u64
+    capoffset
+    set $164 +0
+    addr $161 +0
+    get $164 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $161 +0 i64
+    call "printf"
+    addr $149 +0
+    set $165 +0
+    addr $149 +0
+    push 24 u64
+    capoffset
+    set $165 +8
+    addr $167 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $167 +0 u64
+    addr $170 +0
+    addr $165 +0
+    memcpy 16, 8
+    get $170 +0 i128
+    global "TI_I64"
+    set $172 +0
     addr $171 +0
-    memcpy 24, 8
+    get $172 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 16, 8
+    get $171 +0 i128
+    call "len"
+    set $169 +0
+    get $169 +0 u64
+    cast u64 -> i64
+    set $168 +0
+    get $168 +0 i64
+    call "printf"
     addr $174 +0
-    addr $5 +0
+    addr $1 +0
     memcpy 8, 8
     get $174 +0 u64
-    addr $172 +0
+    addr $149 +0
     set $176 +0
-    addr $172 +0
+    addr $149 +0
     push 24 u64
     capoffset
     set $176 +8
-    get $176 +0 i128
-    call "sum"
+    push 1 i64
+    set $176 +16
+    addr $176 +0
+    call "first_of"
     set $175 +0
     get $175 +0 i64
     call "printf"
-    addr $172 +0
-    set $177 +0
     addr $178 +0
-    addr $177 +0
+    addr $1 +0
     memcpy 8, 8
-    addr $180 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $180 +0 u64
-    addr $182 +0
-    addr $178 +0
-    memcpy 8, 8
-    get $182 +0 u64
+    get $178 +0 u64
+    addr $149 +0
+    set $180 +0
+    addr $149 +0
     push 24 u64
     capoffset
-    set $182 +8
-    get $182 +0 i128
-    call "sum"
-    set $181 +0
-    get $181 +0 i64
+    set $180 +8
+    push 2 i64
+    set $180 +16
+    addr $180 +0
+    call "first_tuple"
+    set $179 +0
+    get $179 +0 i64
     call "printf"
-    addr $184 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $184 +0 u64
-    addr $186 +0
-    addr $178 +0
-    memcpy 8, 8
-    push 2 u64
-    set $187 +0
-    get $186 +0 u64
-    push 0 i64
+    push 1 i64
+    set $181 +0
+    push 2 i64
+    set $181 +8
+    addr $181 +0
+    set $183 +0
+    addr $181 +0
+    push 16 u64
     capoffset
+    set $183 +8
+    get $183 +0 i128
+    call "fill"
+    addr $185 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $185 +0 u64
+    push 0 u64
+    set $187 +0
+    addr $181 +0
     get $187 +0 u64
     push 8 u64
     mul u64
     capoffset
     set $188 +0
-    addr $185 +0
+    addr $186 +0
     get $188 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $185 +0 i64
+    get $186 +0 i64
     call "printf"
-    addr $172 +0
-    set $189 +0
-    addr $172 +0
-    push 24 u64
-    capoffset
-    set $189 +8
     addr $190 +0
-    addr $189 +0
-    memcpy 16, 8
-    addr $192 +0
-    addr $5 +0
+    addr $1 +0
     memcpy 8, 8
-    get $192 +0 u64
-    addr $195 +0
-    addr $190 +0
-    memcpy 16, 8
-    get $195 +0 i128
-    global "TI_I64"
-    set $197 +0
-    addr $196 +0
-    get $197 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 16, 8
-    get $196 +0 i128
-    call "len"
-    set $194 +0
-    get $194 +0 u64
-    cast u64 -> i64
-    set $193 +0
-    get $193 +0 i64
-    call "printf"
-    addr $199 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $199 +0 u64
-    addr $172 +0
-    set $201 +0
-    addr $172 +0
-    push 24 u64
-    capoffset
-    set $201 +8
-    push 1 i64
-    set $201 +16
-    addr $201 +0
-    call "first_of"
-    set $200 +0
-    get $200 +0 i64
-    call "printf"
-    addr $203 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $203 +0 u64
-    addr $172 +0
-    set $205 +0
-    addr $172 +0
-    push 24 u64
-    capoffset
-    set $205 +8
-    push 2 i64
-    set $205 +16
-    addr $205 +0
-    call "first_tuple"
-    set $204 +0
-    get $204 +0 i64
-    call "printf"
-    push 1 i64
-    set $206 +0
-    push 2 i64
-    set $206 +8
-    addr $207 +0
-    addr $206 +0
-    memcpy 16, 8
-    addr $207 +0
-    set $209 +0
-    addr $207 +0
-    push 16 u64
-    capoffset
-    set $209 +8
-    get $209 +0 i128
-    call "fill"
-    addr $211 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $211 +0 u64
-    push 0 u64
-    set $213 +0
-    addr $207 +0
-    get $213 +0 u64
-    push 8 u64
-    mul u64
-    capoffset
-    set $214 +0
-    addr $212 +0
-    get $214 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $212 +0 i64
-    call "printf"
-    addr $216 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $216 +0 u64
+    get $190 +0 u64
     push 1 u64
-    set $218 +0
-    addr $207 +0
-    get $218 +0 u64
+    set $192 +0
+    addr $181 +0
+    get $192 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $219 +0
-    addr $217 +0
-    get $219 +0 u64
+    set $193 +0
+    addr $191 +0
+    get $193 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $217 +0 i64
+    get $191 +0 i64
     call "printf"
-    addr $9 +0
-    set $220 +0
-    addr $221 +0
-    addr $220 +0
+    addr $6 +0
+    set $194 +0
+    addr $196 +0
+    addr $1 +0
     memcpy 8, 8
-    addr $223 +0
-    addr $5 +0
+    get $196 +0 u64
+    addr $199 +0
+    addr $194 +0
     memcpy 8, 8
-    get $223 +0 u64
-    addr $226 +0
-    addr $221 +0
-    memcpy 8, 8
-    addr $225 +0
-    get $226 +0 u64
+    addr $198 +0
+    get $199 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    addr $224 +0
-    get $225 +0 u64
+    addr $197 +0
+    get $198 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $224 +0 i64
+    get $197 +0 i64
     call "printf"
     push 0 i64
     set $0 +0
@@ -1414,215 +1274,179 @@ fn "main":
 fn "read":
   sig: fn(u64) -> i64
   var $0: u64
-  var $1: u64
-  var $2: i64
-  var $3: u64
+  var $1: i64
+  var $2: u64
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $2 +0
     addr $0 +0
     memcpy 8, 8
-    addr $3 +0
     addr $1 +0
-    memcpy 8, 8
-    addr $2 +0
-    get $3 +0 u64
+    get $2 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $2 +0 i64
+    get $1 +0 i64
     ret
 fn "reassign_slice":
   sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> ()
   var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: u64
+  var $1: u64
+  var $2: ()
   var $3: u64
-  var $4: ()
-  var $5: u64
   block 0:
     set $0 +0
+    set $1 +0
+    addr $3 +0
     addr $1 +0
-    addr $0 +0
-    memcpy 16, 8
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
     memcpy 8, 8
-    addr $5 +0
-    addr $3 +0
-    memcpy 8, 8
-    get $5 +0 u64
+    get $3 +0 u64
     push 0 i64
     capoffset
-    addr $1 +0
+    addr $0 +0
     memcpy 16, 8
     ret
 fn "reset_slice":
   sig: fn(u64, {+0: u64, +8: u64} (size 16, align 8)) -> ()
   var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
-  var $2: u64
+  var $1: u64
+  var $2: ()
   var $3: u64
-  var $4: ()
-  var $5: u64
   block 0:
     set $0 +0
+    set $1 +0
+    addr $3 +0
     addr $1 +0
-    addr $0 +0
-    memcpy 16, 8
-    set $2 +0
-    addr $3 +0
-    addr $2 +0
     memcpy 8, 8
-    addr $5 +0
-    addr $3 +0
-    memcpy 8, 8
-    get $5 +0 u64
+    get $3 +0 u64
     push 0 i64
     capoffset
-    addr $1 +0
+    addr $0 +0
     memcpy 16, 8
     ret
 fn "slice_len_ref":
   sig: fn(u64) -> u64
   var $0: u64
   var $1: u64
-  var $2: u64
-  var $3: {+0: u64, +8: u64} (size 16, align 8)
-  var $4: u64
-  var $5: {+0: u64, +8: u64} (size 16, align 8)
-  var $6: u64
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: u64
+  var $4: {+0: u64, +8: u64} (size 16, align 8)
+  var $5: u64
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $3 +0
     addr $0 +0
     memcpy 8, 8
-    addr $4 +0
-    addr $1 +0
-    memcpy 8, 8
-    addr $3 +0
-    get $4 +0 u64
+    addr $2 +0
+    get $3 +0 u64
     push 0 i64
     capoffset
     memcpy 16, 8
-    get $3 +0 i128
+    get $2 +0 i128
     global "TI_I64"
-    set $6 +0
-    addr $5 +0
-    get $6 +0 u64
+    set $5 +0
+    addr $4 +0
+    get $5 +0 u64
     push 0 i64
     capoffset
     memcpy 16, 8
-    get $5 +0 i128
+    get $4 +0 i128
     call "len"
-    set $2 +0
-    get $2 +0 u64
+    set $1 +0
+    get $1 +0 u64
     ret
 fn "sum":
   sig: fn({+0: u64, +8: u64} (size 16, align 8)) -> i64
   var $0: {+0: u64, +8: u64} (size 16, align 8)
-  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: i64
   var $2: i64
-  var $3: i64
-  var $4: i64
-  var $5: u64
+  var $3: u64
+  var $4: ()
+  var $5: bool
   var $6: u64
-  var $7: ()
-  var $8: bool
-  var $9: u64
+  var $7: u64
+  var $8: {+0: u64, +8: u64} (size 16, align 8)
+  var $9: {+0: u64, +8: u64} (size 16, align 8)
   var $10: u64
-  var $11: {+0: u64, +8: u64} (size 16, align 8)
-  var $12: {+0: u64, +8: u64} (size 16, align 8)
-  var $13: u64
-  var $14: ()
-  var $15: i64
-  var $16: i64
-  var $17: {+0: u64, +8: u64} (size 16, align 8)
+  var $11: ()
+  var $12: i64
+  var $13: i64
+  var $14: {+0: u64, +8: u64} (size 16, align 8)
+  var $15: u64
+  var $16: u64
+  var $17: u64
   var $18: u64
-  var $19: u64
-  var $20: u64
-  var $21: u64
   block 0:
     set $0 +0
-    addr $1 +0
-    addr $0 +0
-    memcpy 16, 8
     push 0 i64
-    set $3 +0
-    addr $4 +0
-    addr $3 +0
-    memcpy 8, 8
+    set $2 +0
     push 0 u64
-    set $5 +0
-    addr $6 +0
-    addr $5 +0
-    memcpy 8, 8
+    set $3 +0
     jmp blk1
   block 1:
-    addr $9 +0
     addr $6 +0
+    addr $3 +0
     memcpy 8, 8
-    addr $11 +0
-    addr $1 +0
+    addr $8 +0
+    addr $0 +0
     memcpy 16, 8
-    get $11 +0 i128
+    get $8 +0 i128
     global "TI_I64"
-    set $13 +0
-    addr $12 +0
-    get $13 +0 u64
+    set $10 +0
+    addr $9 +0
+    get $10 +0 u64
     push 0 i64
     capoffset
     memcpy 16, 8
-    get $12 +0 i128
+    get $9 +0 i128
     call "len"
-    set $10 +0
-    get $9 +0 u64
-    get $10 +0 u64
+    set $7 +0
+    get $6 +0 u64
+    get $7 +0 u64
     lt u64
-    set $8 +0
-    get $8 +0 bool
+    set $5 +0
+    get $5 +0 bool
     br blk2 blk3
   block 2:
-    addr $15 +0
-    addr $4 +0
+    addr $12 +0
+    addr $2 +0
     memcpy 8, 8
-    addr $17 +0
-    addr $1 +0
+    addr $14 +0
+    addr $0 +0
     memcpy 16, 8
-    addr $18 +0
-    addr $6 +0
+    addr $15 +0
+    addr $3 +0
     memcpy 8, 8
-    get $17 +0 u64
-    get $18 +0 u64
+    get $14 +0 u64
+    get $15 +0 u64
     push 8 u64
     mul u64
     capoffset
-    set $19 +0
-    addr $16 +0
-    get $19 +0 u64
+    set $16 +0
+    addr $13 +0
+    get $16 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $15 +0 i64
-    get $16 +0 i64
+    get $12 +0 i64
+    get $13 +0 i64
     add i64
-    set $4 +0
-    addr $20 +0
-    addr $6 +0
+    set $2 +0
+    addr $17 +0
+    addr $3 +0
     memcpy 8, 8
     push 1 u64
-    set $21 +0
-    get $20 +0 u64
-    get $21 +0 u64
+    set $18 +0
+    get $17 +0 u64
+    get $18 +0 u64
     add u64
-    set $6 +0
+    set $3 +0
     jmp blk1
   block 3:
+    addr $1 +0
     addr $2 +0
-    addr $4 +0
     memcpy 8, 8
-    get $2 +0 i64
+    get $1 +0 i64
     ret
 extern "printf": fn(u64, i64) -> ()
 static "TI_I64" = <16 bytes>
