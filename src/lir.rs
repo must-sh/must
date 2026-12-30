@@ -2,9 +2,10 @@
 //!
 //! HIR carries rich types (named types, generic instantiations, inference
 //! variables) and high-level constructs (implicit arguments, TDNR, field
-//! names). The LIR resolves all of that: types are concrete and structural,
-//! field accesses use indices, locals use unique indices, and calls are
-//! absent (static initializers cannot call functions).
+//! names, patterns). The LIR resolves all of that: types are concrete and
+//! structural, field accesses use indices, locals use unique indices, and
+//! patterns are desugared into `let`s and `Switch`es. Calls are absent
+//! (static initializers cannot call functions).
 
 use std::collections::HashMap;
 
@@ -186,19 +187,19 @@ pub enum LirExprKind {
     Int(u128),
     Float(f64),
     Bool(bool),
-    Char(u8),
     Str(String),
     Binop(Binop, Box<LirExpr>, Box<LirExpr>),
     Unop(Unop, Box<LirExpr>),
-    Let(LirPat, Box<LirExpr>, Box<LirExpr>),
+    /// Binds a fresh local index to `init` for the extent of `body`.
+    Let(usize, Box<LirExpr>, Box<LirExpr>),
     Var(LirVar),
     If(Box<LirExpr>, Box<LirExpr>, Option<Box<LirExpr>>),
     While(Box<LirExpr>, Box<LirExpr>),
     Assign(Box<LirExpr>, Box<LirExpr>),
     AddressOf(Box<LirExpr>),
     Deref(Box<LirExpr>),
-    Tuple(Vec<LirExpr>),
     Seq(Box<LirExpr>, Box<LirExpr>),
+    /// A struct or tuple: fields in declaration order.
     Struct(Vec<LirExpr>),
     Variant {
         tag: usize,
@@ -216,26 +217,12 @@ pub enum LirExprKind {
         expr: Box<LirExpr>,
         to: LirType,
     },
-    Match {
+    /// Dispatches on an integer tag, selecting the matching arm or the
+    /// default. Patterns are desugared before reaching this point.
+    Switch {
         scrutinee: Box<LirExpr>,
-        arms: Vec<LirMatchArm>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct LirMatchArm {
-    pub pat: LirPat,
-    pub body: LirExpr,
-}
-
-#[derive(Debug, Clone)]
-pub enum LirPat {
-    Wildcard,
-    Var(usize),
-    Tuple(Vec<LirPat>),
-    Variant {
-        tag: usize,
-        payload: Option<Box<LirPat>>,
+        arms: Vec<(usize, LirExpr)>,
+        default: Option<Box<LirExpr>>,
     },
 }
 
@@ -337,13 +324,19 @@ impl<'a> Lowerer<'a> {
             .find_map(|scope| scope.get(&name).copied())
     }
 
+    fn new_local(&mut self) -> usize {
+        let index = self.next_local;
+        self.next_local += 1;
+        index
+    }
+
     fn lower_expr(&mut self, e: &hir::Expr<'a>) -> LirExpr {
         let tp = lower_type(self.db, self.loader, e.tp);
         let kind = match &e.kind {
             hir::ExprKind::Int(n) => LirExprKind::Int(*n as u128),
             hir::ExprKind::Float(s) => LirExprKind::Float(s.text(self.db).parse().unwrap()),
             hir::ExprKind::Bool(b) => LirExprKind::Bool(*b),
-            hir::ExprKind::Char(c) => LirExprKind::Char(*c),
+            hir::ExprKind::Char(c) => LirExprKind::Int(*c as u128),
             hir::ExprKind::Str(s) => LirExprKind::Str(s.text(self.db).clone()),
             hir::ExprKind::Binop(op, e1, e2) => LirExprKind::Binop(
                 *op,
@@ -354,10 +347,9 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::Let(pat, init, body) => {
                 let init = self.lower_expr(init);
                 self.push_scope();
-                let pat = self.lower_pat(pat);
-                let body = self.lower_expr(body);
+                let result = self.bind_pattern(pat, init, body);
                 self.pop_scope();
-                LirExprKind::Let(pat, Box::new(init), Box::new(body))
+                return result;
             }
             hir::ExprKind::Var(var_ref) => LirExprKind::Var(self.lower_var(*var_ref)),
             hir::ExprKind::Call { .. } => unreachable!("function call in static initializer"),
@@ -379,7 +371,7 @@ impl<'a> Lowerer<'a> {
             }
             hir::ExprKind::Deref(inner) => LirExprKind::Deref(Box::new(self.lower_expr(inner))),
             hir::ExprKind::Tuple(exprs) => {
-                LirExprKind::Tuple(exprs.iter().map(|e| self.lower_expr(e)).collect())
+                LirExprKind::Struct(exprs.iter().map(|e| self.lower_expr(e)).collect())
             }
             hir::ExprKind::Seq(e1, e2) => {
                 LirExprKind::Seq(Box::new(self.lower_expr(e1)), Box::new(self.lower_expr(e2)))
@@ -418,21 +410,7 @@ impl<'a> Lowerer<'a> {
                 to: lower_type(self.db, self.loader, *to),
             },
             hir::ExprKind::Match { scrutinee, arms } => {
-                let scrutinee = self.lower_expr(scrutinee);
-                let arms = arms
-                    .iter()
-                    .map(|arm| {
-                        self.push_scope();
-                        let pat = self.lower_pat(&arm.pat);
-                        let body = self.lower_expr(&arm.body);
-                        self.pop_scope();
-                        LirMatchArm { pat, body }
-                    })
-                    .collect();
-                LirExprKind::Match {
-                    scrutinee: Box::new(scrutinee),
-                    arms,
-                }
+                return self.lower_match(scrutinee, arms, tp);
             }
             hir::ExprKind::Error => unreachable!("error expression in static initializer"),
         };
@@ -453,25 +431,136 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn lower_pat(&mut self, pat: &hir::Pattern<'a>) -> LirPat {
+    /// Lowers `match` into a `Switch` on the scrutinee's tag. The scrutinee is
+    /// bound to a local so each arm can project its payload.
+    fn lower_match(
+        &mut self,
+        scrutinee: &hir::Expr<'a>,
+        arms: &[hir::MatchArm<'a>],
+        tp: LirType,
+    ) -> LirExpr {
+        let scrutinee = self.lower_expr(scrutinee);
+        let scrut_tp = scrutinee.tp.clone();
+        let scrut_local = self.new_local();
+        let scrut_var = LirExpr {
+            kind: LirExprKind::Var(LirVar::Local(scrut_local)),
+            tp: scrut_tp,
+        };
+        let tag = LirExpr {
+            kind: LirExprKind::Field {
+                base: Box::new(scrut_var.clone()),
+                index: 0,
+            },
+            tp: LirType::Int(IntType::U64),
+        };
+        let mut switch_arms = vec![];
+        let mut default = None;
+        for arm in arms {
+            match &arm.pat.kind {
+                hir::PatternKind::Variant { tag_index, payload } => {
+                    self.push_scope();
+                    let body = match payload {
+                        Some(payload_pat) => {
+                            let payload_tp = lower_type(self.db, self.loader, payload_pat.tp);
+                            let payload = LirExpr {
+                                kind: LirExprKind::Field {
+                                    base: Box::new(scrut_var.clone()),
+                                    index: 1,
+                                },
+                                tp: payload_tp,
+                            };
+                            self.bind_pattern(payload_pat, payload, &arm.body)
+                        }
+                        None => self.lower_expr(&arm.body),
+                    };
+                    self.pop_scope();
+                    switch_arms.push((*tag_index, body));
+                }
+                _ => {
+                    if default.is_none() {
+                        self.push_scope();
+                        let body = self.bind_pattern(&arm.pat, scrut_var.clone(), &arm.body);
+                        self.pop_scope();
+                        default = Some(Box::new(body));
+                    }
+                }
+            }
+        }
+        let switch = LirExpr {
+            kind: LirExprKind::Switch {
+                scrutinee: Box::new(tag),
+                arms: switch_arms,
+                default,
+            },
+            tp: tp.clone(),
+        };
+        LirExpr {
+            kind: LirExprKind::Let(scrut_local, Box::new(scrutinee), Box::new(switch)),
+            tp,
+        }
+    }
+
+    /// Binds `pat` to `value`, then lowers `body` with the pattern's variables
+    /// in scope. Patterns are flattened into a chain of single-local `let`s.
+    fn bind_pattern(
+        &mut self,
+        pat: &hir::Pattern<'a>,
+        value: LirExpr,
+        body: &hir::Expr<'a>,
+    ) -> LirExpr {
+        let mut bindings = vec![];
+        self.flatten_pat(pat, value, &mut bindings);
+        let mut result = self.lower_expr(body);
+        for (index, value) in bindings.into_iter().rev() {
+            let tp = result.tp.clone();
+            result = LirExpr {
+                kind: LirExprKind::Let(index, Box::new(value), Box::new(result)),
+                tp,
+            };
+        }
+        result
+    }
+
+    fn flatten_pat(
+        &mut self,
+        pat: &hir::Pattern<'a>,
+        value: LirExpr,
+        bindings: &mut Vec<(usize, LirExpr)>,
+    ) {
         match &pat.kind {
-            hir::PatternKind::Wildcard => LirPat::Wildcard,
+            hir::PatternKind::Wildcard => {
+                let index = self.new_local();
+                bindings.push((index, value));
+            }
             hir::PatternKind::Var(name, _) => {
-                let index = self.next_local;
-                self.next_local += 1;
+                let index = self.new_local();
                 self.scopes
                     .last_mut()
                     .expect("at least one scope")
                     .insert(*name, index);
-                LirPat::Var(index)
+                bindings.push((index, value));
             }
             hir::PatternKind::Tuple(pats) => {
-                LirPat::Tuple(pats.iter().map(|p| self.lower_pat(p)).collect())
+                let temp = self.new_local();
+                let temp_tp = value.tp.clone();
+                bindings.push((temp, value));
+                for (i, sub) in pats.iter().enumerate() {
+                    let field = LirExpr {
+                        kind: LirExprKind::Field {
+                            base: Box::new(LirExpr {
+                                kind: LirExprKind::Var(LirVar::Local(temp)),
+                                tp: temp_tp.clone(),
+                            }),
+                            index: i,
+                        },
+                        tp: lower_type(self.db, self.loader, sub.tp),
+                    };
+                    self.flatten_pat(sub, field, bindings);
+                }
             }
-            hir::PatternKind::Variant { tag_index, payload } => LirPat::Variant {
-                tag: *tag_index,
-                payload: payload.as_ref().map(|p| Box::new(self.lower_pat(p))),
-            },
+            hir::PatternKind::Variant { .. } => {
+                unreachable!("variant patterns are handled by match lowering")
+            }
             hir::PatternKind::Error => unreachable!("error pattern in static initializer"),
         }
     }

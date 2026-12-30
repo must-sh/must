@@ -14,7 +14,7 @@ use crate::{
     bytecode,
     common::{Binop, Unop},
     driver,
-    lir::{self, FloatType, IntType, LirExpr, LirExprKind, LirMatchArm, LirPat, LirType, LirVar},
+    lir::{self, FloatType, IntType, LirExpr, LirExprKind, LirType, LirVar},
     module::{DefId, ModuleId, ModuleLoader},
     resolve::{self, ValueItem},
 };
@@ -540,7 +540,6 @@ impl<'a> Evaluator<'a> {
                 _ => unreachable!("float literal of non-float type"),
             },
             LirExprKind::Bool(b) => ValueKind::Bool(*b),
-            LirExprKind::Char(c) => ValueKind::UInt(*c as u128),
             LirExprKind::Str(s) => ValueKind::Array(
                 s.bytes()
                     .chain(std::iter::once(0))
@@ -552,11 +551,11 @@ impl<'a> Evaluator<'a> {
             ),
             LirExprKind::Binop(op, e1, e2) => return self.eval_binop(*op, e1, e2, &e.tp),
             LirExprKind::Unop(op, e1) => return self.eval_unop(*op, e1, &e.tp),
-            LirExprKind::Let(pat, init, body) => {
+            LirExprKind::Let(index, init, body) => {
                 let value = self.eval(init);
-                self.bind_pattern(pat, value);
+                self.bind_local(*index, value);
                 let result = self.eval(body);
-                self.unbind_pattern(pat);
+                self.unbind_local(*index);
                 return result;
             }
             LirExprKind::Var(var) => return self.eval_var(var, &e.tp),
@@ -608,13 +607,6 @@ impl<'a> Evaluator<'a> {
                 };
                 return self.read_pointer(&ptr);
             }
-            LirExprKind::Tuple(exprs) => {
-                if exprs.is_empty() {
-                    ValueKind::Unit
-                } else {
-                    ValueKind::Struct(exprs.iter().map(|e| self.eval(e)).collect())
-                }
-            }
             LirExprKind::Seq(e1, e2) => {
                 self.eval(e1);
                 return self.eval(e2);
@@ -652,7 +644,22 @@ impl<'a> Evaluator<'a> {
                 ValueKind::Range { start, end }
             }
             LirExprKind::Cast { expr, to } => return self.eval_cast(expr, to),
-            LirExprKind::Match { scrutinee, arms } => return self.eval_match(scrutinee, arms),
+            LirExprKind::Switch {
+                scrutinee,
+                arms,
+                default,
+            } => {
+                let tag = as_u64(&self.eval(scrutinee)) as usize;
+                for (arm_tag, body) in arms {
+                    if *arm_tag == tag {
+                        return self.eval(body);
+                    }
+                }
+                if let Some(default) = default {
+                    return self.eval(default);
+                }
+                unreachable!("no matching switch arm")
+            }
         };
         Value {
             kind,
@@ -1002,87 +1009,15 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn eval_match(&mut self, scrutinee: &LirExpr, arms: &[LirMatchArm]) -> Value {
-        let scrut = self.eval(scrutinee);
-        let ValueKind::Variant { tag, payload } = &scrut.kind else {
-            unreachable!("match on a non-variant")
-        };
-        for arm in arms {
-            match &arm.pat {
-                LirPat::Variant {
-                    tag: arm_tag,
-                    payload: arm_payload,
-                } => {
-                    if *tag == *arm_tag {
-                        if let Some(pat) = arm_payload {
-                            self.bind_pattern(pat, (**payload).clone());
-                        }
-                        let result = self.eval(&arm.body);
-                        if let Some(pat) = arm_payload {
-                            self.unbind_pattern(pat);
-                        }
-                        return result;
-                    }
-                }
-                _ => {
-                    self.bind_pattern(&arm.pat, scrut.clone());
-                    let result = self.eval(&arm.body);
-                    self.unbind_pattern(&arm.pat);
-                    return result;
-                }
-            }
+    fn bind_local(&mut self, index: usize, value: Value) {
+        if self.locals.len() <= index {
+            self.locals.resize(index + 1, None);
         }
-        unreachable!("no matching match arm")
+        self.locals[index] = Some(value);
     }
 
-    fn bind_pattern(&mut self, pat: &LirPat, value: Value) {
-        match pat {
-            LirPat::Wildcard => {}
-            LirPat::Var(index) => {
-                if self.locals.len() <= *index {
-                    self.locals.resize(*index + 1, None);
-                }
-                self.locals[*index] = Some(value);
-            }
-            LirPat::Tuple(pats) => {
-                let ValueKind::Struct(values) = value.kind else {
-                    unreachable!("tuple pattern matched against a non-tuple value")
-                };
-                for (pat, value) in pats.iter().zip(values) {
-                    self.bind_pattern(pat, value);
-                }
-            }
-            LirPat::Variant { tag, payload } => {
-                let ValueKind::Variant {
-                    tag: actual,
-                    payload: payload_value,
-                } = value.kind
-                else {
-                    unreachable!("variant pattern matched against a non-variant value")
-                };
-                assert_eq!(*tag, actual);
-                if let Some(pat) = payload {
-                    self.bind_pattern(pat, *payload_value);
-                }
-            }
-        }
-    }
-
-    fn unbind_pattern(&mut self, pat: &LirPat) {
-        match pat {
-            LirPat::Wildcard => {}
-            LirPat::Var(index) => self.locals[*index] = None,
-            LirPat::Tuple(pats) => {
-                for pat in pats {
-                    self.unbind_pattern(pat);
-                }
-            }
-            LirPat::Variant { payload, .. } => {
-                if let Some(pat) = payload {
-                    self.unbind_pattern(pat);
-                }
-            }
-        }
+    fn unbind_local(&mut self, index: usize) {
+        self.locals[index] = None;
     }
 
     fn eval_place(&mut self, e: &LirExpr) -> Option<Place> {
