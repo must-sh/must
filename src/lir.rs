@@ -580,7 +580,6 @@ fn hir_field_index<'a>(
             .position(|(name, _)| *name == field)
             .expect("field was resolved during type checking"),
         TypeData::Slice(..) => match field.text(db).as_str() {
-            "ptr" => 0,
             "len" => 1,
             _ => unreachable!("slice has no field `{}`", field.text(db)),
         },

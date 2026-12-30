@@ -8,8 +8,7 @@
 # passed explicitly as `~name = value`. Unnamed parameters (`_: T` or
 # `~_: T`) are still bound under a synthetic name and can be resolved as
 # implicits inside the function body.
-type ptr[T] = u64
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 type inner_box = .{ x: i64, y: bool }
 type outer_box = .{ inner: inner_box, z: bool }
@@ -290,7 +289,7 @@ fn test_match_arm() -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     printf(fmt, test_basic()); # 15
     printf(fmt, test_shadowing()); # 7
     printf(fmt, test_explicit()); # 95

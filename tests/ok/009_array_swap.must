@@ -1,6 +1,5 @@
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn swap(x: &mut i64, y: &mut i64) {
     let tmp = *x in
@@ -9,7 +8,7 @@ fn swap(x: &mut i64, y: &mut i64) {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let mut data = [0, 1, 2, 3] in
     swap(&data[0], &data[2]);
     printf(fmt, data[0]);

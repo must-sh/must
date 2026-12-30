@@ -616,11 +616,6 @@ impl<'a> Builder<'a> {
                         self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
                         dest.add_offset(8).store(self);
                     }
-                    // A `{ ptr, len }` struct casts to a slice: the struct's
-                    // layout already matches the slice header.
-                    (TypeData::Struct(..), TypeData::Slice(..)) => {
-                        self.lower(expr, dest);
-                    }
                     _ => unreachable!("type checker rejected this cast"),
                 }
             }
@@ -719,7 +714,6 @@ impl<'a> Builder<'a> {
     pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
         match tp.data(self.db) {
             TypeData::Slice(_, _) => match field_name.text(self.db).as_str() {
-                "ptr" => 0,
                 "len" => 8,
                 _ => panic!("slice has no field '{}'", field_name.text(self.db)),
             },

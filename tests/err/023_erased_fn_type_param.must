@@ -3,9 +3,8 @@
 # size-independent positions (e.g. inside a slice). A generic function can
 # be instantiated to a concrete function type, but the instantiated
 # signature must still match.
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn slice_len[T](x: []mut T) -> u64 {
     x.len
@@ -32,7 +31,7 @@ fn wrong_ret(f: fn([]mut i64) -> i64, x: []mut i64) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let mut arr = [1, 2] in
     printf(fmt, wrong_ret(slice_len, &arr as []mut i64) as i64);
     printf(fmt, 0);

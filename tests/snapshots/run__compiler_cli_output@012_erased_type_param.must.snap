@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_err_case(binary_path, path)"
 input_file: tests/err/012_erased_type_param.must
 ---
 COMPILER EXIT CODE: 1
@@ -9,63 +9,63 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:18:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:17:4 ]
     │
- 18 │ fn bad_param[T](x: T) -> u64 {
+ 17 │ fn bad_param[T](x: T) -> u64 {
     │    ────┬────  
     │        ╰────── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:23:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:22:4 ]
     │
- 23 │ fn bad_ret[T](x: []mut T) -> T {
+ 22 │ fn bad_ret[T](x: []mut T) -> T {
     │    ───┬───  
     │       ╰───── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:24:5 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:23:5 ]
     │
- 24 │     x[0]
+ 23 │     x[0]
     │     ──┬─  
     │       ╰─── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:29:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:28:4 ]
     │
- 29 │ fn bad_nested[T](o: Option[T]) -> u64 {
+ 28 │ fn bad_nested[T](o: Option[T]) -> u64 {
     │    ─────┬────  
     │         ╰────── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:30:5 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:29:5 ]
     │
- 30 │     o.tag
+ 29 │     o.tag
     │     ┬  
     │     ╰── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:35:13 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:34:13 ]
     │
- 35 │     let v = x[0] in
+ 34 │     let v = x[0] in
     │             ──┬─  
     │               ╰─── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: generic function expects 1 type argument, got 2
-    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:45:17 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/012_erased_type_param.must:44:17 ]
     │
- 45 │     printf(fmt, slice_len::[i64, u8](&arr as []mut i64) as i64);
+ 44 │     printf(fmt, slice_len::[i64, u8](&arr as []mut i64) as i64);
     │                 ────┬────  
     │                     ╰────── generic function expects 1 type argument, got 2
 ────╯

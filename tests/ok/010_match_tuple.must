@@ -1,15 +1,14 @@
 # Tuple patterns in `let`: bindings are destructured from the value's
 # type, including nested tuples and the wildcard.
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn pair() -> (i64, i64) {
     (2, 3)
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let ((a, b), c) = ((1, 2), 3) in
     printf(fmt, a * 100 + b * 10 + c);
     let (x, _) = pair() in

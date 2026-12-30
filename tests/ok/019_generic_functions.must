@@ -5,11 +5,10 @@
 # compiled once, with no per-instantiation code — so a type parameter may
 # only appear where its layout does not matter, e.g. inside a slice (see
 # err/012 for the rejected forms).
-type ptr[T] = u64
 # A phantom type parameter: `U64[T]` is just `u64` underneath.
 type U64[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn double(x: i64) -> i64 {
     x * 2
@@ -54,7 +53,7 @@ fn get_arr() -> [3]i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let mut arr = get_arr() in
     # the type arguments are inferred from the value arguments
     printf(fmt, slice_len(&arr as []mut i64) as i64);

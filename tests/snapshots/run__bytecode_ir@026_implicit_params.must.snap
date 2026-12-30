@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_bytecode_ir(binary_path, path)"
 input_file: tests/ok/026_implicit_params.must
 ---
 COMPILER EXIT CODE: 0
@@ -480,77 +480,79 @@ fn "main":
   var $2: {+0: u64, +8: u64} (size 16, align 8)
   var $3: [4]u8 (size 4, align 1)
   var $4: u64
-  var $5: ()
+  var $5: u64
   var $6: u64
-  var $7: i64
-  var $8: ()
-  var $9: u64
-  var $10: i64
-  var $11: ()
-  var $12: u64
-  var $13: i64
-  var $14: ()
-  var $15: u64
-  var $16: i64
-  var $17: ()
-  var $18: u64
-  var $19: i64
-  var $20: ()
-  var $21: u64
-  var $22: i64
-  var $23: ()
-  var $24: u64
-  var $25: i64
-  var $26: ()
-  var $27: u64
-  var $28: i64
+  var $7: ()
+  var $8: u64
+  var $9: i64
+  var $10: ()
+  var $11: u64
+  var $12: i64
+  var $13: ()
+  var $14: u64
+  var $15: i64
+  var $16: ()
+  var $17: u64
+  var $18: i64
+  var $19: ()
+  var $20: u64
+  var $21: i64
+  var $22: ()
+  var $23: u64
+  var $24: i64
+  var $25: ()
+  var $26: u64
+  var $27: i64
+  var $28: ()
   var $29: u64
-  var $30: ()
+  var $30: i64
   var $31: u64
-  var $32: i64
-  var $33: ()
-  var $34: u64
-  var $35: i64
-  var $36: ()
-  var $37: u64
-  var $38: i64
-  var $39: ()
-  var $40: u64
-  var $41: i64
-  var $42: ()
-  var $43: u64
-  var $44: i64
-  var $45: ()
-  var $46: u64
-  var $47: i64
-  var $48: ()
-  var $49: u64
-  var $50: i64
-  var $51: ()
-  var $52: u64
-  var $53: i64
-  var $54: ()
-  var $55: u64
-  var $56: i64
-  var $57: ()
-  var $58: u64
-  var $59: i64
-  var $60: ()
-  var $61: u64
-  var $62: i64
-  var $63: ()
-  var $64: u64
-  var $65: i64
-  var $66: ()
-  var $67: u64
-  var $68: i64
-  var $69: ()
-  var $70: u64
-  var $71: i64
+  var $32: ()
+  var $33: u64
+  var $34: i64
+  var $35: ()
+  var $36: u64
+  var $37: i64
+  var $38: ()
+  var $39: u64
+  var $40: i64
+  var $41: ()
+  var $42: u64
+  var $43: i64
+  var $44: ()
+  var $45: u64
+  var $46: i64
+  var $47: ()
+  var $48: u64
+  var $49: i64
+  var $50: ()
+  var $51: u64
+  var $52: i64
+  var $53: ()
+  var $54: u64
+  var $55: i64
+  var $56: ()
+  var $57: u64
+  var $58: i64
+  var $59: ()
+  var $60: u64
+  var $61: i64
+  var $62: ()
+  var $63: u64
+  var $64: i64
+  var $65: ()
+  var $66: u64
+  var $67: i64
+  var $68: ()
+  var $69: u64
+  var $70: i64
+  var $71: ()
   var $72: u64
-  var $73: ()
+  var $73: i64
   var $74: u64
-  var $75: i64
+  var $75: ()
+  var $76: u64
+  var $77: i64
   block 0:
     push 37 u8
     set $3 +0
@@ -564,201 +566,210 @@ fn "main":
     set $2 +0
     push 4 u64
     set $2 +8
-    addr $1 +0
-    addr $2 +0
-    memcpy 8, 8
-    addr $4 +0
-    addr $1 +0
-    memcpy 8, 8
+    get $2 +0 u64
+    push 0 u64
+    set $4 +0
+    get $4 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $5 +0
+    get $5 +0 u64
+    push 0 i64
+    capoffset
+    set $1 +0
     addr $6 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
-    get $6 +0 u64
+    addr $8 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $8 +0 u64
     call "test_basic"
-    set $7 +0
-    get $7 +0 i64
+    set $9 +0
+    get $9 +0 i64
     call "printf"
-    addr $9 +0
-    addr $4 +0
+    addr $11 +0
+    addr $6 +0
     memcpy 8, 8
-    get $9 +0 u64
+    get $11 +0 u64
     call "test_shadowing"
-    set $10 +0
-    get $10 +0 i64
+    set $12 +0
+    get $12 +0 i64
     call "printf"
-    addr $12 +0
-    addr $4 +0
+    addr $14 +0
+    addr $6 +0
     memcpy 8, 8
-    get $12 +0 u64
+    get $14 +0 u64
     call "test_explicit"
-    set $13 +0
-    get $13 +0 i64
+    set $15 +0
+    get $15 +0 i64
     call "printf"
-    addr $15 +0
-    addr $4 +0
+    addr $17 +0
+    addr $6 +0
     memcpy 8, 8
-    get $15 +0 u64
+    get $17 +0 u64
     call "test_multiple"
-    set $16 +0
-    get $16 +0 i64
+    set $18 +0
+    get $18 +0 i64
     call "printf"
-    addr $18 +0
-    addr $4 +0
+    addr $20 +0
+    addr $6 +0
     memcpy 8, 8
-    get $18 +0 u64
+    get $20 +0 u64
     call "test_explicit_multiple"
-    set $19 +0
-    get $19 +0 i64
+    set $21 +0
+    get $21 +0 i64
     call "printf"
-    addr $21 +0
-    addr $4 +0
+    addr $23 +0
+    addr $6 +0
     memcpy 8, 8
-    get $21 +0 u64
+    get $23 +0 u64
     call "test_box"
-    set $22 +0
-    get $22 +0 i64
+    set $24 +0
+    get $24 +0 i64
     call "printf"
-    addr $24 +0
-    addr $4 +0
+    addr $26 +0
+    addr $6 +0
     memcpy 8, 8
-    get $24 +0 u64
+    get $26 +0 u64
     call "test_typeclass"
-    set $25 +0
-    get $25 +0 i64
+    set $27 +0
+    get $27 +0 i64
     call "printf"
-    addr $27 +0
-    addr $4 +0
+    addr $29 +0
+    addr $6 +0
     memcpy 8, 8
-    get $27 +0 u64
-    call "test_generic"
-    set $29 +0
     get $29 +0 u64
-    cast u64 -> i64
-    set $28 +0
-    get $28 +0 i64
-    call "printf"
-    addr $31 +0
-    addr $4 +0
-    memcpy 8, 8
+    call "test_generic"
+    set $31 +0
     get $31 +0 u64
-    call "test_apply"
-    set $32 +0
-    get $32 +0 i64
-    call "printf"
-    addr $34 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $34 +0 u64
-    call "test_apply_implicit"
-    set $35 +0
-    get $35 +0 i64
-    call "printf"
-    addr $37 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $37 +0 u64
-    call "test_global"
-    set $38 +0
-    get $38 +0 i64
-    call "printf"
-    addr $40 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $40 +0 u64
-    call "test_ref"
-    set $41 +0
-    get $41 +0 i64
-    call "printf"
-    addr $43 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $43 +0 u64
-    call "test_slice"
-    set $44 +0
-    get $44 +0 i64
-    call "printf"
-    addr $46 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $46 +0 u64
-    call "test_field_slice"
-    set $47 +0
-    get $47 +0 i64
-    call "printf"
-    addr $49 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $49 +0 u64
-    call "test_fn_value"
-    set $50 +0
-    get $50 +0 i64
-    call "printf"
-    addr $52 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $52 +0 u64
-    call "test_wildcard"
-    set $53 +0
-    get $53 +0 i64
-    call "printf"
-    addr $55 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $55 +0 u64
-    call "test_unnamed_positional"
-    set $56 +0
-    get $56 +0 i64
-    call "printf"
-    addr $58 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $58 +0 u64
-    call "test_field_projection"
-    set $59 +0
-    get $59 +0 i64
-    call "printf"
-    addr $61 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $61 +0 u64
-    call "test_nested_field_projection"
-    set $62 +0
-    get $62 +0 i64
-    call "printf"
-    addr $64 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $64 +0 u64
-    call "test_named_nested_field_projection"
-    set $65 +0
-    get $65 +0 i64
-    call "printf"
-    addr $67 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $67 +0 u64
-    call "test_unnamed_forward"
-    set $68 +0
-    get $68 +0 i64
-    call "printf"
-    addr $70 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $70 +0 u64
-    call "test_generic_fn_type"
-    set $72 +0
-    get $72 +0 u64
     cast u64 -> i64
-    set $71 +0
-    get $71 +0 i64
+    set $30 +0
+    get $30 +0 i64
     call "printf"
-    addr $74 +0
-    addr $4 +0
+    addr $33 +0
+    addr $6 +0
     memcpy 8, 8
+    get $33 +0 u64
+    call "test_apply"
+    set $34 +0
+    get $34 +0 i64
+    call "printf"
+    addr $36 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $36 +0 u64
+    call "test_apply_implicit"
+    set $37 +0
+    get $37 +0 i64
+    call "printf"
+    addr $39 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $39 +0 u64
+    call "test_global"
+    set $40 +0
+    get $40 +0 i64
+    call "printf"
+    addr $42 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $42 +0 u64
+    call "test_ref"
+    set $43 +0
+    get $43 +0 i64
+    call "printf"
+    addr $45 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $45 +0 u64
+    call "test_slice"
+    set $46 +0
+    get $46 +0 i64
+    call "printf"
+    addr $48 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $48 +0 u64
+    call "test_field_slice"
+    set $49 +0
+    get $49 +0 i64
+    call "printf"
+    addr $51 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $51 +0 u64
+    call "test_fn_value"
+    set $52 +0
+    get $52 +0 i64
+    call "printf"
+    addr $54 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $54 +0 u64
+    call "test_wildcard"
+    set $55 +0
+    get $55 +0 i64
+    call "printf"
+    addr $57 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $57 +0 u64
+    call "test_unnamed_positional"
+    set $58 +0
+    get $58 +0 i64
+    call "printf"
+    addr $60 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $60 +0 u64
+    call "test_field_projection"
+    set $61 +0
+    get $61 +0 i64
+    call "printf"
+    addr $63 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $63 +0 u64
+    call "test_nested_field_projection"
+    set $64 +0
+    get $64 +0 i64
+    call "printf"
+    addr $66 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $66 +0 u64
+    call "test_named_nested_field_projection"
+    set $67 +0
+    get $67 +0 i64
+    call "printf"
+    addr $69 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $69 +0 u64
+    call "test_unnamed_forward"
+    set $70 +0
+    get $70 +0 i64
+    call "printf"
+    addr $72 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $72 +0 u64
+    call "test_generic_fn_type"
+    set $74 +0
     get $74 +0 u64
+    cast u64 -> i64
+    set $73 +0
+    get $73 +0 i64
+    call "printf"
+    addr $76 +0
+    addr $6 +0
+    memcpy 8, 8
+    get $76 +0 u64
     call "test_match_arm"
-    set $75 +0
-    get $75 +0 i64
+    set $77 +0
+    get $77 +0 i64
     call "printf"
     push 0 i64
     set $0 +0

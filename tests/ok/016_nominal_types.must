@@ -8,7 +8,7 @@ type ptr[T] = u64
 type Point = .{ x: i64, y: i64 }
 type Ints = []i64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn dist_sq(p: Point) -> i64 {
     p.x * p.x + p.y * p.y
@@ -23,7 +23,7 @@ fn second(xs: Ints) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     # an integer literal coerces into the named pointer type, and an
     # explicit cast reads it back as an integer
     let p = 42 as ptr[u8] in

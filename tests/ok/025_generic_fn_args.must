@@ -4,9 +4,8 @@
 # are erased, so a generic function value is a single code pointer; each
 # call through it instantiates its type parameters, inferred from the
 # arguments or applied explicitly.
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn slice_len[T](x: []mut T) -> u64 {
     x.len
@@ -80,7 +79,7 @@ fn via_struct(h: Holder, x: []mut i64) -> u64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let mut arr = [1, 2, 3] in
     let mut bytes = [4, 5] in
     printf(fmt, apply(slice_len, &arr as []mut i64) as i64);

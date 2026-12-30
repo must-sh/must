@@ -156,7 +156,6 @@ fn field_offset(tp: &LirType, index: usize) -> usize {
             _ => unreachable!(),
         },
         LirType::Slice(_) => match index {
-            0 => 0,
             1 => 8,
             _ => unreachable!(),
         },
@@ -185,13 +184,6 @@ fn read_path(value: &Value, path: &[Access]) -> Value {
     match (&value.kind, access) {
         (ValueKind::Struct(values), Access::Field(i)) => read_path(&values[*i], rest),
         (ValueKind::Array(elems), Access::Index(i)) => read_path(&elems[*i], rest),
-        (ValueKind::Slice { ptr, .. }, Access::Field(0)) => {
-            assert!(rest.is_empty(), "cannot project through a slice pointer");
-            Value {
-                kind: ValueKind::Ptr(ptr.clone()),
-                tp: LirType::Int(IntType::U64),
-            }
-        }
         (ValueKind::Slice { len, .. }, Access::Field(1)) => {
             assert!(rest.is_empty(), "cannot project through a slice length");
             Value {
@@ -236,13 +228,6 @@ fn write_path(value: &mut Value, path: &[Access], new_value: Value) {
             write_path(&mut values[*i], rest, new_value)
         }
         (ValueKind::Array(elems), Access::Index(i)) => write_path(&mut elems[*i], rest, new_value),
-        (ValueKind::Slice { ptr, .. }, Access::Field(0)) => {
-            assert!(rest.is_empty(), "cannot project through a slice pointer");
-            let ValueKind::Ptr(new_ptr) = new_value.kind else {
-                unreachable!("slice pointer must be a pointer")
-            };
-            *ptr = new_ptr;
-        }
         (ValueKind::Slice { len, .. }, Access::Field(1)) => {
             assert!(rest.is_empty(), "cannot project through a slice length");
             *len = as_u64(&new_value);
@@ -373,67 +358,6 @@ fn advance_pointer(ptr: Pointer, start: usize, elem_tp: &LirType) -> Pointer {
                 offset: offset + delta,
             }
         }
-    }
-}
-
-/// Adjusts a pointer by a byte delta (raw pointer arithmetic).
-fn adjust_pointer(ptr: Pointer, delta: i64) -> Pointer {
-    let add = |offset: usize| -> usize {
-        if delta >= 0 {
-            offset
-                .checked_add(delta as usize)
-                .expect("pointer offset overflow")
-        } else {
-            offset
-                .checked_sub(delta.unsigned_abs() as usize)
-                .expect("pointer offset underflow")
-        }
-    };
-    match ptr {
-        Pointer::Static {
-            symbol,
-            path,
-            offset,
-        } => Pointer::Static {
-            symbol,
-            path,
-            offset: add(offset),
-        },
-        Pointer::Local { slot, path, offset } => Pointer::Local {
-            slot,
-            path,
-            offset: add(offset),
-        },
-    }
-}
-
-fn pointer_diff(a: &Pointer, b: &Pointer) -> i64 {
-    match (a, b) {
-        (
-            Pointer::Static {
-                symbol: s1,
-                offset: o1,
-                ..
-            },
-            Pointer::Static {
-                symbol: s2,
-                offset: o2,
-                ..
-            },
-        ) if s1 == s2 => *o1 as i64 - *o2 as i64,
-        (
-            Pointer::Local {
-                slot: s1,
-                offset: o1,
-                ..
-            },
-            Pointer::Local {
-                slot: s2,
-                offset: o2,
-                ..
-            },
-        ) if s1 == s2 => *o1 as i64 - *o2 as i64,
-        _ => panic!("cannot subtract pointers with different bases"),
     }
 }
 
@@ -850,13 +774,7 @@ impl<'a> Evaluator<'a> {
         let value = self.eval(expr);
         let kind = match (&expr.tp, to) {
             (LirType::Int(from), LirType::Int(to)) => {
-                if let ValueKind::Ptr(ptr) = &value.kind {
-                    assert!(
-                        to.size() == 8,
-                        "cannot cast a pointer to a non-64-bit integer"
-                    );
-                    ValueKind::Ptr(ptr.clone())
-                } else if from.is_signed() && to.is_signed() {
+                if from.is_signed() && to.is_signed() {
                     ValueKind::Int(to.wrap_i128(as_i128(&value)))
                 } else if from.is_signed() {
                     ValueKind::UInt(to.wrap_u128(as_i128(&value) as u128))
@@ -916,24 +834,6 @@ impl<'a> Evaluator<'a> {
                 ValueKind::Slice {
                     ptr,
                     len: *n as u64,
-                }
-            }
-            (LirType::Struct(_), LirType::Slice(_)) => {
-                let ValueKind::Struct(fields) = value.kind else {
-                    unreachable!("expected a struct value")
-                };
-                let [ptr, len] = fields.as_slice() else {
-                    unreachable!("struct-to-slice cast requires two fields")
-                };
-                let ValueKind::Ptr(ptr) = ptr.kind.clone() else {
-                    unreachable!("slice pointer field must be a pointer")
-                };
-                let ValueKind::UInt(len) = &len.kind else {
-                    unreachable!("slice length field must be an integer")
-                };
-                ValueKind::Slice {
-                    ptr,
-                    len: *len as u64,
                 }
             }
             (LirType::Slice(_), LirType::Slice(_)) | (LirType::Ref(_), LirType::Ref(_)) => {
@@ -1111,39 +1011,13 @@ impl<'a> Evaluator<'a> {
 
 fn eval_ptr_binop(op: Binop, a: &Value, b: &Value, result_tp: &LirType) -> Value {
     let kind = match op {
-        Binop::Add => match (&a.kind, &b.kind) {
-            (ValueKind::Ptr(ptr), ValueKind::Int(_) | ValueKind::UInt(_)) => {
-                ValueKind::Ptr(adjust_pointer(ptr.clone(), as_i128(b) as i64))
-            }
-            (ValueKind::Int(_) | ValueKind::UInt(_), ValueKind::Ptr(ptr)) => {
-                ValueKind::Ptr(adjust_pointer(ptr.clone(), as_i128(a) as i64))
-            }
-            _ => unreachable!("invalid pointer addition"),
-        },
-        Binop::Sub => match (&a.kind, &b.kind) {
-            (ValueKind::Ptr(ptr), ValueKind::Int(_) | ValueKind::UInt(_)) => {
-                ValueKind::Ptr(adjust_pointer(ptr.clone(), -(as_i128(b) as i64)))
-            }
-            (ValueKind::Ptr(pa), ValueKind::Ptr(pb)) => {
-                let diff = pointer_diff(pa, pb);
-                let LirType::Int(tp) = result_tp else {
-                    unreachable!("pointer difference must be an integer")
-                };
-                if tp.is_signed() {
-                    ValueKind::Int(tp.wrap_i128(diff as i128))
-                } else {
-                    ValueKind::UInt(tp.wrap_u128(diff as u128))
-                }
-            }
-            _ => unreachable!("invalid pointer subtraction"),
-        },
         Binop::Eq | Binop::NEq | Binop::Lt | Binop::Gt | Binop::Le | Binop::Ge => {
             let (ValueKind::Ptr(pa), ValueKind::Ptr(pb)) = (&a.kind, &b.kind) else {
                 unreachable!("cannot compare a pointer with a non-pointer")
             };
             ValueKind::Bool(compare_pointers(op, pa, pb))
         }
-        _ => unreachable!("invalid pointer operator"),
+        _ => unreachable!("pointer arithmetic is not supported"),
     };
     Value {
         kind,

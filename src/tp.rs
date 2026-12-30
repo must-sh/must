@@ -2552,10 +2552,9 @@ impl<'a> Env<'a> {
                             (TypeData::error(db), true)
                         }
                     }
-                    // Slices project their two components: `len` (the
-                    // length) and `ptr` (the raw address, for passing to C
-                    // functions — see issue #13).
-                    TypeData::Slice(_, _) if matches!(ident.text(db).as_str(), "len" | "ptr") => {
+                    // Slices expose only their length; the pointer is an
+                    // implementation detail of the builtin slice type.
+                    TypeData::Slice(_, _) if ident.text(db).as_str() == "len" => {
                         (TypeData::u64(db), false)
                     }
                     _ => {
@@ -2744,31 +2743,6 @@ impl<'a> Env<'a> {
                                 ));
                                 TypeData::error(db)
                             }
-                        }
-                    }
-                    // A struct with `ptr` and `len` fields casts to a slice:
-                    // the pointer and length are reinterpreted as the slice
-                    // header. The fields must be in that order so the layout
-                    // matches.
-                    (TypeData::Struct(fields), TypeData::Slice(elem_to, is_mut_to)) => {
-                        let ptr_tp = TypeData::Ref(elem_to, is_mut_to).wrap(db);
-                        let len_tp = TypeData::u64(db);
-                        let ok = fields.len() == 2
-                            && fields[0].0.text(db) == "ptr"
-                            && fields[1].0.text(db) == "len"
-                            && self.coerce_into(fields[0].1, ptr_tp)
-                            && self.coerce_into(fields[1].1, len_tp);
-                        if ok {
-                            to_tp
-                        } else {
-                            self.emit(Diagnostic::invalid_cast(
-                                db,
-                                span,
-                                from_tp,
-                                to_tp,
-                                self.source,
-                            ));
-                            TypeData::error(db)
                         }
                     }
                     // An unresolved literal (numeric or float inference

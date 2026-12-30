@@ -1,6 +1,5 @@
 # Implicit parameters (issue #45): error cases.
-type ptr[T] = u64
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn add_implicit(~x: i64, y: i64) -> i64 {
     x + y

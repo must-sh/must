@@ -1,6 +1,5 @@
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn square(x: i64) -> i64 {
     x * x
@@ -19,7 +18,7 @@ fn is_prime(x: i64) -> bool {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     let mut i = 2 in
     while i < 30 {
         if is_prime(i) { printf(fmt, i) };

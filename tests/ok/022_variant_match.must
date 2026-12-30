@@ -4,9 +4,8 @@
 # variant types built with the `T .{ .. }` up-cast. Match sub-patterns are
 # primitive for now (issue #45), so a tuple payload is bound as a whole and
 # destructured in a helper.
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 type color = .{ red | green | blue }
 type inst = .{ call: i64 | add: (i32, i32) | push: i32 | dup }
@@ -34,7 +33,7 @@ fn describe(c: color) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &("%d\n" as []u8)[0] in
     printf(fmt, run(inst .{ call = 10 }));
     printf(fmt, run(inst .{ add = (3, 4) }));
     printf(fmt, run(inst .{ push = 99 }));

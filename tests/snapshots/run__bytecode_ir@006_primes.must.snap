@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_bytecode_ir(binary_path, path)"
 input_file: tests/ok/006_primes.must
 ---
 COMPILER EXIT CODE: 0
@@ -109,19 +109,21 @@ fn "main":
   var $2: {+0: u64, +8: u64} (size 16, align 8)
   var $3: [4]u8 (size 4, align 1)
   var $4: u64
-  var $5: i64
-  var $6: i64
-  var $7: ()
-  var $8: bool
-  var $9: i64
-  var $10: i64
-  var $11: ()
-  var $12: bool
-  var $13: i64
-  var $14: u64
+  var $5: u64
+  var $6: u64
+  var $7: i64
+  var $8: i64
+  var $9: ()
+  var $10: bool
+  var $11: i64
+  var $12: i64
+  var $13: ()
+  var $14: bool
   var $15: i64
-  var $16: i64
+  var $16: u64
   var $17: i64
+  var $18: i64
+  var $19: i64
   block 0:
     push 37 u8
     set $3 +0
@@ -135,38 +137,47 @@ fn "main":
     set $2 +0
     push 4 u64
     set $2 +8
-    addr $1 +0
-    addr $2 +0
-    memcpy 8, 8
-    addr $4 +0
+    get $2 +0 u64
+    push 0 u64
+    set $4 +0
+    get $4 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $5 +0
+    get $5 +0 u64
+    push 0 i64
+    capoffset
+    set $1 +0
+    addr $6 +0
     addr $1 +0
     memcpy 8, 8
     push 2 i64
-    set $5 +0
-    addr $6 +0
-    addr $5 +0
+    set $7 +0
+    addr $8 +0
+    addr $7 +0
     memcpy 8, 8
     jmp blk1
   block 1:
-    addr $9 +0
-    addr $6 +0
+    addr $11 +0
+    addr $8 +0
     memcpy 8, 8
     push 30 i64
-    set $10 +0
-    get $9 +0 i64
-    get $10 +0 i64
+    set $12 +0
+    get $11 +0 i64
+    get $12 +0 i64
     lt i64
-    set $8 +0
-    get $8 +0 bool
+    set $10 +0
+    get $10 +0 bool
     br blk2 blk3
   block 2:
-    addr $13 +0
-    addr $6 +0
+    addr $15 +0
+    addr $8 +0
     memcpy 8, 8
-    get $13 +0 i64
+    get $15 +0 i64
     call "is_prime"
-    set $12 +0
-    get $12 +0 bool
+    set $14 +0
+    get $14 +0 bool
     br blk4 blk5
   block 3:
     push 0 i64
@@ -174,28 +185,28 @@ fn "main":
     get $0 +0 i64
     ret
   block 4:
-    addr $14 +0
-    addr $4 +0
-    memcpy 8, 8
-    get $14 +0 u64
-    addr $15 +0
+    addr $16 +0
     addr $6 +0
     memcpy 8, 8
-    get $15 +0 i64
+    get $16 +0 u64
+    addr $17 +0
+    addr $8 +0
+    memcpy 8, 8
+    get $17 +0 i64
     call "printf"
     jmp blk6
   block 5:
     jmp blk6
   block 6:
-    addr $16 +0
-    addr $6 +0
+    addr $18 +0
+    addr $8 +0
     memcpy 8, 8
     push 1 i64
-    set $17 +0
-    get $16 +0 i64
-    get $17 +0 i64
+    set $19 +0
+    get $18 +0 i64
+    get $19 +0 i64
     add i64
-    set $6 +0
+    set $8 +0
     jmp blk1
 fn "square":
   sig: fn(i64) -> i64
