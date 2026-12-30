@@ -456,7 +456,7 @@ impl<'a> Builder<'a> {
                 self.lower_into_tmp(e1);
                 self.lower(e2, dest)
             }
-            hir::ExprKind::Struct { fields, .. } => {
+            hir::ExprKind::Struct(fields) => {
                 // HIR struct fields are in declaration order, matching the
                 // layout's field offsets.
                 let offsets = match self.get_layout_of_expr(e).fields {
@@ -467,9 +467,7 @@ impl<'a> Builder<'a> {
                     self.lower(expr, dest.add_offset(offsets[i].0));
                 }
             }
-            hir::ExprKind::Variant {
-                tag_index, payload, ..
-            } => {
+            hir::ExprKind::Variant { tag_index, payload } => {
                 // A variant value is a single field selecting the
                 // alternative; the field's value is the payload. The layout
                 // is `{ tag: u64, payload: <union> }`: store the discriminant

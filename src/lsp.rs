@@ -35,11 +35,13 @@ use salsa::{Database, DatabaseImpl};
 use serde::de::DeserializeOwned;
 
 use crate::{
+    ast::{self, Ident, Span},
     diagnostic::Diagnostic,
-    driver,
-    hir::{self, DefId, Ident, Span, TypeData, TypeId, VarRef},
-    input::Source,
-    module::{self, FileProvider, ModuleId, ModuleLoader, SourceCache},
+    driver, hir,
+    input::{self, Source},
+    module::{self, DefId, FileProvider, ModuleId, ModuleLoader, SourceCache},
+    resolve::{self, Namespace, ResolvedItem, ValueItem},
+    tp::{TypeData, TypeId, VarRef},
 };
 
 /// Starts the language server on stdin/stdout and blocks until the client
@@ -378,6 +380,7 @@ impl Server {
             db: &self.db,
             loader,
             module,
+            source,
             text,
             line_index: LineIndex::new(text),
         })
@@ -730,7 +733,15 @@ fn parent_priority(path: &Path) -> (u8, String) {
 fn module_decls(text: &str) -> Vec<String> {
     let db = DatabaseImpl::new();
     let source = Source::new(&db, text.to_string(), PathBuf::from("<lsp>"));
-    module::declared_modules(&db, source)
+    let file = input::parse_file(&db, source);
+    let mut decls = Vec::new();
+    for def in file.defs(&db) {
+        if let ast::Def::Module { name, .. } = def {
+            decls.push(name.text(&db).clone());
+        }
+    }
+    decls.sort();
+    decls
 }
 
 /// Whether a crate rooted at `root` loads `target` as one of its modules.
@@ -753,6 +764,7 @@ struct Analysis<'a> {
     db: &'a DatabaseImpl,
     loader: ModuleLoader,
     module: ModuleId,
+    source: Source,
     text: &'a str,
     line_index: LineIndex,
 }
@@ -760,48 +772,62 @@ struct Analysis<'a> {
 impl<'a> Analysis<'a> {
     fn hover(&self, offset: usize) -> Option<Hover> {
         let db = self.db;
-        let items = driver::module_items(db, self.loader, self.module);
-        let def_at = find_def_at(db, items, offset)?;
+        let file = input::parse_file(db, self.source);
+        let def_at = find_def_at(db, file, offset)?;
         let (markdown, range) = match def_at {
-            DefAt::Fn { def, part } => match part {
-                FnPart::Name => (format_fn_signature(db, def), span_bounds(db, def.span)),
+            DefAt::Fn { def, is_pub, part } => match part {
+                FnPart::Name => (
+                    format_fn_signature(db, self.loader, def, is_pub),
+                    span_bounds(db, def.span(db)),
+                ),
                 FnPart::Param(i) => {
-                    let param = def.params.get(i)?;
-                    let tp_expr = def.param_types.get(i)?;
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
+                    let param = hir.params.get(i)?;
+                    let arg = def.args(db).get(i).cloned()?;
+                    let bound = def.params(db);
                     if let Some(pat) = find_pat_at(db, &param.pat, offset) {
                         // Prefer the written parameter type over the zonked HIR
                         // type so named types stay named in the hover.
+                        let ast_tp =
+                            resolve::resolve_type(db, self.loader, self.module, arg.tp, &bound);
                         let text = match &pat.kind {
                             hir::PatternKind::Var(name, is_mut) => format!(
                                 "{}{}: {}",
                                 if *is_mut { "mut " } else { "" },
                                 name.text(db),
-                                tp_expr.tp.to_string(db)
+                                ast_tp.to_string(db)
                             ),
                             hir::PatternKind::Wildcard => {
-                                format!("_: {}", tp_expr.tp.to_string(db))
+                                format!("_: {}", ast_tp.to_string(db))
                             }
                             _ => self.format_pattern_hover(pat)?,
                         };
                         (text, span_bounds(db, pat.span))
                     } else {
-                        let tp = find_type_in_type(db, tp_expr, offset)?;
-                        let text = self.hover_type_expr(tp)?;
-                        (text, span_bounds(db, tp.span))
+                        let tp = find_type_in_type(db, arg.tp, offset, &mut bound.clone())?;
+                        let text = self.hover_type_expr(tp, &bound)?;
+                        (text, span_bounds(db, tp.span(db)))
                     }
                 }
                 FnPart::Ret => {
-                    let ret = def.ret_type.as_ref()?;
-                    let tp = find_type_in_type(db, ret, offset)?;
-                    let text = self.hover_type_expr(tp)?;
-                    (text, span_bounds(db, tp.span))
+                    let ret = def.ret(db)?;
+                    let bound = def.params(db);
+                    let tp = find_type_in_type(db, ret, offset, &mut bound.clone())?;
+                    let text = self.hover_type_expr(tp, &bound)?;
+                    (text, span_bounds(db, tp.span(db)))
                 }
                 FnPart::Body => {
-                    let body = def.body.as_ref()?;
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
+                    let body = hir.body.as_ref()?;
                     if let Some(node) = find_hir_node(db, body, offset) {
                         match node {
                             HirNode::Expr(expr) => {
-                                if let Some(found) = self.hover_type_in_expr(expr, offset) {
+                                if matches!(
+                                    expr.kind,
+                                    hir::ExprKind::Struct(_) | hir::ExprKind::Variant { .. }
+                                ) && let Some(found) =
+                                    self.hover_type_in_expr(def.body(db)?, offset, &def.params(db))
+                                {
                                     found
                                 } else {
                                     self.hover_expr(expr, offset)?
@@ -812,30 +838,39 @@ impl<'a> Analysis<'a> {
                             }
                         }
                     } else {
-                        self.hover_type_in_expr(body, offset)?
+                        self.hover_type_in_expr(def.body(db)?, offset, &def.params(db))?
                     }
                 }
                 FnPart::Other => {
                     let (ident, range) = ident_at(self.text, offset)?;
-                    if def.type_params.iter().any(|p| p.text(db) == &ident) {
+                    if def.params(db).iter().any(|p| p.text(db) == &ident) {
                         (format!("type parameter `{ident}`"), range)
                     } else {
                         return None;
                     }
                 }
             },
-            DefAt::Static { def, part } => match part {
-                StaticPart::Name => (format_static_signature(db, def), static_name_range(db, def)),
+            DefAt::Static { def, is_pub, part } => match part {
+                StaticPart::Name => (
+                    format_static_signature(db, self.loader, self.module, def, is_pub),
+                    static_name_range(db, def),
+                ),
                 StaticPart::Type => {
-                    let tp = find_type_in_type(db, &def.tp_expr, offset)?;
-                    let text = self.hover_type_expr(tp)?;
-                    (text, span_bounds(db, tp.span))
+                    let tp = find_type_in_type(db, def.tp(db), offset, &mut Vec::new())?;
+                    let text = self.hover_type_expr(tp, &[])?;
+                    (text, span_bounds(db, tp.span(db)))
                 }
                 StaticPart::Value => {
-                    if let Some(node) = find_hir_node(db, &def.value, offset) {
+                    let hir = driver::type_check_static(db, self.loader, self.module, def, is_pub);
+                    if let Some(node) = find_hir_node(db, &hir.value, offset) {
                         match node {
                             HirNode::Expr(expr) => {
-                                if let Some(found) = self.hover_type_in_expr(expr, offset) {
+                                if matches!(
+                                    expr.kind,
+                                    hir::ExprKind::Struct(_) | hir::ExprKind::Variant { .. }
+                                ) && let Some(found) =
+                                    self.hover_type_in_expr(def.value(db), offset, &[])
+                                {
                                     found
                                 } else {
                                     self.hover_expr(expr, offset)?
@@ -846,21 +881,25 @@ impl<'a> Analysis<'a> {
                             }
                         }
                     } else {
-                        self.hover_type_in_expr(&def.value, offset)?
+                        self.hover_type_in_expr(def.value(db), offset, &[])?
                     }
                 }
                 StaticPart::Other => return None,
             },
-            DefAt::Type { def, part } => match part {
-                TypePart::Name => (format_type_def(db, def), span_bounds(db, def.span)),
+            DefAt::Type { def, is_pub, part } => match part {
+                TypePart::Name => (
+                    format_type_def(db, self.loader, def, is_pub),
+                    span_bounds(db, def.span(db)),
+                ),
                 TypePart::Rhs => {
-                    let tp = find_type_in_type(db, &def.rhs, offset)?;
-                    let text = self.hover_type_expr(tp)?;
-                    (text, span_bounds(db, tp.span))
+                    let bound = def.params(db);
+                    let tp = find_type_in_type(db, def.tp(db), offset, &mut bound.clone())?;
+                    let text = self.hover_type_expr(tp, &bound)?;
+                    (text, span_bounds(db, tp.span(db)))
                 }
                 TypePart::Other => {
                     let (ident, range) = ident_at(self.text, offset)?;
-                    if def.params.iter().any(|p| p.text(db) == &ident) {
+                    if def.params(db).iter().any(|p| p.text(db) == &ident) {
                         (format!("type parameter `{ident}`"), range)
                     } else {
                         return None;
@@ -897,10 +936,23 @@ impl<'a> Analysis<'a> {
                 range,
             )),
             hir::ExprKind::Var(VarRef::Global(def_id)) => {
-                let text = match driver::item_by_id(db, self.loader, *def_id) {
-                    Some(hir::Item::Fn(def)) => format_fn_signature(db, &def),
-                    Some(hir::Item::Static(def)) => format_static_signature(db, &def),
-                    _ => def_id.qualified.text(db).clone(),
+                let text = match resolve::value_by_id(db, self.loader, *def_id) {
+                    Some(ValueItem::Function { def, is_pub, .. }) => {
+                        format_fn_signature(db, self.loader, def, is_pub)
+                    }
+                    Some(ValueItem::Static {
+                        is_mut, is_pub, id, ..
+                    }) => {
+                        let tp = resolve::value_tp(db, self.loader, id);
+                        format!(
+                            "{}static {}{}: {}",
+                            if is_pub { "pub " } else { "" },
+                            if is_mut { "mut " } else { "" },
+                            id.name.text(db),
+                            tp.to_string(db)
+                        )
+                    }
+                    None => def_id.qualified.text(db).clone(),
                 };
                 Some((text, range))
             }
@@ -908,7 +960,7 @@ impl<'a> Analysis<'a> {
                 format!("{}: {}", field.text(db), expr.tp.to_string(db)),
                 range,
             )),
-            hir::ExprKind::Struct { .. } => {
+            hir::ExprKind::Struct(_) => {
                 if let Some((ident, _)) = ident_at(self.text, offset)
                     && let TypeData::Struct(fields) = expr.tp.data(db)
                     && let Some((_, tp)) = fields.iter().find(|(n, _)| n.text(db) == &ident)
@@ -953,90 +1005,117 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    fn hover_type_expr<'db>(&self, tp: &hir::TypeExpr<'db>) -> Option<String> {
+    fn hover_type_expr<'db>(
+        &self,
+        tp: ast::TypeExprId<'db>,
+        bound: &[Ident<'db>],
+    ) -> Option<String> {
         let db = self.db;
-        match &tp.kind {
-            hir::TypeExprKind::Name {
-                name,
-                def,
-                is_param,
-            } => {
-                if *is_param {
-                    return Some(format!("type parameter `{}`", name.text(db)));
+        match tp.data(db) {
+            ast::TypeExprData::Name(path) => {
+                if path.segments.len() == 1 && bound.contains(&path.segments[0]) {
+                    return Some(format!("type parameter `{}`", path.segments[0].text(db)));
                 }
-                self.hover_type_def(*def, tp)
+                self.hover_type_path(&path, tp, bound)
             }
-            hir::TypeExprKind::App { def, .. } => self.hover_type_def(*def, tp),
-            hir::TypeExprKind::Primitive(tp) => Some(tp.name().to_string()),
-            hir::TypeExprKind::Error => None,
+            ast::TypeExprData::App(path, _) => self.hover_type_path(&path, tp, bound),
+            ast::TypeExprData::Primitive(tp) => Some(tp.name().to_string()),
+            ast::TypeExprData::Error => None,
             _ => {
-                if matches!(tp.tp.data(db), TypeData::Error) {
+                let resolved = resolve::resolve_type(db, self.loader, self.module, tp, bound);
+                if matches!(resolved.data(db), TypeData::Error) {
                     None
                 } else {
-                    Some(tp.tp.to_string(db))
+                    Some(resolved.to_string(db))
                 }
             }
         }
     }
 
-    fn hover_type_def<'db>(
+    fn hover_type_path<'db>(
         &self,
-        def: Option<DefId<'db>>,
-        tp: &hir::TypeExpr<'db>,
+        path: &ast::Path<'db>,
+        tp: ast::TypeExprId<'db>,
+        bound: &[Ident<'db>],
     ) -> Option<String> {
         let db = self.db;
-        if let Some(id) = def
-            && let Some(hir::Item::Type(type_def)) = driver::item_by_id(db, self.loader, id)
-        {
-            return Some(format_type_def(db, &type_def));
-        }
-        if matches!(tp.tp.data(db), TypeData::Error) {
-            None
-        } else {
-            Some(tp.tp.to_string(db))
+        match resolve::resolve_item(db, self.loader, self.module, path, Namespace::Type) {
+            Ok(ResolvedItem::Type(item)) => {
+                Some(format_type_def(db, self.loader, item.def, item.is_pub))
+            }
+            _ => {
+                let resolved = resolve::resolve_type(db, self.loader, self.module, tp, bound);
+                if matches!(resolved.data(db), TypeData::Error) {
+                    None
+                } else {
+                    Some(resolved.to_string(db))
+                }
+            }
         }
     }
 
     fn hover_type_in_expr<'db>(
         &self,
-        expr: &hir::Expr<'db>,
+        expr: ast::ExprId<'db>,
         offset: usize,
+        bound: &[Ident<'db>],
     ) -> Option<(String, ByteRange)> {
         let db = self.db;
-        let tp = find_type_in_expr(db, expr, offset)?;
-        let text = self.hover_type_expr(tp)?;
-        Some((text, span_bounds(db, tp.span)))
+        let mut bound_vec = bound.to_vec();
+        if let Some(tp) = find_type_in_expr(db, expr, offset, &mut bound_vec) {
+            let text = self.hover_type_expr(tp, &bound_vec)?;
+            return Some((text, span_bounds(db, tp.span(db))));
+        }
+        if let Some(path) = find_struct_path_at(db, expr, offset, self.text) {
+            let text =
+                match resolve::resolve_item(db, self.loader, self.module, &path, Namespace::Type) {
+                    Ok(ResolvedItem::Type(item)) => {
+                        format_type_def(db, self.loader, item.def, item.is_pub)
+                    }
+                    _ => return None,
+                };
+            let range = ident_at(self.text, offset)
+                .map(|(_, r)| r)
+                .unwrap_or_else(|| span_bounds(db, expr.span(db)));
+            return Some((text, range));
+        }
+        None
     }
 
     fn definition(&self, offset: usize) -> Option<Location> {
         let db = self.db;
-        let items = driver::module_items(db, self.loader, self.module);
-        let def_at = find_def_at(db, items, offset)?;
+        let file = input::parse_file(db, self.source);
+        let def_at = find_def_at(db, file, offset)?;
         match def_at {
-            DefAt::Fn { def, part } => match part {
+            DefAt::Fn { def, is_pub, part } => match part {
                 FnPart::Name => {
-                    Some(self.location_in_module(self.module, span_bounds(db, def.span)))
+                    Some(self.location_in_module(self.module, span_bounds(db, def.span(db))))
                 }
                 FnPart::Param(i) => {
-                    let param = def.params.get(i)?;
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
+                    let param = hir.params.get(i)?;
                     if let Some(pat) = find_pat_at(db, &param.pat, offset) {
                         return self.definition_in_pat(pat);
                     }
-                    let tp_expr = def.param_types.get(i)?;
-                    let tp = find_type_in_type(db, tp_expr, offset)?;
-                    self.definition_type_expr(tp, TypeParamOwner::Fn(def))
+                    let arg = def.args(db).get(i).cloned()?;
+                    let bound = def.params(db);
+                    let tp = find_type_in_type(db, arg.tp, offset, &mut bound.clone())?;
+                    self.definition_type_expr(tp, &bound, TypeParamOwner::Fn(def))
                 }
                 FnPart::Ret => {
-                    let ret = def.ret_type.as_ref()?;
-                    let tp = find_type_in_type(db, ret, offset)?;
-                    self.definition_type_expr(tp, TypeParamOwner::Fn(def))
+                    let ret = def.ret(db)?;
+                    let bound = def.params(db);
+                    let tp = find_type_in_type(db, ret, offset, &mut bound.clone())?;
+                    self.definition_type_expr(tp, &bound, TypeParamOwner::Fn(def))
                 }
                 FnPart::Body => {
-                    let body = def.body.as_ref()?;
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
+                    let body = hir.body.as_ref()?;
                     if let Some(node) = find_hir_node(db, body, offset) {
                         match node {
                             HirNode::Expr(expr) => {
-                                if let Some(loc) = self.definition_expr(LocalContext::Fn(def), expr)
+                                if let Some(loc) =
+                                    self.definition_expr(LocalContext::Fn(hir), expr, offset)
                                 {
                                     return Some(loc);
                                 }
@@ -1044,11 +1123,16 @@ impl<'a> Analysis<'a> {
                             HirNode::Pat(pat) => return self.definition_in_pat(pat),
                         }
                     }
-                    self.definition_type_in_expr(body, offset, TypeParamOwner::Fn(def))
+                    self.definition_type_in_expr(
+                        def.body(db)?,
+                        offset,
+                        &def.params(db),
+                        TypeParamOwner::Fn(def),
+                    )
                 }
                 FnPart::Other => {
                     let (ident, _) = ident_at(self.text, offset)?;
-                    if def.type_params.iter().any(|p| p.text(db) == &ident) {
+                    if def.params(db).iter().any(|p| p.text(db) == &ident) {
                         let range = type_param_span(db, self.text, def, &ident)?;
                         Some(self.location_in_module(self.module, range))
                     } else {
@@ -1056,20 +1140,21 @@ impl<'a> Analysis<'a> {
                     }
                 }
             },
-            DefAt::Static { def, part } => match part {
+            DefAt::Static { def, is_pub, part } => match part {
                 StaticPart::Name => {
                     Some(self.location_in_module(self.module, static_name_range(db, def)))
                 }
                 StaticPart::Type => {
-                    let tp = find_type_in_type(db, &def.tp_expr, offset)?;
-                    self.definition_type_expr(tp, TypeParamOwner::None)
+                    let tp = find_type_in_type(db, def.tp(db), offset, &mut Vec::new())?;
+                    self.definition_type_expr(tp, &[], TypeParamOwner::None)
                 }
                 StaticPart::Value => {
-                    if let Some(node) = find_hir_node(db, &def.value, offset) {
+                    let hir = driver::type_check_static(db, self.loader, self.module, def, is_pub);
+                    if let Some(node) = find_hir_node(db, &hir.value, offset) {
                         match node {
                             HirNode::Expr(expr) => {
                                 if let Some(loc) =
-                                    self.definition_expr(LocalContext::Static(def), expr)
+                                    self.definition_expr(LocalContext::Static(hir), expr, offset)
                                 {
                                     return Some(loc);
                                 }
@@ -1077,21 +1162,26 @@ impl<'a> Analysis<'a> {
                             HirNode::Pat(pat) => return self.definition_in_pat(pat),
                         }
                     }
-                    self.definition_type_in_expr(&def.value, offset, TypeParamOwner::None)
+                    self.definition_type_in_expr(def.value(db), offset, &[], TypeParamOwner::None)
                 }
                 StaticPart::Other => None,
             },
-            DefAt::Type { def, part } => match part {
+            DefAt::Type {
+                def,
+                is_pub: _,
+                part,
+            } => match part {
                 TypePart::Name => {
-                    Some(self.location_in_module(self.module, span_bounds(db, def.span)))
+                    Some(self.location_in_module(self.module, span_bounds(db, def.span(db))))
                 }
                 TypePart::Rhs => {
-                    let tp = find_type_in_type(db, &def.rhs, offset)?;
-                    self.definition_type_expr(tp, TypeParamOwner::Type(def))
+                    let bound = def.params(db);
+                    let tp = find_type_in_type(db, def.tp(db), offset, &mut bound.clone())?;
+                    self.definition_type_expr(tp, &bound, TypeParamOwner::Type(def))
                 }
                 TypePart::Other => {
                     let (ident, _) = ident_at(self.text, offset)?;
-                    if def.params.iter().any(|p| p.text(db) == &ident) {
+                    if def.params(db).iter().any(|p| p.text(db) == &ident) {
                         let range = type_param_span_type(db, self.text, def, &ident)?;
                         Some(self.location_in_module(self.module, range))
                     } else {
@@ -1123,6 +1213,7 @@ impl<'a> Analysis<'a> {
         &self,
         ctx: LocalContext<'_, 'db>,
         expr: &hir::Expr<'db>,
+        _offset: usize,
     ) -> Option<Location> {
         let db = self.db;
         match &expr.kind {
@@ -1153,39 +1244,52 @@ impl<'a> Analysis<'a> {
 
     fn definition_type_expr<'db>(
         &self,
-        tp: &hir::TypeExpr<'db>,
-        owner: TypeParamOwner<'_, 'db>,
+        tp: ast::TypeExprId<'db>,
+        bound: &[Ident<'db>],
+        owner: TypeParamOwner<'db>,
     ) -> Option<Location> {
-        match &tp.kind {
-            hir::TypeExprKind::Name {
-                name,
-                def,
-                is_param,
-            } => {
-                if *is_param {
-                    return self.type_param_location(owner, *name);
+        let db = self.db;
+        match tp.data(db) {
+            ast::TypeExprData::Name(path) => {
+                if path.segments.len() == 1 && bound.contains(&path.segments[0]) {
+                    return self.type_param_location(owner, path.segments[0]);
                 }
-                def.and_then(|id| self.def_location(id))
+                self.definition_type_path(&path)
             }
-            hir::TypeExprKind::App { def, .. } => def.and_then(|id| self.def_location(id)),
+            ast::TypeExprData::App(path, _) => self.definition_type_path(&path),
+            _ => None,
+        }
+    }
+
+    fn definition_type_path<'db>(&self, path: &ast::Path<'db>) -> Option<Location> {
+        let db = self.db;
+        match resolve::resolve_item(db, self.loader, self.module, path, Namespace::Type) {
+            Ok(ResolvedItem::Type(item)) => self.def_location(item.id),
             _ => None,
         }
     }
 
     fn definition_type_in_expr<'db>(
         &self,
-        expr: &hir::Expr<'db>,
+        expr: ast::ExprId<'db>,
         offset: usize,
-        owner: TypeParamOwner<'_, 'db>,
+        bound: &[Ident<'db>],
+        owner: TypeParamOwner<'db>,
     ) -> Option<Location> {
         let db = self.db;
-        let tp = find_type_in_expr(db, expr, offset)?;
-        self.definition_type_expr(tp, owner)
+        let mut bound_vec = bound.to_vec();
+        if let Some(tp) = find_type_in_expr(db, expr, offset, &mut bound_vec) {
+            return self.definition_type_expr(tp, &bound_vec, owner);
+        }
+        if let Some(path) = find_struct_path_at(db, expr, offset, self.text) {
+            return self.definition_type_path(&path);
+        }
+        None
     }
 
     fn type_param_location<'db>(
         &self,
-        owner: TypeParamOwner<'_, 'db>,
+        owner: TypeParamOwner<'db>,
         name: Ident<'db>,
     ) -> Option<Location> {
         let db = self.db;
@@ -1204,12 +1308,18 @@ impl<'a> Analysis<'a> {
         let file = self.loader.file(db, module);
         let source = self.loader.source(db, module);
         let text = source.text(db);
-        let item = driver::item_by_id(db, self.loader, def_id)?;
-        let range = match item {
-            hir::Item::Fn(def) => span_bounds(db, def.span),
-            hir::Item::Static(def) => static_name_range(db, &def),
-            hir::Item::Type(def) => span_bounds(db, def.span),
-            hir::Item::Module { span, .. } => span_bounds(db, span),
+        let defs = resolve::module_defs(db, self.loader, module);
+        let range = if let Some(item) = defs.values.get(&def_id.name) {
+            match item {
+                ValueItem::Function { span, .. } => span_bounds(db, *span),
+                ValueItem::Static { span, .. } => {
+                    let start = span.start_byte(db);
+                    start..start + def_id.name.text(db).len()
+                }
+            }
+        } else {
+            let item = defs.types.get(&def_id.name)?;
+            span_bounds(db, item.span)
         };
         let index = LineIndex::new(text);
         Some(Location {
@@ -1233,22 +1343,22 @@ impl<'a> Analysis<'a> {
     #[allow(deprecated)]
     fn document_symbols(&self) -> Vec<DocumentSymbol> {
         let db = self.db;
-        let items = driver::module_items(db, self.loader, self.module);
+        let file = input::parse_file(db, self.source);
         let mut symbols = Vec::new();
-        for item in items {
-            match item {
-                hir::Item::Fn(def) => {
-                    let name_range = span_bounds(db, def.span);
+        for def in file.defs(db) {
+            match def {
+                ast::Def::Fn { def, is_pub } => {
+                    let name = def.name(db);
+                    let name_range = span_bounds(db, def.span(db));
                     let end = def
-                        .body
-                        .as_ref()
-                        .map(|b| b.span.end_byte(db))
+                        .body(db)
+                        .map(|b| b.span(db).end_byte(db))
                         .unwrap_or(name_range.end);
                     let full_start = line_start(self.text, name_range.start);
                     let full_end = closing_brace_end(self.text, end).unwrap_or(end);
                     symbols.push(DocumentSymbol {
-                        name: def.name.text(db).clone(),
-                        detail: Some(format_fn_signature(db, def)),
+                        name: name.text(db).clone(),
+                        detail: Some(format_fn_signature(db, self.loader, def, is_pub)),
                         kind: SymbolKind::FUNCTION,
                         tags: None,
                         deprecated: None,
@@ -1261,15 +1371,22 @@ impl<'a> Analysis<'a> {
                         children: None,
                     });
                 }
-                hir::Item::Static(def) => {
+                ast::Def::Static { def, is_pub } => {
+                    let name = def.name(db);
                     let name_range = static_name_range(db, def);
-                    let span = span_bounds(db, def.span);
+                    let span = span_bounds(db, def.span(db));
                     let full_start = line_start(self.text, span.start);
                     let full_end = line_end(self.text, span.end);
                     symbols.push(DocumentSymbol {
-                        name: def.name.text(db).clone(),
-                        detail: Some(format_static_signature(db, def)),
-                        kind: if def.is_mut {
+                        name: name.text(db).clone(),
+                        detail: Some(format_static_signature(
+                            db,
+                            self.loader,
+                            self.module,
+                            def,
+                            is_pub,
+                        )),
+                        kind: if def.is_mut(db) {
                             SymbolKind::VARIABLE
                         } else {
                             SymbolKind::CONSTANT
@@ -1285,19 +1402,21 @@ impl<'a> Analysis<'a> {
                         children: None,
                     });
                 }
-                hir::Item::Type(def) => {
-                    let name_range = span_bounds(db, def.span);
-                    let rhs_range = span_bounds(db, def.rhs.span);
+                ast::Def::Type { def, is_pub } => {
+                    let name = def.name(db);
+                    let name_range = span_bounds(db, def.span(db));
+                    let rhs_range = span_bounds(db, def.tp(db).span(db));
                     let full_start = line_start(self.text, name_range.start);
                     let full_end = line_end(self.text, rhs_range.end);
-                    let kind = match def.tp.data(db) {
+                    let tp = resolve::resolved_type_def_tp(db, self.loader, def);
+                    let kind = match tp.data(db) {
                         TypeData::Struct(_) => SymbolKind::STRUCT,
                         TypeData::Variant(_) => SymbolKind::ENUM,
                         _ => SymbolKind::CLASS,
                     };
                     symbols.push(DocumentSymbol {
-                        name: def.name.text(db).clone(),
-                        detail: Some(format_type_def(db, def)),
+                        name: name.text(db).clone(),
+                        detail: Some(format_type_def(db, self.loader, def, is_pub)),
                         kind,
                         tags: None,
                         deprecated: None,
@@ -1310,20 +1429,17 @@ impl<'a> Analysis<'a> {
                         children: None,
                     });
                 }
-                hir::Item::Module { name, is_pub, span } => {
+                ast::Def::Module { name, is_pub, span } => {
                     let child = self.loader.child_named(db, self.module, name.text(db));
                     let path = child
                         .map(|m| self.loader.path(db, m).join("::"))
                         .unwrap_or_else(|| name.text(db).clone());
-                    let range = span_bounds(db, *span);
+                    let range = span_bounds(db, span);
                     let full_start = line_start(self.text, range.start);
                     let full_end = line_end(self.text, range.end);
                     symbols.push(DocumentSymbol {
                         name: name.text(db).clone(),
-                        detail: Some(format!(
-                            "{}module {path}",
-                            if *is_pub { "pub " } else { "" }
-                        )),
+                        detail: Some(format!("{}module {path}", if is_pub { "pub " } else { "" })),
                         kind: SymbolKind::MODULE,
                         tags: None,
                         deprecated: None,
@@ -1341,14 +1457,15 @@ impl<'a> Analysis<'a> {
         let db = self.db;
         let mut items: Vec<CompletionItem> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        let module_items = driver::module_items(db, self.loader, self.module);
-        if let Some(def_at) = find_def_at(db, module_items, offset) {
+        let file = input::parse_file(db, self.source);
+        if let Some(def_at) = find_def_at(db, file, offset) {
             match def_at {
                 DefAt::Fn {
                     def,
+                    is_pub,
                     part: FnPart::Body | FnPart::Param(_),
                 } => {
-                    for param in &def.type_params {
+                    for param in def.params(db) {
                         let label = param.text(db).clone();
                         if seen.insert(label.clone()) {
                             items.push(CompletionItem {
@@ -1358,8 +1475,9 @@ impl<'a> Analysis<'a> {
                             });
                         }
                     }
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
                     let mut locals = Vec::new();
-                    collect_locals_at_fn(db, def, offset, &mut locals);
+                    collect_locals_at_fn(db, hir, offset, &mut locals);
                     for (name, tp) in locals {
                         let label = name.text(db).clone();
                         if seen.insert(label.clone()) {
@@ -1373,7 +1491,7 @@ impl<'a> Analysis<'a> {
                     }
                 }
                 DefAt::Type { def, .. } => {
-                    for param in &def.params {
+                    for param in def.params(db) {
                         let label = param.text(db).clone();
                         if seen.insert(label.clone()) {
                             items.push(CompletionItem {
@@ -1386,10 +1504,12 @@ impl<'a> Analysis<'a> {
                 }
                 DefAt::Static {
                     def,
+                    is_pub,
                     part: StaticPart::Value,
                 } => {
+                    let hir = driver::type_check_static(db, self.loader, self.module, def, is_pub);
                     let mut locals = Vec::new();
-                    collect_locals_at_expr(db, &def.value, offset, &mut Vec::new(), &mut locals);
+                    collect_locals_at_expr(db, &hir.value, offset, &mut Vec::new(), &mut locals);
                     for (name, tp) in locals {
                         let label = name.text(db).clone();
                         if seen.insert(label.clone()) {
@@ -1406,63 +1526,70 @@ impl<'a> Analysis<'a> {
             }
         }
 
-        for i in 0..self.loader.module_count(db) {
-            let m = ModuleId(i as u32);
-            for item in driver::module_items(db, self.loader, m) {
-                match item {
-                    hir::Item::Fn(def) => {
-                        if !def.is_pub && !self.loader.is_ancestor(db, m, self.module) {
-                            continue;
-                        }
-                        let label = def.name.text(db).clone();
-                        if seen.insert(label.clone()) {
-                            items.push(CompletionItem {
-                                label,
-                                kind: Some(CompletionItemKind::FUNCTION),
-                                detail: Some(format_fn_signature(db, def)),
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    hir::Item::Static(def) => {
-                        if !def.is_pub && !self.loader.is_ancestor(db, m, self.module) {
-                            continue;
-                        }
-                        let label = def.name.text(db).clone();
-                        if seen.insert(label.clone()) {
-                            items.push(CompletionItem {
-                                label,
-                                kind: Some(if def.is_mut {
-                                    CompletionItemKind::VARIABLE
-                                } else {
-                                    CompletionItemKind::CONSTANT
-                                }),
-                                detail: Some(format_static_signature(db, def)),
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    hir::Item::Type(def) => {
-                        if !def.is_pub && !self.loader.is_ancestor(db, m, self.module) {
-                            continue;
-                        }
-                        let label = def.name.text(db).clone();
-                        if seen.insert(label.clone()) {
-                            let kind = match def.tp.data(db) {
-                                TypeData::Struct(_) => CompletionItemKind::STRUCT,
-                                TypeData::Variant(_) => CompletionItemKind::ENUM,
-                                _ => CompletionItemKind::CLASS,
-                            };
-                            items.push(CompletionItem {
-                                label,
-                                kind: Some(kind),
-                                detail: Some(format_type_def(db, def)),
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    hir::Item::Module { .. } => {}
+        for item in resolve::accessible_values(db, self.loader, self.module) {
+            let (label, kind, detail) = match &item {
+                ValueItem::Function { def, is_pub, .. } => (
+                    def.name(db).text(db).clone(),
+                    CompletionItemKind::FUNCTION,
+                    format_fn_signature(db, self.loader, *def, *is_pub),
+                ),
+                ValueItem::Static {
+                    is_mut, is_pub, id, ..
+                } => {
+                    let tp = resolve::value_tp(db, self.loader, *id);
+                    (
+                        id.name.text(db).clone(),
+                        if *is_mut {
+                            CompletionItemKind::VARIABLE
+                        } else {
+                            CompletionItemKind::CONSTANT
+                        },
+                        format!(
+                            "{}static {}{}: {}",
+                            if *is_pub { "pub " } else { "" },
+                            if *is_mut { "mut " } else { "" },
+                            id.name.text(db),
+                            tp.to_string(db)
+                        ),
+                    )
                 }
+            };
+            if seen.insert(label.clone()) {
+                items.push(CompletionItem {
+                    label,
+                    kind: Some(kind),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
+            }
+        }
+
+        let index = resolve::crate_index(db, self.loader);
+        let mut type_names: Vec<&Ident> = index.types.keys().collect();
+        type_names.sort_by_key(|name| name.text(db));
+        for name in type_names {
+            let type_items = &index.types[name];
+            let accessible = type_items.iter().any(|item| {
+                item.is_pub || self.loader.is_ancestor(db, item.id.module, self.module)
+            });
+            if !accessible {
+                continue;
+            }
+            let label = name.text(db).clone();
+            if seen.insert(label.clone()) {
+                let item = &type_items[0];
+                let detail = format_type_def(db, self.loader, item.def, item.is_pub);
+                let kind = match resolve::resolved_type_def_tp(db, self.loader, item.def).data(db) {
+                    TypeData::Struct(_) => CompletionItemKind::STRUCT,
+                    TypeData::Variant(_) => CompletionItemKind::ENUM,
+                    _ => CompletionItemKind::CLASS,
+                };
+                items.push(CompletionItem {
+                    label,
+                    kind: Some(kind),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
             }
         }
 
@@ -1488,26 +1615,30 @@ impl<'a> Analysis<'a> {
 
     fn inlay_hints(&self, start: usize, end: usize) -> Vec<InlayHint> {
         let db = self.db;
-        let items = driver::module_items(db, self.loader, self.module);
+        let file = input::parse_file(db, self.source);
         let mut hints = Vec::new();
-        for item in items {
-            match item {
-                hir::Item::Fn(def) => {
-                    let Some(body) = &def.body else {
+        for def in file.defs(db) {
+            match def {
+                ast::Def::Fn { def, is_pub } => {
+                    let Some(body) = def.body(db) else {
                         continue;
                     };
-                    let body_range = span_bounds(db, body.span);
+                    let body_range = span_bounds(db, body.span(db));
                     if body_range.end < start || body_range.start > end {
                         continue;
                     }
-                    self.collect_inlay_hints_expr(body, start, end, &mut hints);
+                    let hir = driver::type_check_func(db, self.loader, def, is_pub);
+                    if let Some(body) = &hir.body {
+                        self.collect_inlay_hints_expr(body, start, end, &mut hints);
+                    }
                 }
-                hir::Item::Static(def) => {
-                    let value_range = span_bounds(db, def.value.span);
+                ast::Def::Static { def, is_pub } => {
+                    let value_range = span_bounds(db, def.value(db).span(db));
                     if value_range.end < start || value_range.start > end {
                         continue;
                     }
-                    self.collect_inlay_hints_expr(&def.value, start, end, &mut hints);
+                    let hir = driver::type_check_static(db, self.loader, self.module, def, is_pub);
+                    self.collect_inlay_hints_expr(&hir.value, start, end, &mut hints);
                 }
                 _ => {}
             }
@@ -1587,6 +1718,24 @@ impl<'a> Analysis<'a> {
         });
     }
 
+    fn callee_param_names<'db>(&self, callee: &hir::Expr<'db>) -> Vec<String> {
+        let db = self.db;
+        if let hir::ExprKind::Var(VarRef::Global(def_id)) = &callee.kind
+            && let Some(ValueItem::Function { def, .. }) =
+                resolve::value_by_id(db, self.loader, *def_id)
+        {
+            return def
+                .args(db)
+                .into_iter()
+                .map(|arg| match arg.pat.data(db) {
+                    ast::PatternData::Var(name, _) => name.text(db).clone(),
+                    _ => "_".to_string(),
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
     /// The module path prefix of a type-directed name resolution: for a call
     /// written as a bare name (`new()`) that resolved to an item in a child
     /// module (`vec::new`), returns `vec::`.
@@ -1640,23 +1789,6 @@ impl<'a> Analysis<'a> {
         };
         (pos, false)
     }
-
-    fn callee_param_names<'db>(&self, callee: &hir::Expr<'db>) -> Vec<String> {
-        let db = self.db;
-        if let hir::ExprKind::Var(VarRef::Global(def_id)) = &callee.kind
-            && let Some(hir::Item::Fn(def)) = driver::item_by_id(db, self.loader, *def_id)
-        {
-            return def
-                .params
-                .iter()
-                .map(|param| match &param.pat.kind {
-                    hir::PatternKind::Var(name, _) => name.text(db).clone(),
-                    _ => "_".to_string(),
-                })
-                .collect();
-        }
-        Vec::new()
-    }
 }
 
 // ==== AST / HIR lookup =======================================================
@@ -1671,17 +1803,20 @@ fn contains(range: &ByteRange, offset: usize) -> bool {
     offset >= range.start && offset <= range.end
 }
 
-enum DefAt<'a, 'db> {
+enum DefAt<'db> {
     Fn {
-        def: &'a hir::FnDef<'db>,
+        def: ast::FnDef<'db>,
+        is_pub: bool,
         part: FnPart,
     },
     Static {
-        def: &'a hir::StaticDef<'db>,
+        def: ast::StaticDef<'db>,
+        is_pub: bool,
         part: StaticPart,
     },
     Type {
-        def: &'a hir::TypeDef<'db>,
+        def: ast::TypeDef<'db>,
+        is_pub: bool,
         part: TypePart,
     },
     Module {
@@ -1716,9 +1851,9 @@ enum TypePart {
 }
 
 #[derive(Clone, Copy)]
-enum TypeParamOwner<'a, 'db> {
-    Fn(&'a hir::FnDef<'db>),
-    Type(&'a hir::TypeDef<'db>),
+enum TypeParamOwner<'db> {
+    Fn(ast::FnDef<'db>),
+    Type(ast::TypeDef<'db>),
     None,
 }
 
@@ -1733,29 +1868,24 @@ enum HirNode<'a, 'db> {
     Pat(&'a hir::Pattern<'db>),
 }
 
-fn find_def_at<'a, 'db>(
+fn find_def_at<'db>(
     db: &'db dyn Database,
-    items: &'a [hir::Item<'db>],
+    file: &ast::File<'db>,
     offset: usize,
-) -> Option<DefAt<'a, 'db>> {
-    for item in items {
-        match item {
-            hir::Item::Fn(def) => {
-                let name_range = span_bounds(db, def.span);
-                let body_range = def.body.as_ref().map(|b| span_bounds(db, b.span));
-                let ret_range = def.ret_type.as_ref().map(|r| span_bounds(db, r.span));
+) -> Option<DefAt<'db>> {
+    for def in file.defs(db) {
+        match def {
+            ast::Def::Fn { def, is_pub } => {
+                let name_range = span_bounds(db, def.span(db));
+                let body_range = def.body(db).map(|b| span_bounds(db, b.span(db)));
+                let ret_range = def.ret(db).map(|r| span_bounds(db, r.span(db)));
                 let args_end = def
-                    .params
+                    .args(db)
                     .iter()
-                    .enumerate()
-                    .map(|(i, param)| {
-                        let pat_end = span_bounds(db, param.pat.span).end;
-                        let tp_end = def
-                            .param_types
-                            .get(i)
-                            .map(|t| span_bounds(db, t.span).end)
-                            .unwrap_or(pat_end);
-                        pat_end.max(tp_end)
+                    .map(|arg| {
+                        span_bounds(db, arg.pat.span(db))
+                            .end
+                            .max(span_bounds(db, arg.tp.span(db)).end)
                     })
                     .max()
                     .unwrap_or(name_range.end);
@@ -1770,13 +1900,9 @@ fn find_def_at<'a, 'db>(
                 }
                 let part = if contains(&name_range, offset) {
                     FnPart::Name
-                } else if let Some(i) = def.params.iter().enumerate().find_map(|(i, param)| {
-                    (contains(&span_bounds(db, param.pat.span), offset)
-                        || def
-                            .param_types
-                            .get(i)
-                            .is_some_and(|t| contains(&span_bounds(db, t.span), offset)))
-                    .then_some(i)
+                } else if let Some(i) = def.args(db).iter().position(|arg| {
+                    contains(&span_bounds(db, arg.pat.span(db)), offset)
+                        || contains(&span_bounds(db, arg.tp.span(db)), offset)
                 }) {
                     FnPart::Param(i)
                 } else if ret_range.as_ref().is_some_and(|r| contains(r, offset)) {
@@ -1786,17 +1912,17 @@ fn find_def_at<'a, 'db>(
                 } else {
                     FnPart::Other
                 };
-                return Some(DefAt::Fn { def, part });
+                return Some(DefAt::Fn { def, is_pub, part });
             }
-            hir::Item::Static(def) => {
-                let span = span_bounds(db, def.span);
+            ast::Def::Static { def, is_pub } => {
+                let span = span_bounds(db, def.span(db));
                 if !contains(&span, offset) {
                     continue;
                 }
-                let name_end = span.start + def.name.text(db).len();
+                let name_end = span.start + def.name(db).text(db).len();
                 let name_range = span.start..name_end;
-                let tp_range = span_bounds(db, def.tp_expr.span);
-                let value_range = span_bounds(db, def.value.span);
+                let tp_range = span_bounds(db, def.tp(db).span(db));
+                let value_range = span_bounds(db, def.value(db).span(db));
                 let part = if contains(&name_range, offset) {
                     StaticPart::Name
                 } else if contains(&tp_range, offset) {
@@ -1806,11 +1932,11 @@ fn find_def_at<'a, 'db>(
                 } else {
                     StaticPart::Other
                 };
-                return Some(DefAt::Static { def, part });
+                return Some(DefAt::Static { def, is_pub, part });
             }
-            hir::Item::Type(def) => {
-                let name_range = span_bounds(db, def.span);
-                let rhs_range = span_bounds(db, def.rhs.span);
+            ast::Def::Type { def, is_pub } => {
+                let name_range = span_bounds(db, def.span(db));
+                let rhs_range = span_bounds(db, def.tp(db).span(db));
                 let full = name_range.start..rhs_range.end;
                 if !contains(&full, offset) {
                     continue;
@@ -1822,16 +1948,12 @@ fn find_def_at<'a, 'db>(
                 } else {
                     TypePart::Other
                 };
-                return Some(DefAt::Type { def, part });
+                return Some(DefAt::Type { def, is_pub, part });
             }
-            hir::Item::Module { name, is_pub, span } => {
-                let range = span_bounds(db, *span);
+            ast::Def::Module { name, is_pub, span } => {
+                let range = span_bounds(db, span);
                 if contains(&range, offset) {
-                    return Some(DefAt::Module {
-                        name: *name,
-                        is_pub: *is_pub,
-                        span: *span,
-                    });
+                    return Some(DefAt::Module { name, is_pub, span });
                 }
             }
         }
@@ -1888,7 +2010,7 @@ fn find_hir_node<'a, 'db>(
         hir::ExprKind::Seq(a, b) => find_hir_node(db, a, offset)
             .or_else(|| find_hir_node(db, b, offset))
             .or(Some(HirNode::Expr(expr))),
-        hir::ExprKind::Struct { fields, .. } => fields
+        hir::ExprKind::Struct(fields) => fields
             .iter()
             .find_map(|(_, e)| find_hir_node(db, e, offset))
             .or(Some(HirNode::Expr(expr))),
@@ -1994,7 +2116,7 @@ fn for_each_child_expr<'a, 'db, F: FnMut(&'a hir::Expr<'db>)>(expr: &'a hir::Exp
                 f(e);
             }
         }
-        hir::ExprKind::Struct { fields, .. } => {
+        hir::ExprKind::Struct(fields) => {
             for (_, e) in fields {
                 f(e);
             }
@@ -2208,166 +2330,219 @@ fn copy_env<'db>(env: &[(Ident<'db>, TypeId<'db>)], out: &mut Vec<(Ident<'db>, T
     }
 }
 
-fn find_type_in_type<'a, 'db>(
+fn find_type_in_type<'db>(
     db: &'db dyn Database,
-    tp: &'a hir::TypeExpr<'db>,
+    tp: ast::TypeExprId<'db>,
     offset: usize,
-) -> Option<&'a hir::TypeExpr<'db>> {
-    let range = span_bounds(db, tp.span);
+    bound: &mut Vec<Ident<'db>>,
+) -> Option<ast::TypeExprId<'db>> {
+    let range = span_bounds(db, tp.span(db));
     if !contains(&range, offset) {
         return None;
     }
-    match &tp.kind {
-        hir::TypeExprKind::App { args, .. } => {
+    match tp.data(db) {
+        ast::TypeExprData::App(_, args) => {
             for arg in args {
-                if let Some(found) = find_type_in_type(db, arg, offset) {
+                if let Some(found) = find_type_in_type(db, arg, offset, bound) {
                     return Some(found);
                 }
             }
         }
-        hir::TypeExprKind::Struct(items) | hir::TypeExprKind::Variant(items) => {
+        ast::TypeExprData::Struct(items) | ast::TypeExprData::Variant(items) => {
             for (_, t) in items {
-                if let Some(found) = find_type_in_type(db, t, offset) {
+                if let Some(found) = find_type_in_type(db, t, offset, bound) {
                     return Some(found);
                 }
             }
         }
-        hir::TypeExprKind::Tuple(tps) => {
+        ast::TypeExprData::Tuple(tps) => {
             for t in tps {
-                if let Some(found) = find_type_in_type(db, t, offset) {
+                if let Some(found) = find_type_in_type(db, t, offset, bound) {
                     return Some(found);
                 }
             }
         }
-        hir::TypeExprKind::Slice(t, _)
-        | hir::TypeExprKind::Ref(t, _)
-        | hir::TypeExprKind::Array(_, t) => {
-            if let Some(found) = find_type_in_type(db, t, offset) {
+        ast::TypeExprData::Slice(t, _)
+        | ast::TypeExprData::Ref(t, _)
+        | ast::TypeExprData::Array(_, t) => {
+            if let Some(found) = find_type_in_type(db, t, offset, bound) {
                 return Some(found);
             }
         }
-        hir::TypeExprKind::Fn { args, ret, .. } => {
-            for (t, _) in args {
-                if let Some(found) = find_type_in_type(db, t, offset) {
+        ast::TypeExprData::Fn(fn_type) => {
+            let saved = bound.len();
+            bound.extend(fn_type.params.iter().copied());
+            for (t, _) in fn_type.args {
+                if let Some(found) = find_type_in_type(db, t, offset, bound) {
+                    bound.truncate(saved);
                     return Some(found);
                 }
             }
-            if let Some(found) = find_type_in_type(db, ret, offset) {
+            if let Some(found) = find_type_in_type(db, fn_type.ret, offset, bound) {
+                bound.truncate(saved);
                 return Some(found);
             }
+            bound.truncate(saved);
         }
         _ => {}
     }
     Some(tp)
 }
 
-fn find_type_in_expr<'a, 'db>(
+fn find_type_in_expr<'db>(
     db: &'db dyn Database,
-    expr: &'a hir::Expr<'db>,
+    expr: ast::ExprId<'db>,
     offset: usize,
-) -> Option<&'a hir::TypeExpr<'db>> {
-    let range = span_bounds(db, expr.span);
+    bound: &mut Vec<Ident<'db>>,
+) -> Option<ast::TypeExprId<'db>> {
+    let range = span_bounds(db, expr.span(db));
     if !contains(&range, offset) {
         return None;
     }
-    match &expr.kind {
-        hir::ExprKind::Binop(_, a, b)
-        | hir::ExprKind::Seq(a, b)
-        | hir::ExprKind::Assign(a, b)
-        | hir::ExprKind::Range(a, b)
-        | hir::ExprKind::Index(a, b) => {
-            find_type_in_expr(db, a, offset).or_else(|| find_type_in_expr(db, b, offset))
+    match expr.data(db) {
+        ast::ExprData::Binop(_, a, b)
+        | ast::ExprData::Seq(a, b)
+        | ast::ExprData::Assign(a, b)
+        | ast::ExprData::Range(a, b)
+        | ast::ExprData::Index(a, b) => find_type_in_expr(db, a, offset, bound)
+            .or_else(|| find_type_in_expr(db, b, offset, bound)),
+        ast::ExprData::Unop(_, a) | ast::ExprData::AddressOf(a) | ast::ExprData::Deref(a) => {
+            find_type_in_expr(db, a, offset, bound)
         }
-        hir::ExprKind::Unop(_, a) | hir::ExprKind::AddressOf(a) | hir::ExprKind::Deref(a) => {
-            find_type_in_expr(db, a, offset)
-        }
-        hir::ExprKind::Let(_, init, body) => {
-            find_type_in_expr(db, init, offset).or_else(|| find_type_in_expr(db, body, offset))
-        }
-        hir::ExprKind::Call {
-            callee,
-            type_args,
-            args,
-        } => {
-            if let Some(found) = find_type_in_expr(db, callee, offset) {
+        ast::ExprData::Let(_, init, body) => find_type_in_expr(db, init, offset, bound)
+            .or_else(|| find_type_in_expr(db, body, offset, bound)),
+        ast::ExprData::FnCall(callee, type_args, args) => {
+            if let Some(found) = find_type_in_expr(db, callee, offset, bound) {
                 return Some(found);
             }
             for tp in type_args {
-                if let Some(found) = find_type_in_type(db, tp, offset) {
+                if let Some(found) = find_type_in_type(db, tp, offset, bound) {
                     return Some(found);
                 }
             }
             for arg in args {
-                if let Some(found) = find_type_in_expr(db, &arg.expr, offset) {
+                if let Some(found) = find_type_in_expr(db, arg.expr, offset, bound) {
                     return Some(found);
                 }
             }
             None
         }
-        hir::ExprKind::If(c, t, e) => find_type_in_expr(db, c, offset)
-            .or_else(|| find_type_in_expr(db, t, offset))
-            .or_else(|| e.as_ref().and_then(|e| find_type_in_expr(db, e, offset))),
-        hir::ExprKind::While(c, b) => {
-            find_type_in_expr(db, c, offset).or_else(|| find_type_in_expr(db, b, offset))
-        }
-        hir::ExprKind::Tuple(es) | hir::ExprKind::Array(es) => {
-            es.iter().find_map(|e| find_type_in_expr(db, e, offset))
-        }
-        hir::ExprKind::Struct { tp_expr, fields } => {
-            if let Some(tp) = tp_expr
-                && let Some(found) = find_type_in_type(db, tp, offset)
-            {
+        ast::ExprData::If(c, t, e) => find_type_in_expr(db, c, offset, bound)
+            .or_else(|| find_type_in_expr(db, t, offset, bound))
+            .or_else(|| e.and_then(|e| find_type_in_expr(db, e, offset, bound))),
+        ast::ExprData::While(c, b) => find_type_in_expr(db, c, offset, bound)
+            .or_else(|| find_type_in_expr(db, b, offset, bound)),
+        ast::ExprData::Tuple(es) | ast::ExprData::Array(es) => es
+            .into_iter()
+            .find_map(|e| find_type_in_expr(db, e, offset, bound)),
+        ast::ExprData::Struct(_, fields) => fields
+            .into_iter()
+            .find_map(|(_, e)| find_type_in_expr(db, e, offset, bound)),
+        ast::ExprData::Field(e, _) => find_type_in_expr(db, e, offset, bound),
+        ast::ExprData::ArrayRepeat(e, _) => find_type_in_expr(db, e, offset, bound),
+        ast::ExprData::Cast(e, tp) => {
+            if let Some(found) = find_type_in_expr(db, e, offset, bound) {
                 return Some(found);
+            }
+            find_type_in_type(db, tp, offset, bound)
+        }
+        ast::ExprData::Match(scrutinee, arms) => {
+            if let Some(found) = find_type_in_expr(db, scrutinee, offset, bound) {
+                return Some(found);
+            }
+            arms.into_iter()
+                .find_map(|(_, body)| find_type_in_expr(db, body, offset, bound))
+        }
+        _ => None,
+    }
+}
+
+fn find_struct_path_at<'db>(
+    db: &'db dyn Database,
+    expr: ast::ExprId<'db>,
+    offset: usize,
+    text: &str,
+) -> Option<ast::Path<'db>> {
+    let range = span_bounds(db, expr.span(db));
+    if !contains(&range, offset) {
+        return None;
+    }
+    match expr.data(db) {
+        ast::ExprData::Struct(Some(path), fields) => {
+            let end = range.end.min(text.len());
+            let brace = text[range.start..end]
+                .find('{')
+                .map(|i| range.start + i)
+                .unwrap_or(range.end);
+            if offset < brace {
+                return Some(path);
             }
             fields
-                .iter()
-                .find_map(|(_, e)| find_type_in_expr(db, e, offset))
+                .into_iter()
+                .find_map(|(_, e)| find_struct_path_at(db, e, offset, text))
         }
-        hir::ExprKind::Variant {
-            tp_expr, payload, ..
-        } => {
-            if let Some(tp) = tp_expr
-                && let Some(found) = find_type_in_type(db, tp, offset)
-            {
-                return Some(found);
-            }
-            find_type_in_expr(db, payload, offset)
+        ast::ExprData::Struct(None, fields) => fields
+            .into_iter()
+            .find_map(|(_, e)| find_struct_path_at(db, e, offset, text)),
+        ast::ExprData::Binop(_, a, b)
+        | ast::ExprData::Seq(a, b)
+        | ast::ExprData::Assign(a, b)
+        | ast::ExprData::Range(a, b)
+        | ast::ExprData::Index(a, b) => find_struct_path_at(db, a, offset, text)
+            .or_else(|| find_struct_path_at(db, b, offset, text)),
+        ast::ExprData::Unop(_, a) | ast::ExprData::AddressOf(a) | ast::ExprData::Deref(a) => {
+            find_struct_path_at(db, a, offset, text)
         }
-        hir::ExprKind::Field { base, .. } => find_type_in_expr(db, base, offset),
-        hir::ExprKind::ArrayRepeat(e, _) => find_type_in_expr(db, e, offset),
-        hir::ExprKind::Cast { expr, to } => {
-            if let Some(found) = find_type_in_expr(db, expr, offset) {
-                return Some(found);
-            }
-            find_type_in_type(db, to, offset)
-        }
-        hir::ExprKind::Match { scrutinee, arms } => {
-            if let Some(found) = find_type_in_expr(db, scrutinee, offset) {
-                return Some(found);
-            }
-            arms.iter()
-                .find_map(|arm| find_type_in_expr(db, &arm.body, offset))
-        }
+        ast::ExprData::Let(_, init, body) => find_struct_path_at(db, init, offset, text)
+            .or_else(|| find_struct_path_at(db, body, offset, text)),
+        ast::ExprData::FnCall(callee, _, args) => find_struct_path_at(db, callee, offset, text)
+            .or_else(|| {
+                args.into_iter()
+                    .find_map(|arg| find_struct_path_at(db, arg.expr, offset, text))
+            }),
+        ast::ExprData::If(c, t, e) => find_struct_path_at(db, c, offset, text)
+            .or_else(|| find_struct_path_at(db, t, offset, text))
+            .or_else(|| e.and_then(|e| find_struct_path_at(db, e, offset, text))),
+        ast::ExprData::While(c, b) => find_struct_path_at(db, c, offset, text)
+            .or_else(|| find_struct_path_at(db, b, offset, text)),
+        ast::ExprData::Tuple(es) | ast::ExprData::Array(es) => es
+            .into_iter()
+            .find_map(|e| find_struct_path_at(db, e, offset, text)),
+        ast::ExprData::Field(e, _) => find_struct_path_at(db, e, offset, text),
+        ast::ExprData::ArrayRepeat(e, _) => find_struct_path_at(db, e, offset, text),
+        ast::ExprData::Cast(e, _) => find_struct_path_at(db, e, offset, text),
+        ast::ExprData::Match(scrutinee, arms) => find_struct_path_at(db, scrutinee, offset, text)
+            .or_else(|| {
+                arms.into_iter()
+                    .find_map(|(_, body)| find_struct_path_at(db, body, offset, text))
+            }),
         _ => None,
     }
 }
 
 // ==== Formatting and small helpers ===========================================
 
-fn format_fn_signature<'db>(db: &'db dyn Database, def: &hir::FnDef<'db>) -> String {
+fn format_fn_signature(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    def: ast::FnDef,
+    is_pub: bool,
+) -> String {
+    let sig = resolve::resolved_fn_sig(db, loader, def);
     let mut out = String::new();
-    if def.is_pub {
+    if is_pub {
         out.push_str("pub ");
     }
-    if def.is_ext {
+    if def.is_ext(db) {
         out.push_str("extern ");
     }
     out.push_str("fn ");
-    out.push_str(def.name.text(db));
-    if !def.type_params.is_empty() {
+    out.push_str(def.name(db).text(db));
+    let params = def.params(db);
+    if !params.is_empty() {
         out.push('[');
         out.push_str(
-            &def.type_params
+            &params
                 .iter()
                 .map(|p| p.text(db).clone())
                 .collect::<Vec<_>>()
@@ -2376,59 +2551,68 @@ fn format_fn_signature<'db>(db: &'db dyn Database, def: &hir::FnDef<'db>) -> Str
         out.push(']');
     }
     out.push('(');
-    for (i, param) in def.params.iter().enumerate() {
+    for (i, arg) in def.args(db).iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        if param.implicit {
+        if arg.implicit {
             out.push('~');
         }
-        if let Some(name) = pattern_name(db, &param.pat) {
+        if let Some(name) = pattern_name(db, arg.pat) {
             out.push_str(&name);
             out.push_str(": ");
         }
-        if let Some(tp) = def.param_types.get(i) {
-            out.push_str(&tp.tp.to_string(db));
+        if let Some(tp) = sig.args.get(i) {
+            out.push_str(&tp.to_string(db));
         }
     }
     out.push(')');
-    let ret = def
-        .ret_type
-        .as_ref()
-        .map(|tp| tp.tp)
-        .unwrap_or_else(|| TypeData::unit(db));
-    if !matches!(ret.data(db), TypeData::Tuple(tps) if tps.is_empty()) {
+    if !matches!(sig.ret.data(db), TypeData::Tuple(tps) if tps.is_empty()) {
         out.push_str(" -> ");
-        out.push_str(&ret.to_string(db));
+        out.push_str(&sig.ret.to_string(db));
     }
     out
 }
 
-fn pattern_name(db: &dyn Database, pat: &hir::Pattern) -> Option<String> {
-    match &pat.kind {
-        hir::PatternKind::Var(name, _) => Some(name.text(db).clone()),
-        hir::PatternKind::Wildcard => Some("_".to_string()),
+fn pattern_name(db: &dyn Database, pat: ast::PatternId) -> Option<String> {
+    match pat.data(db) {
+        ast::PatternData::Var(name, _) => Some(name.text(db).clone()),
+        ast::PatternData::Wildcard => Some("_".to_string()),
         _ => None,
     }
 }
 
-fn format_static_signature<'db>(db: &'db dyn Database, def: &hir::StaticDef<'db>) -> String {
+fn format_static_signature(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    module: ModuleId,
+    def: ast::StaticDef,
+    is_pub: bool,
+) -> String {
+    let tp = resolve::resolve_type(db, loader, module, def.tp(db), &[]);
     format!(
         "{}static {}{}: {}",
-        if def.is_pub { "pub " } else { "" },
-        if def.is_mut { "mut " } else { "" },
-        def.name.text(db),
-        def.tp.to_string(db)
+        if is_pub { "pub " } else { "" },
+        if def.is_mut(db) { "mut " } else { "" },
+        def.name(db).text(db),
+        tp.to_string(db)
     )
 }
 
-fn format_type_def<'db>(db: &'db dyn Database, def: &hir::TypeDef<'db>) -> String {
-    let params_str = if def.params.is_empty() {
+fn format_type_def(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    def: ast::TypeDef,
+    is_pub: bool,
+) -> String {
+    let tp = resolve::resolved_type_def_tp(db, loader, def);
+    let params = def.params(db);
+    let params_str = if params.is_empty() {
         String::new()
     } else {
         format!(
             "[{}]",
-            def.params
+            params
                 .iter()
                 .map(|p| p.text(db).clone())
                 .collect::<Vec<_>>()
@@ -2437,30 +2621,30 @@ fn format_type_def<'db>(db: &'db dyn Database, def: &hir::TypeDef<'db>) -> Strin
     };
     format!(
         "{}type {}{} = {}",
-        if def.is_pub { "pub " } else { "" },
-        def.name.text(db),
+        if is_pub { "pub " } else { "" },
+        def.name(db).text(db),
         params_str,
-        def.tp.to_string(db)
+        tp.to_string(db)
     )
 }
 
-fn static_name_range(db: &dyn Database, def: &hir::StaticDef) -> ByteRange {
-    let start = def.span.start_byte(db);
-    start..start + def.name.text(db).len()
+fn static_name_range(db: &dyn Database, def: ast::StaticDef) -> ByteRange {
+    let start = def.span(db).start_byte(db);
+    start..start + def.name(db).text(db).len()
 }
 
 fn type_param_span(
     db: &dyn Database,
     text: &str,
-    def: &hir::FnDef,
+    def: ast::FnDef,
     name: &str,
 ) -> Option<ByteRange> {
-    let start = def.span.end_byte(db);
+    let start = def.span(db).end_byte(db);
     let end = def
-        .params
+        .args(db)
         .first()
-        .map(|param| param.pat.span.start_byte(db))
-        .or_else(|| def.body.as_ref().map(|b| b.span.start_byte(db)))
+        .map(|arg| arg.pat.span(db).start_byte(db))
+        .or_else(|| def.body(db).map(|b| b.span(db).start_byte(db)))
         .unwrap_or(start);
     if start >= end {
         return None;
@@ -2471,11 +2655,11 @@ fn type_param_span(
 fn type_param_span_type(
     db: &dyn Database,
     text: &str,
-    def: &hir::TypeDef,
+    def: ast::TypeDef,
     name: &str,
 ) -> Option<ByteRange> {
-    let start = def.span.end_byte(db);
-    let end = def.rhs.span.start_byte(db);
+    let start = def.span(db).end_byte(db);
+    let end = def.tp(db).span(db).start_byte(db);
     if start >= end {
         return None;
     }

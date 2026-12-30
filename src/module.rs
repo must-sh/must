@@ -183,19 +183,6 @@ impl ModuleLoader {
     }
 }
 
-/// The sorted names of the `module` declarations in `source`.
-pub fn declared_modules(db: &dyn Database, source: Source) -> Vec<String> {
-    let file = input::parse_file(db, source);
-    let mut decls = Vec::new();
-    for def in file.defs(db) {
-        if let ast::Def::Module { name, .. } = def {
-            decls.push(name.text(db).clone());
-        }
-    }
-    decls.sort();
-    decls
-}
-
 /// Whether `name` is reserved for relative module paths (`self::`, `super::`,
 /// `crate::`) and therefore cannot name a module.
 pub fn is_path_keyword(name: &str) -> bool {
