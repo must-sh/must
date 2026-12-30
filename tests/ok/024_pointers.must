@@ -6,6 +6,13 @@
 type Point = .{ x: i64, y: i64 }
 type SlicePair = .{ a: []i64, b: i64 }
 
+type typeinfo[T] = .{ size: u64, align: u64 }
+static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
+
+fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
+    (slice.end - slice.start) / ti.size
+}
+
 extern fn printf(s: &u8, n: i64)
 
 fn read(p: &i64) -> i64 {
@@ -19,7 +26,7 @@ fn bump(p: &mut i64) {
 fn sum(s: []i64) -> i64 {
     let mut total = 0 in
     let mut i = 0 in
-    while i < s.len {
+    while i < len(s) {
         total = total + s[i];
         i = i + 1
     };
@@ -28,14 +35,14 @@ fn sum(s: []i64) -> i64 {
 
 fn fill(s: []mut i64) {
     let mut i = 0 in
-    while i < s.len {
+    while i < len(s) {
         s[i] = s[i] * 2;
         i = i + 1
     }
 }
 
 fn slice_len_ref(p: &[]i64) -> u64 {
-    (*p).len
+    len(*p)
 }
 
 fn double_first(p: &[]mut i64) {
@@ -85,7 +92,7 @@ fn main() -> i64 {
     let other = arr[2..4] in
     reset_slice(&s2, other);
     printf(fmt, s2[0]);
-    printf(fmt, s2.len as i64);
+    printf(fmt, len(s2) as i64);
     let imm = [5, 6, 7] in
     let mut s3 = imm[0..2] in
     let other2 = imm[1..3] in
@@ -134,7 +141,7 @@ fn main() -> i64 {
 
     # `arr[]` on an array produces a slice of the whole array
     let sl = arr3[] in
-    printf(fmt, sl.len as i64);
+    printf(fmt, len(sl) as i64);
 
     # full slices work inside structs and tuples
     printf(fmt, first_of(.{ a = arr3[], b = 1 }));

@@ -1,8 +1,15 @@
 
+type typeinfo[T] = .{ size: u64, align: u64 }
+static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
+
+fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
+    (slice.end - slice.start) / ti.size
+}
+
 extern fn printf(s: &u8, n: i64)
 
 fn sort(arr: []mut i64, tmp: []mut i64) {
-    let n = arr.len in
+    let n = len(arr) in
     if n > 1 {
         let m = n / 2 in
         sort(arr[0..m], tmp[0..m]);

@@ -165,44 +165,39 @@ fn "main":
   var $124: u64
   var $125: i64
   var $126: u64
-  var $127: u64
-  var $128: ()
-  var $129: u64
-  var $130: i64
-  var $131: u64
-  var $132: ()
-  var $133: u64
-  var $134: i64
-  var $135: u64
-  var $136: ()
-  var $137: u64
-  var $138: i64
+  var $127: ()
+  var $128: u64
+  var $129: i64
+  var $130: u64
+  var $131: ()
+  var $132: u64
+  var $133: i64
+  var $134: u64
+  var $135: ()
+  var $136: u64
+  var $137: i64
+  var $138: u8
   var $139: u64
   var $140: ()
   var $141: u64
   var $142: i64
-  var $143: u8
-  var $144: u64
-  var $145: ()
-  var $146: u64
-  var $147: i64
-  var $148: u64
-  var $149: ()
-  var $150: u64
-  var $151: i64
-  var $152: u64
-  var $153: ()
-  var $154: u64
-  var $155: i64
-  var $156: u64
-  var $157: ()
-  var $158: u64
-  var $159: i64
-  var $160: u64
-  var $161: ()
-  var $162: u64
-  var $163: i64
-  var $164: u64
+  var $143: u64
+  var $144: ()
+  var $145: u64
+  var $146: i64
+  var $147: u64
+  var $148: ()
+  var $149: u64
+  var $150: i64
+  var $151: u64
+  var $152: ()
+  var $153: u64
+  var $154: i64
+  var $155: u64
+  var $156: ()
+  var $157: u64
+  var $158: i64
+  var $159: u64
   block 0:
     push 37 u8
     set $2 +0
@@ -369,11 +364,11 @@ fn "main":
     get $49 +0 u64
     global "REPEAT"
     set $52 +0
+    push 3 u64
+    set $53 +0
     get $52 +0 u64
     push 0 i64
     capoffset
-    push 3 u64
-    set $53 +0
     get $53 +0 u64
     push 1 u64
     mul u64
@@ -616,137 +611,121 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $124 +0 u64
-    global "SUB_LEN"
-    set $127 +0
-    addr $126 +0
-    get $127 +0 u64
+    global "REF_SLICE_LAST"
+    set $126 +0
+    addr $125 +0
+    get $126 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $126 +0 u64
-    cast u64 -> i64
-    set $125 +0
     get $125 +0 i64
     call "printf"
-    addr $129 +0
+    addr $128 +0
     addr $5 +0
     memcpy 8, 8
-    get $129 +0 u64
-    global "REF_SLICE_LAST"
-    set $131 +0
-    addr $130 +0
-    get $131 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $130 +0 i64
-    call "printf"
-    addr $133 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $133 +0 u64
+    get $128 +0 u64
     global "SUB2_FIRST"
-    set $135 +0
-    addr $134 +0
-    get $135 +0 u64
+    set $130 +0
+    addr $129 +0
+    get $130 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $134 +0 i64
+    get $129 +0 i64
     call "printf"
-    addr $137 +0
+    addr $132 +0
     addr $5 +0
     memcpy 8, 8
-    get $137 +0 u64
+    get $132 +0 u64
     global "SUB_ELEM_VAL"
+    set $134 +0
+    addr $133 +0
+    get $134 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 8, 8
+    get $133 +0 i64
+    call "printf"
+    addr $136 +0
+    addr $5 +0
+    memcpy 8, 8
+    get $136 +0 u64
+    global "BYTES_SECOND"
     set $139 +0
     addr $138 +0
     get $139 +0 u64
     push 0 i64
     capoffset
-    memcpy 8, 8
-    get $138 +0 i64
+    memcpy 1, 1
+    get $138 +0 u8
+    cast u8 -> i64
+    set $137 +0
+    get $137 +0 i64
     call "printf"
     addr $141 +0
     addr $5 +0
     memcpy 8, 8
     get $141 +0 u64
-    global "BYTES_SECOND"
-    set $144 +0
-    addr $143 +0
-    get $144 +0 u64
+    global "PAIR_PTR_A"
+    set $143 +0
+    addr $142 +0
+    get $143 +0 u64
     push 0 i64
     capoffset
-    memcpy 1, 1
-    get $143 +0 u8
-    cast u8 -> i64
-    set $142 +0
+    memcpy 8, 8
     get $142 +0 i64
     call "printf"
-    addr $146 +0
+    addr $145 +0
     addr $5 +0
     memcpy 8, 8
-    get $146 +0 u64
-    global "PAIR_PTR_A"
-    set $148 +0
-    addr $147 +0
-    get $148 +0 u64
-    push 0 i64
-    capoffset
-    memcpy 8, 8
-    get $147 +0 i64
-    call "printf"
-    addr $150 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $150 +0 u64
+    get $145 +0 u64
     global "LOCAL_PTR"
-    set $152 +0
-    addr $151 +0
-    get $152 +0 u64
+    set $147 +0
+    addr $146 +0
+    get $147 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $151 +0 i64
+    get $146 +0 i64
     call "printf"
-    addr $154 +0
+    addr $149 +0
     addr $5 +0
     memcpy 8, 8
-    get $154 +0 u64
+    get $149 +0 u64
     global "LOCAL_PTR_READ"
-    set $156 +0
-    addr $155 +0
-    get $156 +0 u64
+    set $151 +0
+    addr $150 +0
+    get $151 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $155 +0 i64
+    get $150 +0 i64
     call "printf"
-    addr $158 +0
+    addr $153 +0
     addr $5 +0
     memcpy 8, 8
-    get $158 +0 u64
+    get $153 +0 u64
     global "LOCAL_FIELD_PTR"
-    set $160 +0
-    addr $159 +0
-    get $160 +0 u64
+    set $155 +0
+    addr $154 +0
+    get $155 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $159 +0 i64
+    get $154 +0 i64
     call "printf"
-    addr $162 +0
+    addr $157 +0
     addr $5 +0
     memcpy 8, 8
-    get $162 +0 u64
+    get $157 +0 u64
     global "LOCAL_ARR_PTR"
-    set $164 +0
-    addr $163 +0
-    get $164 +0 u64
+    set $159 +0
+    addr $158 +0
+    get $159 +0 u64
     push 0 i64
     capoffset
     memcpy 8, 8
-    get $163 +0 i64
+    get $158 +0 i64
     call "printf"
     push 0 i64
     set $0 +0
@@ -801,7 +780,6 @@ static "SUB2_FIRST" = 20
 static "SUB_ELEM_PTR" = <8 bytes>
 static "SUB_ELEM_VAL" = 30
 static "SUB_FIRST" = 20
-static "SUB_LEN" = 2
 static "TRUNC" = 44
 static "TUPLE_LET" = 12
 

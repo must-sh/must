@@ -3,6 +3,13 @@
 # `&s[0]` takes the address of a slice element, and `*p` dereferences a
 # one-element pointer.
 
+type typeinfo[T] = .{ size: u64, align: u64 }
+static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
+
+fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
+    (slice.end - slice.start) / ti.size
+}
+
 extern fn printf(s: &u8, n: i64)
 
 fn main() -> i64 {
@@ -42,7 +49,7 @@ fn main() -> i64 {
     # includes the NUL terminator, so "xyz" has length 4
     let s = "xyz"[] in
     printf(fmt, s[2] as i64);
-    printf(fmt, s.len as i64);
+    printf(fmt, len(s) as i64);
 
     # slicing an array yields a slice
     let sub = "xyz"[0..3] in

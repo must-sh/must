@@ -9,35 +9,35 @@ COMPILER EXIT CODE: 1
 
 --- COMPILER STDERR ---
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:14:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:21:4 ]
     │
- 14 │ fn bad_param(f: fn[T](T) -> u64) -> u64 {
+ 21 │ fn bad_param(f: fn[T](T) -> u64) -> u64 {
     │    ────┬────  
     │        ╰────── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: type parameter `T` must have a known size here
-    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:19:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:26:4 ]
     │
- 19 │ fn bad_ret(f: fn[T]([]mut T) -> T) -> u64 {
+ 26 │ fn bad_ret(f: fn[T]([]mut T) -> T) -> u64 {
     │    ───┬───  
     │       ╰───── type parameter `T` must have a known size here
     │ 
     │ Note: generic functions are type-erased (compiled once, without instantiations), so `T` may only appear in size-independent positions, e.g. inside a slice `[]mut T`
 ────╯
 Error: duplicate type parameter: T
-    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:24:4 ]
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:31:4 ]
     │
- 24 │ fn bad_dup(f: fn[T, T]([]mut T) -> u64) -> u64 {
+ 31 │ fn bad_dup(f: fn[T, T]([]mut T) -> u64) -> u64 {
     │    ───┬───  
     │       ╰───── duplicate type parameter: T
 ────╯
-Error: type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
-    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:36:27 ]
+Error: type mismatch: expected fn([]mut i64, ~typeinfo[i64]) -> i64, found fn[T]([]mut T, ~typeinfo[T]) -> u64
+    ╭─[ [PROJECT_ROOT]/tests/err/023_erased_fn_type_param.must:43:27 ]
     │
- 36 │     printf(fmt, wrong_ret(slice_len, arr[]) as i64);
+ 43 │     printf(fmt, wrong_ret(slice_len, arr[]) as i64);
     │                           ────┬────  
-    │                               ╰────── type mismatch: expected fn([]mut i64) -> i64, found fn[T]([]mut T) -> u64
+    │                               ╰────── type mismatch: expected fn([]mut i64, ~typeinfo[i64]) -> i64, found fn[T]([]mut T, ~typeinfo[T]) -> u64
 ────╯
 error: aborting due to 4 error(s)

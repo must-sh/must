@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_bytecode_ir(binary_path, path)"
 input_file: tests/ok/003_array_copy.must
 ---
 COMPILER EXIT CODE: 0
@@ -43,9 +43,9 @@ fn "main":
     addr $4 +0
     addr $3 +0
     memcpy 36, 4
-    addr $4 +0
     push 5 u64
     set $5 +0
+    addr $4 +0
     get $5 +0 u64
     push 4 u64
     mul u64

@@ -100,9 +100,9 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $10 +0 u64
-    addr $8 +0
     push 0 u64
     set $12 +0
+    addr $8 +0
     get $12 +0 u64
     push 8 u64
     mul u64
@@ -119,9 +119,9 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $15 +0 u64
-    addr $8 +0
     push 3 u64
     set $17 +0
+    addr $8 +0
     get $17 +0 u64
     push 8 u64
     mul u64
@@ -155,11 +155,11 @@ fn "main":
     get $24 +0 u64
     global "BUF"
     set $27 +0
+    push 2 u64
+    set $28 +0
     get $27 +0 u64
     push 0 i64
     capoffset
-    push 2 u64
-    set $28 +0
     get $28 +0 u64
     push 1 u64
     mul u64

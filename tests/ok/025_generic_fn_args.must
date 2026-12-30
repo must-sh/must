@@ -7,74 +7,82 @@
 
 extern fn printf(s: &u8, n: i64)
 
-fn slice_len[T](x: []mut T) -> u64 {
-    x.len
+type typeinfo[T] = .{ size: u64, align: u64 }
+static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
+static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
+
+fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
+    (slice.end - slice.start) / ti.size
 }
 
-fn pair_len[A, B](x: []mut A, y: []mut B) -> u64 {
-    x.len + y.len
+fn slice_len[T](x: []mut T, ~ti: typeinfo[T]) -> u64 {
+    len(x)
+}
+
+fn pair_len[A, B](x: []mut A, y: []mut B, ~ti_a: typeinfo[A], ~ti_b: typeinfo[B]) -> u64 {
+    len(x) + len(y)
 }
 
 # A generic function passed as an argument: the parameter's type names the
 # generic signature, and the call infers the type argument from `x`.
-fn apply(f: fn[T]([]mut T) -> u64, x: []mut i64) -> u64 {
+fn apply(f: fn[T]([]mut T, ~typeinfo[T]) -> u64, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     f(x)
 }
 
 # ...or applies it explicitly through the function pointer.
-fn apply_explicit(f: fn[T]([]mut T) -> u64, x: []mut i64) -> u64 {
+fn apply_explicit(f: fn[T]([]mut T, ~typeinfo[T]) -> u64, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     f::[i64](x)
 }
 
 # A generic function forwarding its own type parameter to a generic
 # function pointer.
-fn apply_generic[T](f: fn[T]([]mut T) -> u64, x: []mut T) -> u64 {
+fn apply_generic[T](f: fn[T]([]mut T, ~typeinfo[T]) -> u64, x: []mut T, ~ti: typeinfo[T]) -> u64 {
     f(x)
 }
 
 # A generic function can be instantiated to a concrete function type...
-fn concrete(f: fn([]mut i64) -> u64, x: []mut i64) -> u64 {
+fn concrete(f: fn([]mut i64, ~typeinfo[i64]) -> u64, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     f(x)
 }
 
 # ...or to a generic function type with a concrete argument.
-fn concrete_generic(f: fn[U]([]mut i64) -> u64, x: []mut i64) -> u64 {
+fn concrete_generic(f: fn[U]([]mut i64, ~typeinfo[i64]) -> u64, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     f(x)
 }
 
 # Multiple type parameters, inferred independently.
-fn apply2(f: fn[A, B]([]mut A, []mut B) -> u64, x: []mut i64, y: []mut u8) -> u64 {
+fn apply2(f: fn[A, B]([]mut A, []mut B, ~typeinfo[A], ~typeinfo[B]) -> u64, x: []mut i64, y: []mut u8, ~ti_a: typeinfo[i64], ~ti_b: typeinfo[u8]) -> u64 {
     f(x, y)
 }
 
 # A named alias for a generic function type.
-type LenFn = fn[T]([]mut T) -> u64
+type LenFn = fn[T]([]mut T, ~typeinfo[T]) -> u64
 
-fn apply_alias(f: LenFn, x: []mut i64) -> u64 {
+fn apply_alias(f: LenFn, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     f(x)
 }
 
 # Returning a generic function value.
-fn pick() -> fn[T]([]mut T) -> u64 {
+fn pick() -> fn[T]([]mut T, ~typeinfo[T]) -> u64 {
     slice_len
 }
 
 # Storing a generic function in a local binding.
-fn via_let(x: []mut i64) -> u64 {
+fn via_let(x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     let f = slice_len in
     f(x)
 }
 
 # ...in an array element...
-fn via_array(x: []mut i64) -> u64 {
+fn via_array(x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     let fns = [slice_len] in
     fns[0](x)
 }
 
 # ...or in a struct field.
-type Holder = .{ f: fn[T]([]mut T) -> u64 }
+type Holder = .{ f: fn[T]([]mut T, ~typeinfo[T]) -> u64 }
 
-fn via_struct(h: Holder, x: []mut i64) -> u64 {
+fn via_struct(h: Holder, x: []mut i64, ~ti: typeinfo[i64]) -> u64 {
     h.f(x)
 }
 

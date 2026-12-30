@@ -6,6 +6,45 @@ input_file: tests/ok/013_casts.must
 COMPILER EXIT CODE: 0
 
 --- COMPILER STDOUT ---
+fn "len":
+  sig: fn({+0: u64, +8: u64} (size 16, align 8), {+0: u64, +8: u64} (size 16, align 8)) -> u64
+  var $0: {+0: u64, +8: u64} (size 16, align 8)
+  var $1: {+0: u64, +8: u64} (size 16, align 8)
+  var $2: {+0: u64, +8: u64} (size 16, align 8)
+  var $3: {+0: u64, +8: u64} (size 16, align 8)
+  var $4: u64
+  var $5: u64
+  var $6: u64
+  var $7: u64
+  var $8: u64
+  block 0:
+    set $0 +0
+    addr $1 +0
+    addr $0 +0
+    memcpy 16, 8
+    set $2 +0
+    addr $3 +0
+    addr $2 +0
+    memcpy 16, 8
+    addr $6 +0
+    addr $3 +8
+    memcpy 8, 8
+    addr $7 +0
+    addr $3 +0
+    memcpy 8, 8
+    get $6 +0 u64
+    get $7 +0 u64
+    sub u64
+    set $5 +0
+    addr $8 +0
+    addr $1 +0
+    memcpy 8, 8
+    get $5 +0 u64
+    get $8 +0 u64
+    div u64
+    set $4 +0
+    get $4 +0 u64
+    ret
 fn "main":
   sig: fn() -> i64
   var $0: i64
@@ -101,16 +140,19 @@ fn "main":
   var $90: i64
   var $91: u64
   var $92: {+0: u64, +8: u64} (size 16, align 8)
-  var $93: [4]u8 (size 4, align 1)
-  var $94: {+0: u64, +8: u64} (size 16, align 8)
+  var $93: {+0: u64, +8: u64} (size 16, align 8)
+  var $94: u64
   var $95: {+0: u64, +8: u64} (size 16, align 8)
-  var $96: ()
-  var $97: u64
-  var $98: i64
-  var $99: u8
-  var $100: {+0: u64, +8: u64} (size 16, align 8)
-  var $101: u64
-  var $102: u64
+  var $96: [4]u8 (size 4, align 1)
+  var $97: {+0: u64, +8: u64} (size 16, align 8)
+  var $98: {+0: u64, +8: u64} (size 16, align 8)
+  var $99: ()
+  var $100: u64
+  var $101: i64
+  var $102: u8
+  var $103: {+0: u64, +8: u64} (size 16, align 8)
+  var $104: u64
+  var $105: u64
   block 0:
     push 37 u8
     set $2 +0
@@ -353,7 +395,9 @@ fn "main":
     set $79 +3
     addr $79 +0
     set $78 +0
+    addr $79 +0
     push 4 u64
+    capoffset
     set $78 +8
     addr $80 +0
     addr $78 +0
@@ -365,9 +409,9 @@ fn "main":
     addr $85 +0
     addr $80 +0
     memcpy 16, 8
-    get $85 +0 u64
     push 2 u64
     set $86 +0
+    get $85 +0 u64
     get $86 +0 u64
     push 1 u64
     mul u64
@@ -387,62 +431,78 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $89 +0 u64
-    addr $91 +0
-    addr $80 +8
-    memcpy 8, 8
+    addr $92 +0
+    addr $80 +0
+    memcpy 16, 8
+    get $92 +0 i128
+    global "TI_U8"
+    set $94 +0
+    addr $93 +0
+    get $94 +0 u64
+    push 0 i64
+    capoffset
+    memcpy 16, 8
+    get $93 +0 i128
+    call "len"
+    set $91 +0
     get $91 +0 u64
     cast u64 -> i64
     set $90 +0
     get $90 +0 i64
     call "printf"
     push 120 u8
-    set $93 +0
+    set $96 +0
     push 121 u8
-    set $93 +1
+    set $96 +1
     push 122 u8
-    set $93 +2
+    set $96 +2
     push 0 u8
-    set $93 +3
-    addr $93 +0
+    set $96 +3
     push 0 u64
-    set $94 +0
+    set $97 +0
     push 3 u64
-    set $94 +8
-    set $92 +0
-    get $94 +8 u64
-    set $92 +8
-    addr $95 +0
-    addr $92 +0
-    memcpy 16, 8
-    addr $97 +0
-    addr $5 +0
-    memcpy 8, 8
-    get $97 +0 u64
-    addr $100 +0
-    addr $95 +0
-    memcpy 16, 8
-    get $100 +0 u64
-    push 2 u64
-    set $101 +0
-    get $101 +0 u64
+    set $97 +8
+    addr $96 +0
+    set $95 +0
+    addr $96 +0
+    get $97 +8 u64
     push 1 u64
     mul u64
     capoffset
-    set $102 +0
-    addr $99 +0
-    get $102 +0 u64
+    set $95 +8
+    addr $98 +0
+    addr $95 +0
+    memcpy 16, 8
+    addr $100 +0
+    addr $5 +0
+    memcpy 8, 8
+    get $100 +0 u64
+    addr $103 +0
+    addr $98 +0
+    memcpy 16, 8
+    push 2 u64
+    set $104 +0
+    get $103 +0 u64
+    get $104 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $105 +0
+    addr $102 +0
+    get $105 +0 u64
     push 0 i64
     capoffset
     memcpy 1, 1
-    get $99 +0 u8
+    get $102 +0 u8
     cast u8 -> i64
-    set $98 +0
-    get $98 +0 i64
+    set $101 +0
+    get $101 +0 i64
     call "printf"
     push 0 i64
     set $0 +0
     get $0 +0 i64
     ret
 extern "printf": fn(u64, i64) -> ()
+static "TI_U8" = <16 bytes>
 
 --- COMPILER STDERR ---

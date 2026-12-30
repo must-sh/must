@@ -817,12 +817,19 @@ fn place_root<'a>(e: &hir::Expr<'a>) -> Option<VarRef<'a>> {
 
 /// Whether `e` is a place expression (a variable, field, element, or deref),
 /// as opposed to a temporary value.
-fn is_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database) -> bool {
+fn is_place<'a>(e: &hir::Expr<'a>, db: &'a dyn Database, loader: ModuleLoader) -> bool {
     match &e.kind {
         hir::ExprKind::Var(_) | hir::ExprKind::Deref(_) => true,
-        hir::ExprKind::Field { base, .. } => is_place(base, db),
+        hir::ExprKind::Field { base, field } => {
+            let base_tp = expand_type(db, loader, base.tp).unwrap_or(base.tp);
+            if matches!(base_tp.data(db), TypeData::Slice(..)) && field.text(db).as_str() == "valid"
+            {
+                return false;
+            }
+            is_place(base, db, loader)
+        }
         hir::ExprKind::Index(base, idx) => {
-            !matches!(idx.tp.data(db), TypeData::Range) && is_place(base, db)
+            !matches!(idx.tp.data(db), TypeData::Range) && is_place(base, db, loader)
         }
         _ => false,
     }
@@ -1499,18 +1506,17 @@ impl Diagnostic {
         )
     }
 
-    /// Reported when a slice is indexed with a range whose start is not 0 and
-    /// whose element type is generic: the element size is erased, so the
-    /// offset cannot be computed.
-    pub fn generic_slice_offset(db: &dyn Database, span: Span, source: Source) -> Self {
+    /// Reported when an operation needs the element size of a generic type,
+    /// which is erased in type-erased generic functions.
+    pub fn generic_element_size(db: &dyn Database, span: Span, source: Source) -> Self {
         let mut diag = Diagnostic::error(
             db,
             source,
             span,
-            "cannot offset a slice of a generic type: the element size is erased".to_string(),
+            "cannot determine the element size of a generic type here".to_string(),
         );
         diag.notes
-            .push("use a range starting at 0, e.g. `s[0..n]`".to_string());
+            .push("use a type with a known size, e.g. `[]&T` or `[]u8`".to_string());
         diag
     }
 
@@ -2312,7 +2318,7 @@ impl<'a> Env<'a> {
             }
             ExprData::AddressOf(inner) => {
                 let inner = self.infer_expr(inner, None);
-                if self.in_static && !is_place(&inner.expr, db) {
+                if self.in_static && !is_place(&inner.expr, db, self.loader) {
                     self.emit(Diagnostic::temporary_address_in_static(
                         db,
                         span,
@@ -2552,11 +2558,21 @@ impl<'a> Env<'a> {
                             (TypeData::error(db), true)
                         }
                     }
-                    // Slices expose only their length; the pointer is an
-                    // implementation detail of the builtin slice type.
-                    TypeData::Slice(_, _) if ident.text(db).as_str() == "len" => {
-                        (TypeData::u64(db), false)
-                    }
+                    // Slices expose their capability bounds and tag bit.
+                    TypeData::Slice(_, _) => match ident.text(db).as_str() {
+                        "start" | "end" => (TypeData::u64(db), false),
+                        "valid" => (TypeData::bool(db), false),
+                        _ => {
+                            self.emit(Diagnostic::no_field_on_type(
+                                db,
+                                span,
+                                ident,
+                                base.tp,
+                                self.source,
+                            ));
+                            (TypeData::error(db), true)
+                        }
+                    },
                     _ => {
                         self.emit(Diagnostic::no_field_on_type(
                             db,
@@ -2612,38 +2628,25 @@ impl<'a> Env<'a> {
             }
             ExprData::Index(e1, e2) => {
                 let base = self.infer_expr(e1, None);
-                let (elem_tp, is_mut, base_is_slice) = match self.resolve(base.tp).data(db) {
-                    TypeData::Error => (TypeData::error(db), true, false),
-                    TypeData::Slice(tp, is_mut) => (tp, is_mut, true),
-                    TypeData::Array(_, tp) => (tp, base.is_mut, false),
+                let (elem_tp, is_mut) = match self.resolve(base.tp).data(db) {
+                    TypeData::Error => (TypeData::error(db), true),
+                    TypeData::Slice(tp, is_mut) => (tp, is_mut),
+                    TypeData::Array(_, tp) => (tp, base.is_mut),
                     _ => {
                         self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
-                        (TypeData::error(db), true, false)
+                        (TypeData::error(db), true)
                     }
                 };
                 let idx = self.infer_expr(e2, None);
                 let (tp, is_mut) = match self.resolve(idx.tp).data(db) {
                     TypeData::Error => (TypeData::error(db), true),
                     TypeData::Range => {
-                        // Offsetting a slice by a non-zero start needs the
-                        // element size, which is erased for a generic element
-                        // type; a zero start needs no offset.
-                        let start_is_zero = matches!(
-                            e2.data(db),
-                            ExprData::Range(start, _) if matches!(start.data(db), ExprData::Int(0))
-                        );
-                        if base_is_slice
-                            && !start_is_zero
-                            && layout_param(
-                                db,
-                                self.loader,
-                                elem_tp,
-                                &self.type_params,
-                                &mut vec![],
-                            )
+                        // Slicing narrows the capability bounds, which needs
+                        // the element size; generic element types have it erased.
+                        if layout_param(db, self.loader, elem_tp, &self.type_params, &mut vec![])
                             .is_some()
                         {
-                            self.emit(Diagnostic::generic_slice_offset(
+                            self.emit(Diagnostic::generic_element_size(
                                 db,
                                 e2.span(db),
                                 self.source,
@@ -2663,7 +2666,7 @@ impl<'a> Env<'a> {
                 };
                 if self.in_static
                     && matches!(idx.tp.data(db), TypeData::Range)
-                    && !is_place(&base.expr, db)
+                    && !is_place(&base.expr, db, self.loader)
                 {
                     self.emit(Diagnostic::temporary_address_in_static(
                         db,
@@ -2680,25 +2683,31 @@ impl<'a> Env<'a> {
             ExprData::IndexAll(e1) => {
                 let base = self.infer_expr(e1, None);
                 let base_tp = self.resolve(base.tp);
-                let (elem_tp, elem_is_mut) = match base_tp.data(db) {
-                    TypeData::Error => (TypeData::error(db), true),
-                    TypeData::Array(_, elem) => (elem, base.is_mut),
-                    TypeData::Slice(elem, is_mut) => (elem, is_mut),
+                let (elem_tp, elem_is_mut, narrows_bounds) = match base_tp.data(db) {
+                    TypeData::Error => (TypeData::error(db), true, false),
+                    TypeData::Array(_, elem) => (elem, base.is_mut, true),
+                    TypeData::Slice(elem, is_mut) => (elem, is_mut, false),
                     TypeData::Ref(inner, is_mut) => match self.resolve(inner).data(db) {
-                        TypeData::Array(_, elem) => (elem, is_mut),
+                        TypeData::Array(_, elem) => (elem, is_mut, true),
                         _ => {
                             self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
-                            (TypeData::error(db), true)
+                            (TypeData::error(db), true, false)
                         }
                     },
                     _ => {
                         self.emit(Diagnostic::cannot_index(db, e1.span(db), self.source));
-                        (TypeData::error(db), true)
+                        (TypeData::error(db), true, false)
                     }
                 };
+                if narrows_bounds
+                    && layout_param(db, self.loader, elem_tp, &self.type_params, &mut vec![])
+                        .is_some()
+                {
+                    self.emit(Diagnostic::generic_element_size(db, span, self.source));
+                }
                 if self.in_static
                     && matches!(base_tp.data(db), TypeData::Array(..))
-                    && !is_place(&base.expr, db)
+                    && !is_place(&base.expr, db, self.loader)
                 {
                     self.emit(Diagnostic::temporary_address_in_static(
                         db,
@@ -2746,10 +2755,11 @@ impl<'a> Env<'a> {
                     (TypeData::Error, _) | (_, TypeData::Error) => TypeData::error(db),
                     // Primitive-to-primitive: smart conversion à la C/Rust.
                     (TypeData::Primitive(_), TypeData::Primitive(_)) => to_tp,
-                    // Slices cast to slices of the same element type.
-                    (TypeData::Slice(elem_from, _), TypeData::Slice(elem_to, _))
-                        if self.coerce_into(elem_from, elem_to)
-                            && self.coerce_into(elem_to, elem_from) =>
+                    // Slices reinterpret to slices of any element type; the
+                    // capability bits are unchanged. Mutability may be dropped
+                    // but not added.
+                    (TypeData::Slice(_, is_mut_from), TypeData::Slice(_, is_mut_to))
+                        if !is_mut_to || is_mut_from =>
                     {
                         to_tp
                     }

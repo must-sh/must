@@ -697,7 +697,9 @@ fn hir_field_index<'a>(
             .position(|(name, _)| *name == field)
             .expect("field was resolved during type checking"),
         TypeData::Slice(..) => match field.text(db).as_str() {
-            "len" => 1,
+            "start" => 0,
+            "end" => 1,
+            "valid" => 2,
             _ => unreachable!("slice has no field `{}`", field.text(db)),
         },
         _ => unreachable!("field access on non-struct type"),

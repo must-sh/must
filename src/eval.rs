@@ -66,10 +66,10 @@ pub enum ValueKind {
     Struct(Vec<Value>),
     /// A fixed-size array.
     Array(Vec<Value>),
-    /// A slice header: pointer and length.
+    /// A slice capability: start pointer and byte bounds length.
     Slice {
         ptr: Pointer,
-        len: u64,
+        byte_len: u64,
     },
     /// A pointer (one-element reference or raw pointer value).
     Ptr(Pointer),
@@ -155,6 +155,7 @@ fn field_offset(tp: &LirType, index: usize) -> usize {
             _ => unreachable!(),
         },
         LirType::Slice(_) => match index {
+            0 => 0,
             1 => 8,
             _ => unreachable!(),
         },
@@ -170,11 +171,25 @@ fn read_path(value: &Value, path: &[Access]) -> Value {
     match (&value.kind, access) {
         (ValueKind::Struct(values), Access::Field(i)) => read_path(&values[*i], rest),
         (ValueKind::Array(elems), Access::Index(i)) => read_path(&elems[*i], rest),
-        (ValueKind::Slice { len, .. }, Access::Field(1)) => {
-            assert!(rest.is_empty(), "cannot project through a slice length");
+        (ValueKind::Slice { ptr, .. }, Access::Field(0)) => {
+            assert!(rest.is_empty(), "cannot project through a slice start");
             Value {
-                kind: ValueKind::UInt(*len as u128),
+                kind: ValueKind::Ptr(ptr.clone()),
                 tp: LirType::Int(IntType::U64),
+            }
+        }
+        (ValueKind::Slice { ptr, byte_len }, Access::Field(1)) => {
+            assert!(rest.is_empty(), "cannot project through a slice end");
+            Value {
+                kind: ValueKind::Ptr(pointer_add_bytes(ptr, *byte_len)),
+                tp: LirType::Int(IntType::U64),
+            }
+        }
+        (ValueKind::Slice { .. }, Access::Field(2)) => {
+            assert!(rest.is_empty(), "cannot project through a slice valid bit");
+            Value {
+                kind: ValueKind::Bool(true),
+                tp: LirType::Bool,
             }
         }
         _ => unreachable!("invalid pointer path"),
@@ -192,10 +207,6 @@ fn write_path(value: &mut Value, path: &[Access], new_value: Value) {
             write_path(&mut values[*i], rest, new_value)
         }
         (ValueKind::Array(elems), Access::Index(i)) => write_path(&mut elems[*i], rest, new_value),
-        (ValueKind::Slice { len, .. }, Access::Field(1)) => {
-            assert!(rest.is_empty(), "cannot project through a slice length");
-            *len = new_value.as_u64();
-        }
         _ => unreachable!("invalid pointer path"),
     }
 }
@@ -272,6 +283,26 @@ fn place_from_pointer(ptr: Pointer) -> Place {
             offset,
         },
         Pointer::Local { slot, path, offset } => Place::Local { slot, path, offset },
+    }
+}
+
+/// Adds a byte offset to a pointer without changing its access path.
+pub fn pointer_add_bytes(ptr: &Pointer, bytes: u64) -> Pointer {
+    match ptr {
+        Pointer::Static {
+            symbol,
+            path,
+            offset,
+        } => Pointer::Static {
+            symbol: symbol.clone(),
+            path: path.clone(),
+            offset: offset + bytes as usize,
+        },
+        Pointer::Local { slot, path, offset } => Pointer::Local {
+            slot: *slot,
+            path: path.clone(),
+            offset: offset + bytes as usize,
+        },
     }
 }
 
@@ -846,12 +877,13 @@ impl<'a> Evaluator<'a> {
                 elems[idx].clone()
             }
             LirType::Slice(elem_tp) => {
-                let ValueKind::Slice { ptr, len } = base_value.kind else {
+                let ValueKind::Slice { ptr, byte_len } = base_value.kind else {
                     unreachable!("expected a slice value")
                 };
                 let idx = idx_value.as_u64() as usize;
+                let elem_size = elem_tp.size();
                 assert!(
-                    idx < len as usize,
+                    idx * elem_size < byte_len as usize,
                     "index out of bounds in static initializer"
                 );
                 self.read_pointer(&advance_pointer(ptr, idx, elem_tp))
@@ -862,9 +894,9 @@ impl<'a> Evaluator<'a> {
 
     fn eval_index_all(&mut self, base: &LirExpr, result_tp: &LirType) -> Value {
         let kind = match &base.tp {
-            LirType::Array(n, _) => ValueKind::Slice {
+            LirType::Array(n, elem_tp) => ValueKind::Slice {
                 ptr: self.pointer_to_expr(base),
-                len: *n as u64,
+                byte_len: *n as u64 * elem_tp.size() as u64,
             },
             LirType::Slice(_) => {
                 let value = self.eval(base);
@@ -874,14 +906,14 @@ impl<'a> Evaluator<'a> {
                 };
             }
             LirType::Ref(inner) => match inner.as_ref() {
-                LirType::Array(n, _) => {
+                LirType::Array(n, elem_tp) => {
                     let value = self.eval(base);
                     let ValueKind::Ptr(ptr) = value.kind else {
                         unreachable!("expected a pointer value")
                     };
                     ValueKind::Slice {
                         ptr,
-                        len: *n as u64,
+                        byte_len: *n as u64 * elem_tp.size() as u64,
                     }
                 }
                 _ => unreachable!("indexing a non-array/slice"),
@@ -900,29 +932,32 @@ impl<'a> Evaluator<'a> {
         let (start, end) = range_value.as_range();
         let kind = match &base.tp {
             LirType::Array(n, elem_tp) => {
+                let elem_size = elem_tp.size() as u64;
                 assert!(
-                    start <= end && end <= *n as u64,
+                    start * elem_size <= end * elem_size
+                        && end * elem_size <= *n as u64 * elem_size,
                     "slice range out of bounds in static initializer"
                 );
                 let ptr = self.pointer_to_expr(base);
                 let ptr = advance_pointer(ptr, start as usize, elem_tp);
                 ValueKind::Slice {
                     ptr,
-                    len: end - start,
+                    byte_len: (end - start) * elem_size,
                 }
             }
             LirType::Slice(elem_tp) => {
-                let ValueKind::Slice { ptr, len } = base_value.kind else {
+                let ValueKind::Slice { ptr, byte_len } = base_value.kind else {
                     unreachable!("expected a slice value")
                 };
+                let elem_size = elem_tp.size() as u64;
                 assert!(
-                    start <= end && end <= len,
+                    start * elem_size <= end * elem_size && end * elem_size <= byte_len,
                     "slice range out of bounds in static initializer"
                 );
                 let ptr = advance_pointer(ptr, start as usize, elem_tp);
                 ValueKind::Slice {
                     ptr,
-                    len: end - start,
+                    byte_len: (end - start) * elem_size,
                 }
             }
             _ => unreachable!("slicing a non-array/slice"),
@@ -958,6 +993,9 @@ impl<'a> Evaluator<'a> {
             }),
             LirExprKind::Var(LirVar::Fn(_)) => None,
             LirExprKind::Field { base, index } => {
+                if matches!(base.tp, LirType::Slice(_)) && *index == 2 {
+                    return None;
+                }
                 let delta = field_offset(&base.tp, *index);
                 let place = self.eval_place(base).expect("field base is not a place");
                 Some(place.push(Access::Field(*index), delta))
@@ -974,11 +1012,12 @@ impl<'a> Evaluator<'a> {
                     }
                     LirType::Slice(elem_tp) => {
                         let value = self.eval(base);
-                        let ValueKind::Slice { ptr, len } = value.kind else {
+                        let ValueKind::Slice { ptr, byte_len } = value.kind else {
                             unreachable!("expected a slice value")
                         };
+                        let elem_size = elem_tp.size();
                         assert!(
-                            idx < len as usize,
+                            idx * elem_size < byte_len as usize,
                             "index out of bounds in static initializer"
                         );
                         Some(place_from_pointer(advance_pointer(ptr, idx, elem_tp)))

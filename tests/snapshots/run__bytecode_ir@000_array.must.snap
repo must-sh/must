@@ -22,9 +22,9 @@ fn "arr_sum":
     addr $1 +0
     addr $0 +0
     memcpy 8, 4
-    addr $1 +0
     push 0 u64
     set $4 +0
+    addr $1 +0
     get $4 +0 u64
     push 4 u64
     mul u64
@@ -35,9 +35,9 @@ fn "arr_sum":
     push 0 i64
     capoffset
     memcpy 4, 4
-    addr $1 +0
     push 1 u64
     set $7 +0
+    addr $1 +0
     get $7 +0 u64
     push 4 u64
     mul u64
@@ -84,7 +84,9 @@ fn "main":
     store +0
     addr $2 +0
     set $7 +0
-    push 2 u64
+    addr $2 +0
+    push 8 u64
+    capoffset
     set $7 +8
     get $7 +0 i128
     call "modify"

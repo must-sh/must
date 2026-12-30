@@ -99,9 +99,9 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $16 +0 u64
-    addr $7 +0
     push 0 u64
     set $18 +0
+    addr $7 +0
     get $18 +0 u64
     push 8 u64
     mul u64
@@ -118,9 +118,9 @@ fn "main":
     addr $5 +0
     memcpy 8, 8
     get $21 +0 u64
-    addr $7 +0
     push 2 u64
     set $23 +0
+    addr $7 +0
     get $23 +0 u64
     push 8 u64
     mul u64

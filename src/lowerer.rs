@@ -192,6 +192,12 @@ impl<'a> Builder<'a> {
             hir::ExprKind::Error => panic!(),
             hir::ExprKind::Var(var_ref) => self.place_for_var_ref(*var_ref),
             hir::ExprKind::Field { base, field } => {
+                let base_tp = tp::expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                if matches!(base_tp.data(self.db), TypeData::Slice(..))
+                    && field.text(self.db).as_str() == "valid"
+                {
+                    return self.lower_into_tmp(e);
+                }
                 let tp_struct = base.tp;
                 let offset = self.get_offset(tp_struct, *field);
                 let place = self.lower_place(base);
@@ -480,7 +486,15 @@ impl<'a> Builder<'a> {
                 dest.store(self);
                 self.lower(payload, dest.add_offset(offsets[1].0));
             }
-            hir::ExprKind::Field { .. } => {
+            hir::ExprKind::Field { base, field } => {
+                let base_tp = tp::expand_type(self.db, self.loader, base.tp).unwrap_or(base.tp);
+                if matches!(base_tp.data(self.db), TypeData::Slice(..))
+                    && field.text(self.db).as_str() == "valid"
+                {
+                    self.push_inst(Inst::PushBool(true));
+                    dest.store(self);
+                    return;
+                }
                 let layout = self.get_layout_of_expr(e);
                 let src = self.lower_place(e);
                 src.copy_to(self, dest, &layout);
@@ -516,59 +530,86 @@ impl<'a> Builder<'a> {
                     hir::ExprKind::Range(start, _)
                         if matches!(&start.kind, hir::ExprKind::Int(0))
                 );
-                // Push the base pointer: a slice header's `ptr` or the
-                // address of an array.
-                let elem_tp = match e1.tp.data(self.db) {
-                    TypeData::Slice(tp, _) => {
-                        self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                        tp
-                    }
-                    TypeData::Array(_, tp) => {
-                        self.lower_place(e1).leave_addr(self);
-                        tp
-                    }
+                let base_tp = tp::expand_type(self.db, self.loader, e1.tp).unwrap_or(e1.tp);
+                let is_slice = matches!(base_tp.data(self.db), TypeData::Slice(..));
+                let (elem_tp, base_place) = match base_tp.data(self.db) {
+                    TypeData::Slice(tp, _) => (tp, self.lower_into_tmp(e1)),
+                    TypeData::Array(_, tp) => (tp, self.lower_place(e1)),
                     _ => panic!(),
                 };
-
+                let elem_layout = elem_tp.layout(self.db, self.loader);
+                let elem_size = elem_layout.size() as u64;
                 let idx_place = self.lower_into_tmp(e2);
 
-                if zero_start {
-                    // `base[0..end]`: the base pointer is already the start,
-                    // so no element size is needed (works for generic types).
-                    dest.store(self);
-                    idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
-                    dest.add_offset(8).store(self);
-                } else {
-                    let elem_layout = elem_tp.layout(self.db, self.loader);
-
-                    idx_place.load(self, bytecode::Type::UInt64); // start
-                    self.push_inst(Inst::PushInt(
-                        elem_layout.size() as u64,
-                        bytecode::Type::UInt64,
-                    ));
-                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-
-                    self.push_inst(Inst::CapOffset);
-
-                    if is_range {
+                if is_range {
+                    if zero_start {
+                        // new_start = base_start
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
                         dest.store(self);
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
                         idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
-                        idx_place.load(self, bytecode::Type::UInt64); // start
-                        self.push_inst(Inst::Binop(Binop::Sub, bytecode::Type::UInt64));
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
                         dest.add_offset(8).store(self);
                     } else {
-                        let place = self.store_ptr();
-                        place.copy_to(self, dest, &elem_layout);
+                        // new_start = base_start + start * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.load(self, bytecode::Type::UInt64); // start
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
+                        dest.store(self);
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
+                        dest.add_offset(8).store(self);
                     }
+                } else {
+                    if is_slice {
+                        base_place.load(self, bytecode::Type::UInt64);
+                    } else {
+                        base_place.leave_addr(self);
+                    }
+                    idx_place.load(self, bytecode::Type::UInt64);
+                    self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                    self.push_inst(Inst::CapOffset);
+                    let place = self.store_ptr();
+                    place.copy_to(self, dest, &elem_layout);
                 }
             }
             hir::ExprKind::IndexAll(e1) => {
                 let base_tp = tp::expand_type(self.db, self.loader, e1.tp).unwrap_or(e1.tp);
                 match base_tp.data(self.db) {
-                    TypeData::Array(n, _) => {
-                        self.lower_place(e1).leave_addr(self);
+                    TypeData::Array(n, elem) => {
+                        let elem_size = elem.layout(self.db, self.loader).size() as u64;
+                        let base_place = self.lower_place(e1);
+                        base_place.leave_addr(self);
                         dest.store(self);
-                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                        base_place.leave_addr(self);
+                        self.push_inst(Inst::PushInt(n as u64 * elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
                         dest.add_offset(8).store(self);
                     }
                     TypeData::Slice(..) => {
@@ -577,9 +618,15 @@ impl<'a> Builder<'a> {
                     TypeData::Ref(inner, _) => {
                         let inner = tp::expand_type(self.db, self.loader, inner).unwrap_or(inner);
                         match inner.data(self.db) {
-                            TypeData::Array(n, _) => {
+                            TypeData::Array(n, elem) => {
+                                let elem_size = elem.layout(self.db, self.loader).size() as u64;
                                 self.lower(e1, dest);
-                                self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                                dest.load(self, bytecode::Type::UInt64);
+                                self.push_inst(Inst::PushInt(
+                                    n as u64 * elem_size,
+                                    bytecode::Type::UInt64,
+                                ));
+                                self.push_inst(Inst::CapOffset);
                                 dest.add_offset(8).store(self);
                             }
                             _ => panic!(),
@@ -719,7 +766,8 @@ impl<'a> Builder<'a> {
     pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
         match tp.data(self.db) {
             TypeData::Slice(_, _) => match field_name.text(self.db).as_str() {
-                "len" => 8,
+                "start" => 0,
+                "end" => 8,
                 _ => panic!("slice has no field '{}'", field_name.text(self.db)),
             },
             TypeData::Struct(fields) => {
@@ -1049,9 +1097,10 @@ impl Serializer {
                 }
                 Ok(())
             }
-            eval::ValueKind::Slice { ptr, len } => {
+            eval::ValueKind::Slice { ptr, byte_len } => {
                 self.write_pointer(ptr, offset)?;
-                self.write_u64(*len, offset + 8);
+                let end = eval::pointer_add_bytes(ptr, *byte_len);
+                self.write_pointer(&end, offset + 8)?;
                 Ok(())
             }
             eval::ValueKind::Ptr(ptr) => self.write_pointer(ptr, offset),
@@ -1089,10 +1138,6 @@ impl Serializer {
     fn write_int(&mut self, bits: u128, size: usize, offset: usize) {
         let bytes = bits.to_le_bytes();
         self.bytes[offset..offset + size].copy_from_slice(&bytes[..size]);
-    }
-
-    fn write_u64(&mut self, value: u64, offset: usize) {
-        self.bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
     fn write_float(&mut self, value: f64, tp: &lir::LirType, offset: usize) {

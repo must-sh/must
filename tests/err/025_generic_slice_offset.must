@@ -1,6 +1,10 @@
-# A slice of a generic element type cannot be offset by a non-zero range
-# start: the element size is erased.
+# A slice of a generic element type cannot be narrowed: the element size is
+# erased, so the byte bounds cannot be computed.
 fn bad_slice[T](s: []mut T, i: u64) -> []mut T {
+    s[0..i]
+}
+
+fn bad_offset[T](s: []mut T, i: u64) -> []mut T {
     s[1..i]
 }
 
