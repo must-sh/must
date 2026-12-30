@@ -21,116 +21,17 @@ use crate::{
     tp::{self, TypeData, TypeId, VarRef},
 };
 
-/// A concrete integer type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntType {
-    I8,
-    I16,
-    I32,
-    I64,
-    I128,
-    U8,
-    U16,
-    U32,
-    U64,
-    U128,
-}
-
-impl IntType {
-    pub fn is_signed(self) -> bool {
-        matches!(
-            self,
-            IntType::I8 | IntType::I16 | IntType::I32 | IntType::I64 | IntType::I128
-        )
-    }
-
-    pub fn size(self) -> usize {
-        match self {
-            IntType::I8 | IntType::U8 => 1,
-            IntType::I16 | IntType::U16 => 2,
-            IntType::I32 | IntType::U32 => 4,
-            IntType::I64 | IntType::U64 => 8,
-            IntType::I128 | IntType::U128 => 16,
-        }
-    }
-
-    /// Truncates `value` to this type's width and sign-extends signed types.
-    pub fn wrap_i128(self, value: i128) -> i128 {
-        let size = self.size();
-        let bits = value as u128;
-        let bits = if size >= 16 {
-            bits
-        } else {
-            bits & ((1u128 << (size * 8)) - 1)
-        };
-        if self.is_signed() && size < 16 {
-            let shift = 128 - size * 8;
-            ((bits << shift) as i128) >> shift
-        } else {
-            bits as i128
-        }
-    }
-
-    /// Truncates `value` to this type's width.
-    pub fn wrap_u128(self, value: u128) -> u128 {
-        let size = self.size();
-        if size >= 16 {
-            value
-        } else {
-            value & ((1u128 << (size * 8)) - 1)
-        }
-    }
-
-    pub fn to_bytecode(self) -> PrimType {
-        match self {
-            IntType::I8 => PrimType::Int8,
-            IntType::I16 => PrimType::Int16,
-            IntType::I32 => PrimType::Int32,
-            IntType::I64 => PrimType::Int64,
-            IntType::I128 => PrimType::Int128,
-            IntType::U8 => PrimType::UInt8,
-            IntType::U16 => PrimType::UInt16,
-            IntType::U32 => PrimType::UInt32,
-            IntType::U64 => PrimType::UInt64,
-            IntType::U128 => PrimType::UInt128,
-        }
-    }
-}
-
-/// A concrete floating-point type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FloatType {
-    F32,
-    F64,
-}
-
-impl FloatType {
-    pub fn size(self) -> usize {
-        match self {
-            FloatType::F32 => 4,
-            FloatType::F64 => 8,
-        }
-    }
-
-    pub fn to_bytecode(self) -> PrimType {
-        match self {
-            FloatType::F32 => PrimType::Float32,
-            FloatType::F64 => PrimType::Float64,
-        }
-    }
-}
-
 /// A concrete, structural type: no named types, generics, or inference
 /// variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LirType {
-    Int(IntType),
-    Float(FloatType),
-    Bool,
+    /// A primitive type (integer, float, or bool).
+    Prim(PrimType),
     Unit,
     Struct(Vec<LirType>),
     Array(usize, Box<LirType>),
-    Union(Vec<LirType>),
+    /// A variant: a `u64` tag followed by the union of its payload types.
+    Variant(Vec<LirType>),
     Slice(Box<LirType>),
     Ref(Box<LirType>),
     Fn(Vec<LirType>, Box<LirType>),
@@ -140,16 +41,16 @@ impl LirType {
     /// The memory layout of this type.
     pub fn layout(&self) -> bytecode::Layout {
         match self {
-            LirType::Int(tp) => bytecode::Layout::primitive(tp.to_bytecode()),
-            LirType::Float(tp) => bytecode::Layout::primitive(tp.to_bytecode()),
-            LirType::Bool => bytecode::Layout::primitive(PrimType::Bool),
+            LirType::Prim(tp) => bytecode::Layout::primitive(*tp),
             LirType::Unit => bytecode::Layout::strct(&[]),
             LirType::Struct(fields) => {
                 bytecode::Layout::strct(&fields.iter().map(|tp| tp.layout()).collect::<Vec<_>>())
             }
             LirType::Array(n, elem) => bytecode::Layout::array(*n, elem.layout()),
-            LirType::Union(alts) => {
-                bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>())
+            LirType::Variant(alts) => {
+                let payload =
+                    bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>());
+                bytecode::Layout::strct(&[bytecode::Layout::primitive(PrimType::UInt64), payload])
             }
             LirType::Slice(_) => bytecode::Layout::strct(&[
                 bytecode::Layout::ptr(),
@@ -200,44 +101,10 @@ pub enum LirExprKind {
     },
     Array(Vec<LirExpr>),
     ArrayRepeat(Box<LirExpr>, usize),
-    Index(Box<LirExpr>, Box<LirExpr>),
-    /// `base[]` — a full slice over an array, reference to an array, or slice.
-    IndexAll(Box<LirExpr>),
-    /// `base[start..end]` — a sub-slice.
-    Slice {
-        base: Box<LirExpr>,
-        range: Box<LirExpr>,
-    },
-    IntToInt {
-        expr: Box<LirExpr>,
-        to: IntType,
-    },
-    IntToFloat {
-        expr: Box<LirExpr>,
-        to: FloatType,
-    },
-    IntToBool {
-        expr: Box<LirExpr>,
-    },
-    FloatToInt {
-        expr: Box<LirExpr>,
-        to: IntType,
-    },
-    FloatToFloat {
-        expr: Box<LirExpr>,
-        to: FloatType,
-    },
-    FloatToBool {
-        expr: Box<LirExpr>,
-    },
-    BoolToInt {
-        expr: Box<LirExpr>,
-        to: IntType,
-    },
-    BoolToFloat {
-        expr: Box<LirExpr>,
-        to: FloatType,
-    },
+    /// `base[idx]`, `base[start..end]`, or `base[]` when the index is absent.
+    Index(Box<LirExpr>, Option<Box<LirExpr>>),
+    /// A primitive conversion; the target type is the expression's `tp`.
+    Cast(Box<LirExpr>),
     /// A call to a statically named function.
     Call {
         callee: String,
@@ -269,19 +136,19 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
     let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
     match tp.data(db) {
         TypeData::Primitive(prim) => match prim {
-            PrimType::Bool => LirType::Bool,
-            PrimType::Int8 => LirType::Int(IntType::I8),
-            PrimType::Int16 => LirType::Int(IntType::I16),
-            PrimType::Int32 => LirType::Int(IntType::I32),
-            PrimType::Int64 => LirType::Int(IntType::I64),
-            PrimType::Int128 => LirType::Int(IntType::I128),
-            PrimType::UInt8 => LirType::Int(IntType::U8),
-            PrimType::UInt16 => LirType::Int(IntType::U16),
-            PrimType::UInt32 => LirType::Int(IntType::U32),
-            PrimType::UInt64 => LirType::Int(IntType::U64),
-            PrimType::UInt128 => LirType::Int(IntType::U128),
-            PrimType::Float32 => LirType::Float(FloatType::F32),
-            PrimType::Float64 => LirType::Float(FloatType::F64),
+            PrimType::Bool
+            | PrimType::Int8
+            | PrimType::Int16
+            | PrimType::Int32
+            | PrimType::Int64
+            | PrimType::Int128
+            | PrimType::UInt8
+            | PrimType::UInt16
+            | PrimType::UInt32
+            | PrimType::UInt64
+            | PrimType::UInt128
+            | PrimType::Float32
+            | PrimType::Float64 => LirType::Prim(prim),
             other => unreachable!("unsupported primitive type in static initializer: {other:?}"),
         },
         TypeData::Tuple(tps) if tps.is_empty() => LirType::Unit,
@@ -296,14 +163,11 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
                 .map(|(_, tp)| lower_type(db, loader, tp))
                 .collect(),
         ),
-        TypeData::Variant(alts) => LirType::Struct(vec![
-            LirType::Int(IntType::U64),
-            LirType::Union(
-                alts.into_iter()
-                    .map(|(_, tp)| lower_type(db, loader, tp))
-                    .collect(),
-            ),
-        ]),
+        TypeData::Variant(alts) => LirType::Variant(
+            alts.into_iter()
+                .map(|(_, tp)| lower_type(db, loader, tp))
+                .collect(),
+        ),
         TypeData::Slice(elem, _) => LirType::Slice(Box::new(lower_type(db, loader, elem))),
         TypeData::Ref(inner, _) => LirType::Ref(Box::new(lower_type(db, loader, inner))),
         TypeData::Array(n, elem) => LirType::Array(n, Box::new(lower_type(db, loader, elem))),
@@ -314,9 +178,10 @@ pub fn lower_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>
                 .collect(),
             Box::new(lower_type(db, loader, sig.ret)),
         ),
-        TypeData::Range => {
-            LirType::Struct(vec![LirType::Int(IntType::U64), LirType::Int(IntType::U64)])
-        }
+        TypeData::Range => LirType::Struct(vec![
+            LirType::Prim(PrimType::UInt64),
+            LirType::Prim(PrimType::UInt64),
+        ]),
         TypeData::Named(_) | TypeData::NamedApp(..) => {
             unreachable!("expand_type resolves named types")
         }
@@ -438,7 +303,7 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::Variant { tag_index, payload } => LirExprKind::Struct(vec![
                 LirExpr {
                     kind: LirExprKind::Int(*tag_index as u128),
-                    tp: LirType::Int(IntType::U64),
+                    tp: LirType::Prim(PrimType::UInt64),
                 },
                 self.lower_expr(payload),
             ]),
@@ -456,67 +321,35 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::ArrayRepeat(expr, n) => {
                 LirExprKind::ArrayRepeat(Box::new(self.lower_expr(expr)), *n)
             }
-            hir::ExprKind::Index(base, idx) => {
-                let is_range = is_range_type(self.db, self.loader, idx.tp);
-                let base = self.lower_expr(base);
-                let idx = self.lower_expr(idx);
-                if is_range {
-                    LirExprKind::Slice {
-                        base: Box::new(base),
-                        range: Box::new(idx),
-                    }
-                } else {
-                    LirExprKind::Index(Box::new(base), Box::new(idx))
-                }
+            hir::ExprKind::Index(base, idx) => LirExprKind::Index(
+                Box::new(self.lower_expr(base)),
+                Some(Box::new(self.lower_expr(idx))),
+            ),
+            hir::ExprKind::IndexAll(base) => {
+                LirExprKind::Index(Box::new(self.lower_expr(base)), None)
             }
-            hir::ExprKind::IndexAll(base) => LirExprKind::IndexAll(Box::new(self.lower_expr(base))),
             hir::ExprKind::Range(start, end) => {
                 LirExprKind::Struct(vec![self.lower_expr(start), self.lower_expr(end)])
             }
             hir::ExprKind::Cast { expr, to } => {
                 let to_tp = lower_type(self.db, self.loader, *to);
                 let inner = self.lower_expr(expr);
+                if inner.tp == to_tp {
+                    return LirExpr {
+                        kind: inner.kind,
+                        tp: to_tp,
+                    };
+                }
                 match (&inner.tp, &to_tp) {
-                    // Pointer-to-pointer, slice-to-slice, and bool-to-bool
-                    // casts are no-ops at runtime; only the type changes.
-                    (LirType::Ref(_), LirType::Ref(_))
-                    | (LirType::Slice(_), LirType::Slice(_))
-                    | (LirType::Bool, LirType::Bool) => {
+                    // Pointer-to-pointer and slice-to-slice casts are no-ops
+                    // at runtime; only the type changes.
+                    (LirType::Ref(_), LirType::Ref(_)) | (LirType::Slice(_), LirType::Slice(_)) => {
                         return LirExpr {
                             kind: inner.kind,
                             tp: to_tp,
                         };
                     }
-                    (LirType::Int(_), LirType::Int(to)) => LirExprKind::IntToInt {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
-                    (LirType::Int(_), LirType::Float(to)) => LirExprKind::IntToFloat {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
-                    (LirType::Int(_), LirType::Bool) => LirExprKind::IntToBool {
-                        expr: Box::new(inner),
-                    },
-                    (LirType::Float(_), LirType::Int(to)) => LirExprKind::FloatToInt {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
-                    (LirType::Float(_), LirType::Float(to)) => LirExprKind::FloatToFloat {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
-                    (LirType::Float(_), LirType::Bool) => LirExprKind::FloatToBool {
-                        expr: Box::new(inner),
-                    },
-                    (LirType::Bool, LirType::Int(to)) => LirExprKind::BoolToInt {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
-                    (LirType::Bool, LirType::Float(to)) => LirExprKind::BoolToFloat {
-                        expr: Box::new(inner),
-                        to: *to,
-                    },
+                    (LirType::Prim(_), LirType::Prim(_)) => LirExprKind::Cast(Box::new(inner)),
                     _ => unreachable!("type checker rejected this cast"),
                 }
             }
@@ -562,7 +395,7 @@ impl<'a> Lowerer<'a> {
                 base: Box::new(scrut_var.clone()),
                 index: 0,
             },
-            tp: LirType::Int(IntType::U64),
+            tp: LirType::Prim(PrimType::UInt64),
         };
         let mut switch_arms = vec![];
         let mut default = None;
@@ -675,12 +508,6 @@ impl<'a> Lowerer<'a> {
             hir::PatternKind::Error => unreachable!("error pattern in static initializer"),
         }
     }
-}
-
-/// Whether `tp` resolves to the built-in range type.
-fn is_range_type<'a>(db: &'a dyn Database, loader: ModuleLoader, tp: TypeId<'a>) -> bool {
-    let tp = tp::expand_type(db, loader, tp).unwrap_or(tp);
-    matches!(tp.data(db), TypeData::Range)
 }
 
 /// Resolves a field name to its index within a HIR type.

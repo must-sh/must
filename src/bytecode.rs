@@ -482,6 +482,33 @@ impl Type {
                 | Type::Float128
         )
     }
+
+    /// Truncates `value` to this type's width and sign-extends signed types.
+    pub fn wrap_i128(self, value: i128) -> i128 {
+        let size = self.size() as usize;
+        let bits = value as u128;
+        let bits = if size >= 16 {
+            bits
+        } else {
+            bits & ((1u128 << (size * 8)) - 1)
+        };
+        if self.is_signed() && size < 16 {
+            let shift = 128 - size * 8;
+            ((bits << shift) as i128) >> shift
+        } else {
+            bits as i128
+        }
+    }
+
+    /// Truncates `value` to this type's width.
+    pub fn wrap_u128(self, value: u128) -> u128 {
+        let size = self.size() as usize;
+        if size >= 16 {
+            value
+        } else {
+            value & ((1u128 << (size * 8)) - 1)
+        }
+    }
 }
 
 /// The calling convention of a function in terms of value layouts.

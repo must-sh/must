@@ -15,7 +15,7 @@ use crate::{
     diagnostic::Diagnostic,
     eval, hir, input, lir, lowerer,
     module::{DefId, ModuleId, ModuleLoader},
-    resolve,
+    resolve, serialize,
     tp::{self, VarRef},
 };
 
@@ -459,7 +459,7 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                     let symbol = id.qualified.text(db).clone();
                     let lir = lir::lower_expr(db, loader, &hir_static.value);
                     let value = eval::eval_expr(db, loader, &lir);
-                    let data = lowerer::serialize_static(&value)
+                    let data = serialize::serialize_static(&value)
                         .map_err(|e| format!("static `{symbol}`: {e}"))?;
                     let linkage = if is_root {
                         bytecode::Linkage::Export
