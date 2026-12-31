@@ -4,21 +4,17 @@ Guidance for AI agents working in the `must` compiler repository.
 
 ## Workspace
 
-This repository is one of several checked out side-by-side under
-`/home/domin/Projects/must-sh/`:
+The `must-sh` organization has several related repositories:
 
-| Directory | Repository | Notes |
-|---|---|---|
-| `must/` | `must-sh/must` | Compiler (`must-cli` package, `must` binary) |
-| `examples/` | `must-sh/examples` | Example programs |
-| `tree-sitter-must/` | `must-sh/tree-sitter-must` | Tree-sitter grammar |
-| `must-zed/` | `must-sh/must-zed` | Zed extension |
-| `std/` | — | Standard library (not yet migrated to `module` syntax) |
-| `MustCert/` | `must-sh/MustCert` | Lean formalization |
-| `must-aisd/` | — | Old scratch programs |
+- `must-sh/must` — the compiler (`must-cli` package, `must` binary).
+- `must-sh/examples` — example programs.
+- `must-sh/tree-sitter-must` — the tree-sitter grammar.
+- `must-sh/must-zed` — the Zed extension.
+- `must-sh/MustCert` — Lean formalization.
 
-Each directory is its own git repository. Run git commands with
-`git -C <repo>` or from inside that directory; the parent is not a repo.
+Each repository is its own git repository; run git commands with
+`git -C <repo>` or from inside that directory. The parent directory is not
+a git repository.
 
 ## Architecture
 
@@ -115,8 +111,8 @@ targets, not design constraints.
 
 - Use the `must-agent-identity` skill for bot-authored commits, pushes, and
   PRs. Commit author/committer: `must-agent <agent@must.sh>`, signed with the
-  SSH signing key. Push with the SSH auth key. Use
-  `~/.config/must-agent/gh-as-bot.sh` for GitHub API calls.
+  SSH signing key. Push with the SSH auth key, and use the skill's GitHub
+  wrapper for API calls.
 - **Never force-push.** Push new commits to the same branch so the reviewer
   can see only the new changes.
 - **Always reply to every review comment** after addressing it, explaining
