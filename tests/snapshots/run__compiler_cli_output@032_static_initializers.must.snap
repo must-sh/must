@@ -1,7 +1,7 @@
 ---
 source: tests/run.rs
 expression: sanitize_output(&combined_output)
-input_file: tests/ok/030_slice_cast.must
+input_file: tests/ok/032_static_initializers.must
 ---
 COMPILER EXIT CODE: 0
 
@@ -13,10 +13,38 @@ COMPILER EXIT CODE: 0
 BINARY EXIT CODE: 0
 
 --- BINARY STDOUT ---
+11
+1
+1
+-5
+11
+10
+10
+12
+25
+20
+7
+12
+24
+43
+44
+44
+4
+3
+5
+15
+8
+7
+4
+30
+104
 20
 40
-3
-90
-3
-40
+20
 30
+105
+3
+13
+42
+12
+24

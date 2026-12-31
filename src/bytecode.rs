@@ -14,7 +14,6 @@ use salsa::Database;
 
 use crate::{
     common::{Binop, Unop},
-    eval,
     module::ModuleLoader,
     tp::FnSig,
 };
@@ -343,14 +342,6 @@ impl Layout {
             }
         }
     }
-
-    /// If this layout is a primitive, returns its [`Type`].
-    pub(crate) fn as_primitive(&self) -> Option<Type> {
-        match self.fields {
-            Fields::Primitive(tp) => Some(tp),
-            _ => None,
-        }
-    }
 }
 
 impl Display for Type {
@@ -483,6 +474,33 @@ impl Type {
                 | Type::Float128
         )
     }
+
+    /// Truncates `value` to this type's width and sign-extends signed types.
+    pub fn wrap_i128(self, value: i128) -> i128 {
+        let size = self.size() as usize;
+        let bits = value as u128;
+        let bits = if size >= 16 {
+            bits
+        } else {
+            bits & ((1u128 << (size * 8)) - 1)
+        };
+        if self.is_signed() && size < 16 {
+            let shift = 128 - size * 8;
+            ((bits << shift) as i128) >> shift
+        } else {
+            bits as i128
+        }
+    }
+
+    /// Truncates `value` to this type's width.
+    pub fn wrap_u128(self, value: u128) -> u128 {
+        let size = self.size() as usize;
+        if size >= 16 {
+            value
+        } else {
+            value & ((1u128 << (size * 8)) - 1)
+        }
+    }
 }
 
 /// The calling convention of a function in terms of value layouts.
@@ -519,13 +537,39 @@ impl Display for Func {
     }
 }
 
-/// A statically initialized global: its value, mutability, alignment, and
-/// linkage.
+/// A relocation to be applied to a static's bytes at link time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloc {
+    /// Byte offset within the static's data.
+    pub offset: usize,
+    /// Symbol name of the function or static whose address is written at
+    /// `offset`.
+    pub symbol: String,
+    /// Addend added to the symbol's address.
+    pub addend: i64,
+}
+
+/// A statically initialized global's data: raw bytes, relocations, alignment,
+/// and a human-readable rendering for the IR dump.
+#[derive(Debug, Clone)]
+pub struct StaticData {
+    pub bytes: Vec<u8>,
+    pub relocs: Vec<Reloc>,
+    pub align: u32,
+    pub display: String,
+}
+
+impl Display for StaticData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+
+/// A statically initialized global: its value, mutability, and linkage.
 #[derive(Debug, Clone)]
 pub struct Static {
-    pub value: eval::Value,
+    pub value: StaticData,
     pub is_mut: bool,
-    pub align: u32,
     pub linkage: Linkage,
 }
 

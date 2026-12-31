@@ -1,9 +1,9 @@
-type ptr[T] = u64
+module common
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn sort(arr: []mut i64, tmp: []mut i64) {
-    let n = arr.len in
+    let n = len(arr) in
     if n > 1 {
         let m = n / 2 in
         sort(arr[0..m], tmp[0..m]);
@@ -44,7 +44,7 @@ fn sort(arr: []mut i64, tmp: []mut i64) {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     let mut arr = [4, 8, 2, 5, 3, 1, 7, 6, 9] in
     let mut tmp = arr in
     sort(arr[0..9], tmp[0..9]);

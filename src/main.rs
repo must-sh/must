@@ -75,7 +75,13 @@ fn main() {
             if report(&db, &diags, color) {
                 exit(1);
             }
-            let prog = driver::compile(&db, loader);
+            let prog = match driver::compile(&db, loader) {
+                Ok(prog) => prog,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    exit(1);
+                }
+            };
             match emit_ir {
                 Some(Ir::Bytecode) => print!("{prog}"),
                 Some(Ir::Cranelift) => {

@@ -1,0 +1,14 @@
+# Statics can refer to statics in other modules, both by value and by
+# address.
+module defs
+extern fn printf(s: &u8, n: i64)
+
+static DERIVED: i64 = defs::BASE + 2
+static VIA_PTR: i64 = *defs::PTR
+
+fn main() -> i64 {
+    let fmt = &"%d\n"[0] in
+    printf(fmt, DERIVED);
+    printf(fmt, VIA_PTR);
+    0
+}

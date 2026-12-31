@@ -2,9 +2,8 @@
 # of a variant type whenever one is expected. Reading them back via `match`
 # lands in the next PR; this test verifies values are created and threaded
 # through calls without error.
-type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 type color = .{ red | green | blue }
 type option[T] = .{ some: T | none }
@@ -22,7 +21,7 @@ fn or_default(o: option[i64], d: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     printf(fmt, describe(.{ red }));
     printf(fmt, describe(make_green()));
     printf(fmt, describe(color .{ blue }));

@@ -5,13 +5,12 @@
 # without type arguments infers them from its value arguments (issue #33,
 # see ok/019); an explicit application must still give exactly the
 # function's number of type arguments.
-type ptr[T] = u64
 type Option[T] = .{ value: T, tag: u64 }
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn slice_len[T](x: []mut T) -> u64 {
-    x.len
+    x.end - x.start
 }
 
 # T by value: its layout matters.
@@ -37,12 +36,12 @@ fn bad_index[T](x: []mut T) {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     let mut arr = [1, 2] in
     # a call without type arguments infers them from the value arguments
-    printf(fmt, slice_len(&arr as []mut i64) as i64);
+    printf(fmt, slice_len(arr[]) as i64);
     # ...but an explicit application must give exactly the right number
-    printf(fmt, slice_len::[i64, u8](&arr as []mut i64) as i64);
+    printf(fmt, slice_len::[i64, u8](arr[]) as i64);
     printf(fmt, 0);
     0
 }

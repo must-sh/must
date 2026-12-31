@@ -279,6 +279,8 @@ pub enum ExprData<'db> {
     /// `[e; N]` — an array of `N` copies of `e`.
     ArrayRepeat(ExprId<'db>, usize),
     Index(ExprId<'db>, ExprId<'db>),
+    /// `expr[]` — a full slice over an array, reference to an array, or slice.
+    IndexAll(ExprId<'db>),
 
     /// `start..end`.
     Range(ExprId<'db>, ExprId<'db>),

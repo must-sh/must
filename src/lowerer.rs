@@ -1,24 +1,16 @@
-//! Lowering from typed HIR to the bytecode IR ([`crate::bytecode`]).
+//! Lowering from typed LIR to the bytecode IR ([`crate::bytecode`]).
 //!
-//! [`Builder`] walks one function's typed HIR and emits stack-machine
+//! [`Builder`] walks one function's LIR and emits stack-machine
 //! instructions into basic blocks. Every expression is lowered into a
 //! [`Place`] (a stack slot, optionally through a pointer), and types/layouts
-//! come from the HIR nodes themselves — every expression carries its zonked
+//! come from the LIR nodes themselves — every expression carries its concrete
 //! type, and every name, call argument, and field reference is already
 //! resolved.
 
-use std::collections::HashMap;
-
-use salsa::Database;
-
 use crate::{
-    ast::Ident,
     bytecode::{self, Block, Func, FuncSig, Inst, Terminator},
     common::Binop,
-    hir,
-    module::ModuleLoader,
-    resolve::{self, ValueItem},
-    tp::{self, TypeData, TypeId, VarRef, struct_fields},
+    lir::{LirExpr, LirExprKind, LirFn, LirType, LirVar},
 };
 
 /// A storage location in the generated code.
@@ -145,24 +137,26 @@ impl Place {
 }
 
 /// Lowering state for a single function.
-pub struct Builder<'a> {
+pub struct Builder {
     blocks: Vec<Block>,
     current_block: usize,
-    variable_map: HashMap<Ident<'a>, Place>,
+    locals: Vec<Option<Place>>,
     variables: Vec<bytecode::Layout>,
-    db: &'a dyn Database,
-    loader: ModuleLoader,
 }
 
-impl<'a> Builder<'a> {
-    pub fn new(db: &'a dyn Database, loader: ModuleLoader) -> Self {
+impl Default for Builder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Builder {
+    pub fn new() -> Self {
         Self {
-            variable_map: HashMap::new(),
+            locals: vec![],
             variables: vec![],
             blocks: vec![Block::empty()],
             current_block: 0,
-            db,
-            loader,
         }
     }
 
@@ -171,15 +165,9 @@ impl<'a> Builder<'a> {
         self.blocks[self.current_block].insts.push(inst);
     }
 
-    /// The memory layout of an expression's type.
-    pub fn get_layout_of_expr(&self, e: &hir::Expr<'a>) -> bytecode::Layout {
-        e.tp.layout(self.db, self.loader)
-    }
-
     /// Lowers `e` into a fresh stack slot and returns that slot.
-    pub fn lower_into_tmp(&mut self, e: &hir::Expr<'a>) -> Place {
-        let tp = e.tp;
-        let x = self.new_tmp_var(tp);
+    pub fn lower_into_tmp(&mut self, e: &LirExpr) -> Place {
+        let x = self.new_tmp_var_layout(e.tp.layout());
         self.lower(e, x);
         x
     }
@@ -187,85 +175,75 @@ impl<'a> Builder<'a> {
     /// Lowers `e` to the storage location it denotes, without copying the
     /// value: variables, field accesses, and indexing resolve to a [`Place`]
     /// the value already lives at (or can be addressed through).
-    pub fn lower_place(&mut self, e: &hir::Expr<'a>) -> Place {
+    pub fn lower_place(&mut self, e: &LirExpr) -> Place {
         match &e.kind {
-            hir::ExprKind::Error => panic!(),
-            hir::ExprKind::Var(var_ref) => self.place_for_var_ref(*var_ref),
-            hir::ExprKind::Field { base, field } => {
-                let tp_struct = base.tp;
-                let offset = self.get_offset(tp_struct, *field);
+            LirExprKind::Var(var) => self.place_for_var(var),
+            LirExprKind::Field { base, index } => {
+                if matches!(base.tp, LirType::Slice(_)) && *index == 2 {
+                    return self.lower_into_tmp(e);
+                }
+                let offset = field_offset(&base.tp, *index);
                 let place = self.lower_place(base);
                 place.add_offset(offset)
             }
-            hir::ExprKind::Let(pat, e1, e2) => {
-                let place = self.lower_into_tmp(e1);
-                self.lower_pat(pat, place);
-                self.lower_place(e2)
+            LirExprKind::Let(index, init, body) => {
+                let place = self.new_local(*index, &init.tp);
+                self.lower(init, place);
+                self.lower_place(body)
             }
-            hir::ExprKind::Seq(e1, e2) => {
+            LirExprKind::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
                 self.lower_place(e2)
             }
-            hir::ExprKind::Deref(expr) => {
+            LirExprKind::Deref(expr) => {
                 let id = self.lower_into_tmp(expr).as_local_id().unwrap();
                 Place::Ref {
                     local_id: id,
                     offset: 0,
                 }
             }
-            hir::ExprKind::Index(e1, e2) => match e2.tp.data(self.db) {
-                TypeData::Primitive(_) => {
-                    let elem_layout = self.get_layout_of_expr(e);
-                    match e1.tp.data(self.db) {
-                        TypeData::Slice(..) => {
-                            self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                        }
-                        TypeData::Array(..) => {
-                            self.lower_place(e1).leave_addr(self);
-                        }
-                        _ => panic!(),
+            LirExprKind::Index(base, idx) if !matches!(idx.tp, LirType::Struct(_)) => {
+                let elem_layout = e.tp.layout();
+                match &base.tp {
+                    LirType::Slice(_) => {
+                        self.lower_into_tmp(base).load(self, bytecode::Type::UInt64)
                     }
-
-                    let idx_place = self.lower_into_tmp(e2);
-
-                    idx_place.load(self, bytecode::Type::UInt64); // start
-                    self.push_inst(Inst::PushInt(
-                        elem_layout.size() as u64,
-                        bytecode::Type::UInt64,
-                    ));
-                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-
-                    self.push_inst(Inst::CapOffset);
-
-                    self.store_ptr()
+                    LirType::Array(..) => self.lower_place(base).leave_addr(self),
+                    _ => panic!(),
                 }
-                TypeData::Range => self.lower_into_tmp(e),
-                _ => panic!(),
-            },
+                let idx_place = self.lower_into_tmp(idx);
+                idx_place.load(self, bytecode::Type::UInt64);
+                self.push_inst(Inst::PushInt(
+                    elem_layout.size() as u64,
+                    bytecode::Type::UInt64,
+                ));
+                self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                self.push_inst(Inst::CapOffset);
+                self.store_ptr()
+            }
             _ => self.lower_into_tmp(e),
         }
     }
 
     /// Lowers `e`, storing its value into `dest`.
-    pub fn lower(&mut self, e: &hir::Expr<'a>, dest: Place) {
+    pub fn lower(&mut self, e: &LirExpr, dest: Place) {
         match &e.kind {
-            hir::ExprKind::Int(n) => {
-                let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
-                self.push_inst(Inst::PushInt(*n, tp));
+            LirExprKind::Int(n) => {
+                let tp = primitive_type(&e.tp);
+                self.push_inst(Inst::PushInt(*n as u64, tp));
                 dest.store(self);
             }
-            hir::ExprKind::Float(n) => {
-                let tp = self.get_layout_of_expr(e).as_primitive().unwrap();
-                let fnum = n.text(self.db).parse().unwrap(); // TODO: this fails if user float is improper
-                self.push_inst(Inst::PushFloat(fnum, tp));
+            LirExprKind::Float(n) => {
+                let tp = primitive_type(&e.tp);
+                self.push_inst(Inst::PushFloat(*n, tp));
                 dest.store(self);
             }
-            hir::ExprKind::Char(c) => {
-                self.push_inst(Inst::PushInt(*c as u64, bytecode::Type::UInt8));
+            LirExprKind::Bool(b) => {
+                self.push_inst(Inst::PushBool(*b));
                 dest.store(self);
             }
-            hir::ExprKind::Str(s) => {
-                let bytes = s.text(self.db).as_bytes();
+            LirExprKind::Str(s) => {
+                let bytes = s.as_bytes();
                 for (i, b) in bytes.iter().enumerate() {
                     self.push_inst(Inst::PushInt(*b as u64, bytecode::Type::UInt8));
                     dest.add_offset(i as u32).store(self);
@@ -273,116 +251,62 @@ impl<'a> Builder<'a> {
                 self.push_inst(Inst::PushInt(0, bytecode::Type::UInt8));
                 dest.add_offset(bytes.len() as u32).store(self);
             }
-            hir::ExprKind::Binop(op, e1, e2) => {
+            LirExprKind::Binop(op, e1, e2) => {
                 let x = self.lower_into_tmp(e1);
                 let y = self.lower_into_tmp(e2);
-
-                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
-
+                let tp = primitive_type(&e1.tp);
                 x.load(self, tp);
                 y.load(self, tp);
-
                 self.push_inst(Inst::Binop(*op, tp));
                 dest.store(self);
             }
-            hir::ExprKind::Unop(op, e1) => {
+            LirExprKind::Unop(op, e1) => {
                 let x = self.lower_into_tmp(e1);
-
-                let tp = self.get_layout_of_expr(e1).as_primitive().unwrap();
-
+                let tp = primitive_type(&e1.tp);
                 x.load(self, tp);
                 self.push_inst(Inst::Unop(*op, tp));
                 dest.store(self);
             }
-            hir::ExprKind::Let(pat, e1, e2) => {
-                let place = self.lower_into_tmp(e1);
-                self.lower_pat(pat, place);
-                self.lower(e2, dest)
+            LirExprKind::Let(index, init, body) => {
+                let place = self.new_local(*index, &init.tp);
+                self.lower(init, place);
+                self.lower(body, dest);
             }
-            hir::ExprKind::Var(var_ref) => {
-                // A top-level function is a value, not a place: its pointer
-                // is materialized directly. Copying it like an ordinary
-                // variable would memcpy through the `FnAddr` result, i.e.
-                // read the function's code as data (issue #29).
-                match *var_ref {
-                    VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id)
-                        .expect("global item was not resolved during type checking")
-                    {
-                        ValueItem::Function { symbol, .. } => {
-                            self.push_inst(Inst::FnAddr(symbol));
-                            dest.store(self);
-                        }
-                        ValueItem::Static { .. } => {
-                            let layout = self.get_layout_of_expr(e);
-                            let src = self.place_for_var_ref(*var_ref);
-                            src.copy_to(self, dest, &layout);
-                        }
+            LirExprKind::Var(var) => match var {
+                LirVar::Local(index) => {
+                    let layout = e.tp.layout();
+                    let src = self.locals[*index].expect("local was bound");
+                    src.copy_to(self, dest, &layout);
+                }
+                LirVar::Static(_) => {
+                    let layout = e.tp.layout();
+                    let src = self.place_for_var(var);
+                    src.copy_to(self, dest, &layout);
+                }
+                LirVar::Fn(symbol) => {
+                    self.push_inst(Inst::FnAddr(symbol.clone()));
+                    dest.store(self);
+                }
+            },
+            LirExprKind::Call { callee, args } => {
+                self.lower_call_args(e, args, dest);
+                self.push_inst(Inst::Call(callee.clone()));
+                self.store_call_result(e, dest);
+            }
+            LirExprKind::CallDynamic { callee, args } => {
+                self.lower_call_args(e, args, dest);
+                self.lower_place(callee).load_ptr(self);
+                let sig = match &callee.tp {
+                    LirType::Fn(args, ret) => FuncSig {
+                        args: args.iter().map(|tp| tp.layout()).collect(),
+                        ret: ret.layout(),
                     },
-                    VarRef::Local(x) => {
-                        let layout = self.get_layout_of_expr(e);
-                        let src = self.get_var(x);
-                        src.copy_to(self, dest, &layout);
-                    }
-                }
-            }
-            hir::ExprKind::Call {
-                callee,
-                type_args: _,
-                args,
-            } => {
-                // Type arguments are erased: a generic function is compiled
-                // once, so the call is emitted exactly like a call to a
-                // non-generic function (the type checker has already
-                // instantiated the signature for checking).
-                match self.get_layout_of_expr(e).abi() {
-                    bytecode::Abi::Unit | bytecode::Abi::Scalar(_) => (),
-                    bytecode::Abi::Struct => {
-                        dest.leave_addr(self);
-                    }
+                    _ => panic!("call through a non-function value"),
                 };
-
-                // The type checker resolved implicit arguments (issue #45)
-                // and recorded the full argument list in parameter order.
-                for arg in args {
-                    let (place, layout) = self.lower_call_arg(arg);
-                    match layout.abi() {
-                        bytecode::Abi::Unit => (),
-                        bytecode::Abi::Scalar(tp) => {
-                            place.load(self, tp);
-                        }
-                        bytecode::Abi::Struct => {
-                            place.leave_addr(self);
-                        }
-                    }
-                }
-
-                // A statically known callee (a top-level function) is
-                // called directly. Everything else (parameters, local
-                // bindings, struct fields, array elements) stores its
-                // function pointer in memory, so the pointer *value* is
-                // pushed and called through: `CallDynamic` pops the
-                // pointer itself off the stack (above the args), not the
-                // address of a slot holding it (issue #29).
-                if let Some(name) = self.direct_callee(callee) {
-                    self.push_inst(Inst::Call(name));
-                } else {
-                    self.lower_place(callee).load_ptr(self);
-                    let sig = match callee.tp.data(self.db) {
-                        TypeData::Fn(sig) => FuncSig::from_ast_sig(self.db, self.loader, sig),
-                        _ => panic!(),
-                    };
-
-                    self.push_inst(Inst::CallDynamic(sig));
-                }
-
-                match self.get_layout_of_expr(e).abi() {
-                    bytecode::Abi::Unit => (),
-                    bytecode::Abi::Scalar(_) => dest.store(self),
-                    bytecode::Abi::Struct => (),
-                };
+                self.push_inst(Inst::CallDynamic(sig));
+                self.store_call_result(e, dest);
             }
-            hir::ExprKind::Error => panic!("no errors allowed here"),
-            hir::ExprKind::If(cond, th, el) => {
+            LirExprKind::If(cond, th, el) => {
                 let th_block = self.new_block();
                 let el_block = self.new_block();
                 let next_block = self.new_block();
@@ -402,7 +326,7 @@ impl<'a> Builder<'a> {
 
                 self.switch_to_block(next_block);
             }
-            hir::ExprKind::While(cond, body) => {
+            LirExprKind::While(cond, body) => {
                 let cond_block = self.new_block();
                 let body_block = self.new_block();
                 let next_block = self.new_block();
@@ -414,390 +338,242 @@ impl<'a> Builder<'a> {
                 self.terminate_current_block(Terminator::Br(body_block, next_block));
 
                 self.switch_to_block(body_block);
-
-                // both body and whole loop expression evaluate to unit,
-                // and the load will be skipped anyways
                 self.lower(body, dest);
-
                 self.terminate_current_block(Terminator::Jmp(cond_block));
 
                 self.switch_to_block(next_block);
             }
-            hir::ExprKind::Assign(e1, e2) => {
-                let dest = self.lower_place(e1);
-                self.lower(e2, dest);
+            LirExprKind::Assign(lhs, rhs) => {
+                let dest = self.lower_place(lhs);
+                self.lower(rhs, dest);
             }
-            hir::ExprKind::AddressOf(e) => {
-                // `&e` takes the address of `e`, yielding a plain pointer:
-                // `&T` / `&mut T` (including `&[]T` for a slice and `&[N]T`
-                // for a whole array, which can be cast to `[]T` with `as`).
-                self.lower_place(e).leave_addr(self);
+            LirExprKind::AddressOf(inner) => {
+                self.lower_place(inner).leave_addr(self);
                 dest.store(self);
             }
-            hir::ExprKind::Deref(_) => {
-                let layout = self.get_layout_of_expr(e);
+            LirExprKind::Deref(_) => {
+                let layout = e.tp.layout();
                 let src = self.lower_place(e);
                 src.copy_to(self, dest, &layout);
             }
-            hir::ExprKind::Tuple(exprs) => {
-                let fields = match self.get_layout_of_expr(e).fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                for (i, e) in exprs.iter().enumerate() {
-                    self.lower(e, dest.add_offset(fields[i].0));
-                }
-            }
-            hir::ExprKind::Bool(b) => {
-                self.push_inst(Inst::PushBool(*b));
-                dest.store(self);
-            }
-            hir::ExprKind::Seq(e1, e2) => {
+            LirExprKind::Seq(e1, e2) => {
                 self.lower_into_tmp(e1);
-                self.lower(e2, dest)
+                self.lower(e2, dest);
             }
-            hir::ExprKind::Struct(fields) => {
-                // HIR struct fields are in declaration order, matching the
-                // layout's field offsets.
-                let offsets = match self.get_layout_of_expr(e).fields {
+            LirExprKind::Struct(exprs) => {
+                let offsets = match e.tp.layout().fields {
                     bytecode::Fields::Struct { fields } => fields,
                     _ => panic!(),
                 };
-                for (i, (_, expr)) in fields.iter().enumerate() {
+                for (i, expr) in exprs.iter().enumerate() {
                     self.lower(expr, dest.add_offset(offsets[i].0));
                 }
             }
-            hir::ExprKind::Variant { tag_index, payload } => {
-                // A variant value is a single field selecting the
-                // alternative; the field's value is the payload. The layout
-                // is `{ tag: u64, payload: <union> }`: store the discriminant
-                // at offset 0, then the payload.
-                let offsets = match self.get_layout_of_expr(e).fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                self.push_inst(Inst::PushInt(*tag_index as u64, bytecode::Type::UInt64));
-                dest.store(self);
-                self.lower(payload, dest.add_offset(offsets[1].0));
-            }
-            hir::ExprKind::Field { .. } => {
-                let layout = self.get_layout_of_expr(e);
+            LirExprKind::Field { base, index } => {
+                if matches!(base.tp, LirType::Slice(_)) && *index == 2 {
+                    self.push_inst(Inst::PushBool(true));
+                    dest.store(self);
+                    return;
+                }
+                let layout = e.tp.layout();
                 let src = self.lower_place(e);
                 src.copy_to(self, dest, &layout);
             }
-            hir::ExprKind::Array(exprs) => {
-                let mut x = 0;
-                let elem_size = match self.get_layout_of_expr(e).fields {
-                    bytecode::Fields::Array { stride, .. } => stride.size(),
+            LirExprKind::Array(exprs) => {
+                let elem_size = match e.tp.layout().fields {
+                    bytecode::Fields::Array { stride } => stride.size(),
                     _ => panic!(),
                 };
-                for e in exprs {
-                    self.lower(e, dest.add_offset(x));
+                let mut x = 0;
+                for expr in exprs {
+                    self.lower(expr, dest.add_offset(x));
                     x += elem_size as u32;
                 }
             }
-            hir::ExprKind::ArrayRepeat(elem, n) => {
-                let elem_layout = match self.get_layout_of_expr(e).fields {
+            LirExprKind::ArrayRepeat(expr, n) => {
+                let elem_layout = match e.tp.layout().fields {
                     bytecode::Fields::Array { stride } => *stride,
                     _ => panic!(),
                 };
                 let elem_size = elem_layout.size();
-                let src = self.lower_into_tmp(elem);
+                let src = self.lower_into_tmp(expr);
                 let mut x = 0;
                 for _ in 0..*n {
                     src.copy_to(self, dest.add_offset(x), &elem_layout);
                     x += elem_size as u32;
                 }
             }
-            hir::ExprKind::Index(e1, e2) => {
-                let is_range = matches!(e2.tp.data(self.db), TypeData::Range);
+            LirExprKind::Index(base, idx) => {
+                let is_range = matches!(idx.tp, LirType::Struct(_));
                 let zero_start = matches!(
-                    &e2.kind,
-                    hir::ExprKind::Range(start, _)
-                        if matches!(&start.kind, hir::ExprKind::Int(0))
+                    &idx.kind,
+                    LirExprKind::Struct(fields)
+                        if matches!(fields.first().map(|f| &f.kind), Some(LirExprKind::Int(0)))
                 );
-                // Push the base pointer: a slice header's `ptr` or the
-                // address of an array.
-                let elem_tp = match e1.tp.data(self.db) {
-                    TypeData::Slice(tp, _) => {
-                        self.lower_into_tmp(e1).load(self, bytecode::Type::UInt64);
-                        tp
-                    }
-                    TypeData::Array(_, tp) => {
-                        self.lower_place(e1).leave_addr(self);
-                        tp
-                    }
+                let is_slice = matches!(base.tp, LirType::Slice(_));
+                let (elem_tp, base_place) = match &base.tp {
+                    LirType::Slice(elem) => (elem.as_ref(), self.lower_into_tmp(base)),
+                    LirType::Array(_, elem) => (elem.as_ref(), self.lower_place(base)),
                     _ => panic!(),
                 };
+                let elem_layout = elem_tp.layout();
+                let elem_size = elem_layout.size() as u64;
+                let idx_place = self.lower_into_tmp(idx);
 
-                let idx_place = self.lower_into_tmp(e2);
-
-                if zero_start {
-                    // `base[0..end]`: the base pointer is already the start,
-                    // so no element size is needed (works for generic types).
-                    dest.store(self);
-                    idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
-                    dest.add_offset(8).store(self);
-                } else {
-                    let elem_layout = elem_tp.layout(self.db, self.loader);
-
-                    idx_place.load(self, bytecode::Type::UInt64); // start
-                    self.push_inst(Inst::PushInt(
-                        elem_layout.size() as u64,
-                        bytecode::Type::UInt64,
-                    ));
-                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
-
-                    self.push_inst(Inst::CapOffset);
-
-                    if is_range {
+                if is_range {
+                    if zero_start {
+                        // new_start = base_start
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
                         dest.store(self);
-                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64); // end
-                        idx_place.load(self, bytecode::Type::UInt64); // start
-                        self.push_inst(Inst::Binop(Binop::Sub, bytecode::Type::UInt64));
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
                         dest.add_offset(8).store(self);
                     } else {
-                        let place = self.store_ptr();
-                        place.copy_to(self, dest, &elem_layout);
-                    }
-                }
-            }
-            hir::ExprKind::Range(e1, e2) => {
-                self.lower(e1, dest);
-                self.lower(e2, dest.add_offset(8));
-            }
-            hir::ExprKind::Cast { expr, to: _ } => {
-                let from = expr.tp;
-                let to = e.tp;
-                // Named types are nominal, but a cast is the explicit escape
-                // hatch across that boundary: expand both sides so the cast
-                // sees the underlying structure (the type checker validated
-                // the names already).
-                let from = tp::expand_type(self.db, self.loader, from).unwrap_or(from);
-                let to = tp::expand_type(self.db, self.loader, to).unwrap_or(to);
-                match (from.data(self.db), to.data(self.db)) {
-                    (TypeData::Primitive(f), TypeData::Primitive(t)) if f == t => {
-                        self.lower(expr, dest);
-                    }
-                    (TypeData::Primitive(f), TypeData::Primitive(t)) => {
-                        let src = self.lower_into_tmp(expr);
-                        src.load(self, f);
-                        self.push_inst(Inst::Cast { from: f, to: t });
+                        // new_start = base_start + start * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
                         dest.store(self);
-                    }
-                    // Slice-to-slice casts copy the value unchanged:
-                    // slices share their layout.
-                    (TypeData::Slice(..), TypeData::Slice(..)) => {
-                        self.lower(expr, dest);
-                    }
-                    // Pointer-to-pointer casts copy the value unchanged:
-                    // all one-element pointers are plain 64-bit pointers.
-                    (TypeData::Ref(..), TypeData::Ref(..)) => {
-                        self.lower(expr, dest);
-                    }
-                    // A reference to a whole array casts to a slice: keep the
-                    // pointer and take the length from the array type.
-                    (TypeData::Ref(inner, _), TypeData::Slice(..)) => {
-                        let n = match inner.data(self.db) {
-                            TypeData::Array(n, _) => n,
-                            _ => unreachable!("type checker rejected this cast"),
-                        };
-                        let src = self.lower_into_tmp(expr);
-                        src.load(self, bytecode::Type::UInt64);
-                        dest.store(self);
-                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
+                        // new_end = base_start + end * elem_size
+                        if is_slice {
+                            base_place.load(self, bytecode::Type::UInt64);
+                        } else {
+                            base_place.leave_addr(self);
+                        }
+                        idx_place.add_offset(8).load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                        self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                        self.push_inst(Inst::CapOffset);
                         dest.add_offset(8).store(self);
                     }
-                    // An array smart-casts to a slice: a pointer to its
-                    // first element plus its length.
-                    (TypeData::Array(n, _), TypeData::Slice(..)) => {
-                        self.lower_place(expr).leave_addr(self);
-                        dest.store(self);
-                        self.push_inst(Inst::PushInt(n as u64, bytecode::Type::UInt64));
-                        dest.add_offset(8).store(self);
+                } else {
+                    if is_slice {
+                        base_place.load(self, bytecode::Type::UInt64);
+                    } else {
+                        base_place.leave_addr(self);
                     }
-                    // A `{ ptr, len }` struct casts to a slice: the struct's
-                    // layout already matches the slice header.
-                    (TypeData::Struct(..), TypeData::Slice(..)) => {
-                        self.lower(expr, dest);
-                    }
-                    _ => unreachable!("type checker rejected this cast"),
+                    idx_place.load(self, bytecode::Type::UInt64);
+                    self.push_inst(Inst::PushInt(elem_size, bytecode::Type::UInt64));
+                    self.push_inst(Inst::Binop(Binop::Mul, bytecode::Type::UInt64));
+                    self.push_inst(Inst::CapOffset);
+                    let place = self.store_ptr();
+                    place.copy_to(self, dest, &elem_layout);
                 }
             }
-            hir::ExprKind::Match { scrutinee, arms } => {
-                // Evaluate the scrutinee once into a temporary slot. Its
-                // layout is `{ tag: u64, payload: <union of alternatives> }`,
-                // so the discriminant sits at offset 0 and the payload region
-                // begins right after it.
-                let scrut_place = self.lower_into_tmp(scrutinee);
-                let offsets = match self.get_layout_of_expr(scrutinee).fields {
-                    bytecode::Fields::Struct { fields } => fields,
+            LirExprKind::IndexAll(base) => match &base.tp {
+                LirType::Array(n, elem) => {
+                    let elem_size = elem.layout().size() as u64;
+                    let base_place = self.lower_place(base);
+                    base_place.leave_addr(self);
+                    dest.store(self);
+                    base_place.leave_addr(self);
+                    self.push_inst(Inst::PushInt(*n as u64 * elem_size, bytecode::Type::UInt64));
+                    self.push_inst(Inst::CapOffset);
+                    dest.add_offset(8).store(self);
+                }
+                LirType::Slice(_) => self.lower(base, dest),
+                LirType::Ref(inner) => match inner.as_ref() {
+                    LirType::Array(n, elem) => {
+                        let elem_size = elem.layout().size() as u64;
+                        self.lower(base, dest);
+                        dest.load(self, bytecode::Type::UInt64);
+                        self.push_inst(Inst::PushInt(
+                            *n as u64 * elem_size,
+                            bytecode::Type::UInt64,
+                        ));
+                        self.push_inst(Inst::CapOffset);
+                        dest.add_offset(8).store(self);
+                    }
                     _ => panic!(),
-                };
-                let payload_offset = offsets[1].0;
-
-                // The block every arm jumps to after running its body.
+                },
+                _ => panic!(),
+            },
+            LirExprKind::Cast(expr) => {
+                let from = primitive_type(&expr.tp);
+                let to = primitive_type(&e.tp);
+                let src = self.lower_into_tmp(expr);
+                src.load(self, from);
+                self.push_inst(Inst::Cast { from, to });
+                dest.store(self);
+            }
+            LirExprKind::Switch {
+                scrutinee,
+                arms,
+                default,
+            } => {
+                let scrut_place = self.lower_into_tmp(scrutinee);
                 let next_block = self.new_block();
-
-                // Emit a chain of two-way branches, one per arm: load the tag,
-                // compare it against this arm's alternative index, and branch
-                // to the arm's body or on to the next comparison. The final
-                // arm's "no match" target is the join block; the type checker
-                // guarantees the match is exhaustive, so that path is never
-                // taken at runtime. Each arm's body is lowered in its own
-                // block as we go, because the dispatch chain itself is emitted
-                // into the flowing current block.
-                for (i, arm) in arms.iter().enumerate() {
+                for (i, (tag, body)) in arms.iter().enumerate() {
                     let arm_block = self.new_block();
-                    let no_block = if i + 1 < arms.len() {
+                    let no_block = if i + 1 < arms.len() || default.is_some() {
                         self.new_block()
                     } else {
                         next_block
                     };
+                    scrut_place.load(self, bytecode::Type::UInt64);
+                    self.push_inst(Inst::PushInt(*tag as u64, bytecode::Type::UInt64));
+                    self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
+                    self.terminate_current_block(Terminator::Br(arm_block, no_block));
 
-                    match &arm.pat.kind {
-                        hir::PatternKind::Variant { tag_index, payload } => {
-                            // Compare the scrutinee's tag against this arm's
-                            // index.
-                            scrut_place.load(self, bytecode::Type::UInt64);
-                            self.push_inst(Inst::PushInt(
-                                *tag_index as u64,
-                                bytecode::Type::UInt64,
-                            ));
-                            self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
-                            self.terminate_current_block(Terminator::Br(arm_block, no_block));
+                    self.switch_to_block(arm_block);
+                    self.lower(body, dest);
+                    self.terminate_current_block(Terminator::Jmp(next_block));
 
-                            // Lower this arm's body: bind the sub-pattern's
-                            // variables from the payload region, evaluate the
-                            // body into `dest`, and jump to the join.
-                            self.switch_to_block(arm_block);
-                            if let Some(sub) = payload {
-                                self.lower_pat(sub, scrut_place.add_offset(payload_offset));
-                            }
-                            self.lower(&arm.body, dest);
-                            self.terminate_current_block(Terminator::Jmp(next_block));
-                        }
-                        _ => {
-                            // Catch-all arm (wildcard or variable): matches
-                            // every alternative the preceding arms did not.
-                            // Jump to the body unconditionally; any later arms
-                            // are unreachable but still lowered (the type
-                            // checker accepted them). A variable arm binds the
-                            // whole scrutinee value.
-                            self.terminate_current_block(Terminator::Jmp(arm_block));
-                            self.switch_to_block(arm_block);
-                            self.lower_pat(&arm.pat, scrut_place);
-                            self.lower(&arm.body, dest);
-                            self.terminate_current_block(Terminator::Jmp(next_block));
-                        }
-                    }
-
-                    // Continue the dispatch chain in the next check block.
                     self.switch_to_block(no_block);
                 }
-
+                if let Some(default) = default {
+                    self.lower(default, dest);
+                    self.terminate_current_block(Terminator::Jmp(next_block));
+                }
                 self.switch_to_block(next_block);
             }
         }
     }
 
-    /// Lowers one resolved call argument into a temporary slot, returning
-    /// the slot and its layout.
-    fn lower_call_arg(&mut self, arg: &hir::CallArg<'a>) -> (Place, bytecode::Layout) {
-        let layout = arg.tp.layout(self.db, self.loader);
-        let place = self.new_tmp_var(arg.tp);
-        self.lower(&arg.expr, place);
-        (place, layout)
-    }
-
-    /// The byte offset of a field within values of type `tp`. Only struct
-    /// types and the synthetic `len` field of slices are supported.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `tp` is not a struct or slice, or lacks the field.
-    pub fn get_offset(&mut self, tp: TypeId<'a>, field_name: Ident<'a>) -> u32 {
-        match tp.data(self.db) {
-            TypeData::Slice(_, _) => match field_name.text(self.db).as_str() {
-                "ptr" => 0,
-                "len" => 8,
-                _ => panic!("slice has no field '{}'", field_name.text(self.db)),
-            },
-            TypeData::Struct(fields) => {
-                let field_id = fields
-                    .iter()
-                    .position(|(name, _)| *name == field_name)
-                    .expect("field was not resolved during type checking");
-                let layout = tp.layout(self.db, self.loader);
-                match layout.fields {
-                    bytecode::Fields::Struct { fields } => fields[field_id].0,
-                    _ => panic!(),
-                }
+    /// Lowers a call's arguments onto the stack, reserving the return slot
+    /// for struct-returning calls.
+    fn lower_call_args(&mut self, e: &LirExpr, args: &[LirExpr], dest: Place) {
+        match e.tp.layout().abi() {
+            bytecode::Abi::Unit | bytecode::Abi::Scalar(_) => (),
+            bytecode::Abi::Struct => dest.leave_addr(self),
+        };
+        for arg in args {
+            let layout = arg.tp.layout();
+            let place = self.new_tmp_var_layout(layout.clone());
+            self.lower(arg, place);
+            match layout.abi() {
+                bytecode::Abi::Unit => (),
+                bytecode::Abi::Scalar(tp) => place.load(self, tp),
+                bytecode::Abi::Struct => place.leave_addr(self),
             }
-            TypeData::Named(id) => {
-                let fields = struct_fields(self.db, self.loader, id)
-                    .expect("struct was not resolved during type checking");
-                let field_id = fields.get(&field_name).unwrap().0;
-                let layout = tp.layout(self.db, self.loader);
-                match layout.fields {
-                    bytecode::Fields::Struct { fields } => fields[field_id].0,
-                    _ => panic!(),
-                }
-            }
-            TypeData::NamedApp(..) => {
-                // Instantiations expand to their substituted definition;
-                // type checking resolved every field access through it.
-                let expanded = tp::expand_type(self.db, self.loader, tp)
-                    .expect("generic instantiation was not resolved during type checking");
-                let fields = match expanded.data(self.db) {
-                    TypeData::Struct(fields) => fields,
-                    _ => panic!("generic type is not a struct type"),
-                };
-                let field_id = fields
-                    .iter()
-                    .position(|(name, _)| *name == field_name)
-                    .expect("field was not resolved during type checking");
-                let layout = tp.layout(self.db, self.loader);
-                match layout.fields {
-                    bytecode::Fields::Struct { fields } => fields[field_id].0,
-                    _ => panic!(),
-                }
-            }
-            _ => panic!(),
         }
     }
 
-    /// Binds a pattern's variables to storage: allocates a slot for each
-    /// variable and copies the corresponding part of `place` into it.
-    pub fn lower_pat(&mut self, pat: &hir::Pattern<'a>, place: Place) {
-        match &pat.kind {
-            hir::PatternKind::Wildcard => (),
-            hir::PatternKind::Var(name, _) => {
-                let layout = pat.tp.layout(self.db, self.loader);
-                let id = self.new_var(*name, pat.tp);
-                place.copy_to(self, id, &layout);
-            }
-            hir::PatternKind::Tuple(pats) => {
-                let layout = pat.tp.layout(self.db, self.loader);
-                let offsets = match layout.fields {
-                    bytecode::Fields::Struct { fields } => fields,
-                    _ => panic!(),
-                };
-                for (i, pat) in pats.iter().enumerate() {
-                    self.lower_pat(pat, place.add_offset(offsets[i].0));
-                }
-            }
-            hir::PatternKind::Variant { .. } => {
-                // Variant patterns are destructured by `match`'s lowering,
-                // which extracts the payload region and binds the sub-pattern
-                // against the selected alternative's payload type. The type
-                // checker rejects a variant pattern anywhere but the top level
-                // of a match arm, so one never reaches `lower_pat`; this arm
-                // guards that internal invariant.
-                unreachable!("variant patterns are handled by match lowering")
-            }
-            hir::PatternKind::Error => panic!("error pattern reached lowering"),
-        }
+    /// Stores a call's return value into `dest` according to its ABI.
+    fn store_call_result(&mut self, e: &LirExpr, dest: Place) {
+        match e.tp.layout().abi() {
+            bytecode::Abi::Unit => (),
+            bytecode::Abi::Scalar(_) => dest.store(self),
+            bytecode::Abi::Struct => (),
+        };
     }
 
     /// Creates a new empty basic block and returns its id.
@@ -818,7 +594,7 @@ impl<'a> Builder<'a> {
         self.blocks.clear();
         self.blocks.push(Block::empty());
         self.current_block = 0;
-        self.variable_map.clear();
+        self.locals.clear();
         self.variables.clear();
     }
 
@@ -826,70 +602,54 @@ impl<'a> Builder<'a> {
     /// [`LoweringResult::Function`] or, for bodyless `extern` declarations,
     /// a [`LoweringResult::Extern`]. The builder is reset afterwards and can
     /// be reused for another function.
-    pub fn compile(&mut self, func: &'a hir::FnDef<'a>) -> LoweringResult {
+    pub fn compile(&mut self, func: &LirFn) -> LoweringResult {
         self.reset();
-        let mut args = vec![];
-
-        let ret_tp = func.ret;
-        for (index, param) in func.params.iter().enumerate().rev() {
-            let tp = param.pat.tp;
-            let layout = tp.layout(self.db, self.loader);
-            let unnamed = matches!(&param.pat.kind, hir::PatternKind::Wildcard);
-            // if its extern, we can lower but whatever, they will be freed anyways
-            match layout.abi() {
-                bytecode::Abi::Unit => (),
-                bytecode::Abi::Scalar(_) => {
-                    let tmp = self.new_tmp_var(tp);
-                    tmp.store(self);
-                    self.lower_pat(&param.pat, tmp);
-                    if unnamed {
-                        let name = tp::unnamed_param_name(self.db, index);
-                        self.variable_map.insert(name, tmp);
-                    }
-                }
-                bytecode::Abi::Struct => {
-                    let place = self.store_ptr();
-                    self.lower_pat(&param.pat, place);
-                    if unnamed {
-                        let name = tp::unnamed_param_name(self.db, index);
-                        self.variable_map.insert(name, place);
-                    }
-                }
-            }
-            args.push(layout);
-        }
-
-        let ret = ret_tp.layout(self.db, self.loader);
-
-        args.reverse();
+        let args: Vec<_> = func.params.iter().map(|p| p.tp.layout()).collect();
+        let ret = func.ret.layout();
         let sig = FuncSig {
             args,
             ret: ret.clone(),
         };
+        let Some(body) = &func.body else {
+            return LoweringResult::Extern(sig);
+        };
 
-        if let Some(body) = &func.body {
-            match ret.abi() {
+        for param in func.params.iter().rev() {
+            let layout = param.tp.layout();
+            match layout.abi() {
                 bytecode::Abi::Unit => {
-                    self.lower_into_tmp(body);
+                    self.new_local(param.local, &param.tp);
                 }
-                bytecode::Abi::Scalar(tp) => {
-                    self.lower_into_tmp(body).load(self, tp);
+                bytecode::Abi::Scalar(_) => {
+                    let place = self.new_local(param.local, &param.tp);
+                    place.store(self);
                 }
                 bytecode::Abi::Struct => {
                     let place = self.store_ptr();
-                    self.lower(body, place);
+                    self.set_local(param.local, place);
                 }
-            };
-
-            LoweringResult::Function(Func {
-                blocks: std::mem::take(&mut self.blocks),
-                variables: std::mem::take(&mut self.variables),
-                sig,
-                linkage: bytecode::Linkage::Export,
-            })
-        } else {
-            LoweringResult::Extern(sig)
+            }
         }
+
+        match ret.abi() {
+            bytecode::Abi::Unit => {
+                self.lower_into_tmp(body);
+            }
+            bytecode::Abi::Scalar(tp) => {
+                self.lower_into_tmp(body).load(self, tp);
+            }
+            bytecode::Abi::Struct => {
+                let place = self.store_ptr();
+                self.lower(body, place);
+            }
+        }
+
+        LoweringResult::Function(Func {
+            blocks: std::mem::take(&mut self.blocks),
+            variables: std::mem::take(&mut self.variables),
+            sig,
+            linkage: bytecode::Linkage::Export,
+        })
     }
 
     /// Pops a pointer off the virtual stack into a fresh slot and returns a
@@ -904,20 +664,18 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Allocates a slot for the named variable and records it in the
-    /// variable map.
-    pub fn new_var(&mut self, x: Ident<'a>, tp: TypeId<'a>) -> Place {
-        let id = self.new_tmp_var(tp);
-        self.variable_map.insert(x, id);
-        id
+    /// Allocates a slot for local `index` and records it.
+    fn new_local(&mut self, index: usize, tp: &LirType) -> Place {
+        let place = self.new_tmp_var_layout(tp.layout());
+        self.set_local(index, place);
+        place
     }
 
-    /// Allocates an anonymous stack slot for a value of type `tp`.
-    pub fn new_tmp_var(&mut self, tp: TypeId<'a>) -> Place {
-        let id = self.variables.len();
-        let layout = tp.layout(self.db, self.loader);
-        self.variables.push(layout);
-        Place::Local { id, offset: 0 }
+    fn set_local(&mut self, index: usize, place: Place) {
+        if self.locals.len() <= index {
+            self.locals.resize(index + 1, None);
+        }
+        self.locals[index] = Some(place);
     }
 
     /// Allocates an anonymous stack slot with an explicit layout.
@@ -927,55 +685,41 @@ impl<'a> Builder<'a> {
         Place::Local { id, offset: 0 }
     }
 
-    /// The symbol of a direct call to a top-level function, if `expr` is a
-    /// variable resolved to one.
-    fn direct_callee(&self, expr: &hir::Expr<'a>) -> Option<String> {
-        match &expr.kind {
-            hir::ExprKind::Var(VarRef::Global(id)) => {
-                match resolve::value_by_id(self.db, self.loader, *id) {
-                    Some(ValueItem::Function { symbol, .. }) => Some(symbol),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     /// Materializes the address of a resolved variable reference as a
     /// [`Place`]. Local bindings live in stack slots; globals and functions
     /// are addressed through `Inst::Global` / `Inst::FnAddr`.
-    fn place_for_var_ref(&mut self, var_ref: VarRef<'a>) -> Place {
-        match var_ref {
-            VarRef::Local(x) => self.get_var(x),
-            VarRef::Global(id) => match resolve::value_by_id(self.db, self.loader, id)
-                .expect("global item was not resolved during type checking")
-            {
-                ValueItem::Function { symbol, .. } => {
-                    self.push_inst(Inst::FnAddr(symbol));
-                    self.store_ptr()
-                }
-                ValueItem::Static { symbol, .. } => {
-                    self.push_inst(Inst::Global(symbol));
-                    self.store_ptr()
-                }
-            },
+    fn place_for_var(&mut self, var: &LirVar) -> Place {
+        match var {
+            LirVar::Local(index) => self.locals[*index].expect("local was bound"),
+            LirVar::Static(symbol) => {
+                self.push_inst(Inst::Global(symbol.clone()));
+                self.store_ptr()
+            }
+            LirVar::Fn(symbol) => {
+                self.push_inst(Inst::FnAddr(symbol.clone()));
+                self.store_ptr()
+            }
         }
-    }
-
-    /// Looks up a local variable's [`Place`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if the name is unbound; type checking must rule that out.
-    pub fn get_var(&mut self, x: Ident<'a>) -> Place {
-        *self
-            .variable_map
-            .get(&x)
-            .expect("local variable was not bound")
     }
 
     fn terminate_current_block(&mut self, term: Terminator) {
         self.blocks[self.current_block].terminator = term;
+    }
+}
+
+/// The byte offset of field `index` within values of type `tp`.
+fn field_offset(tp: &LirType, index: usize) -> u32 {
+    match tp.layout().fields {
+        bytecode::Fields::Struct { fields } => fields[index].0,
+        _ => panic!("field access on non-struct type"),
+    }
+}
+
+/// The primitive machine type of a scalar LIR type.
+fn primitive_type(tp: &LirType) -> bytecode::Type {
+    match tp.layout().fields {
+        bytecode::Fields::Primitive(tp) => tp,
+        _ => panic!("expected a primitive type"),
     }
 }
 

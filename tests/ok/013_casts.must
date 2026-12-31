@@ -1,13 +1,13 @@
 # Casting logic (issue #17): numeric casts convert values C/Rust-style.
 # One-element pointers (`&T` / `&mut T`) are plain pointers (issue #40),
-# `.ptr` projects a slice's raw address for C calls, and `*p` dereferences
-# a one-element pointer.
-type ptr[T] = u64
+# `&s[0]` takes the address of a slice element, and `*p` dereferences a
+# one-element pointer.
+module common
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     # int -> float -> int roundtrip
     let f = 42 as f64 in
     printf(fmt, (f as i64) as u8 as i64);
@@ -39,14 +39,14 @@ fn main() -> i64 {
     let p = &b in
     printf(fmt, *p as i64);
 
-    # string literals (arrays) smart-cast into slices; the array type
+    # string literals (arrays) become slices with `[]`; the array type
     # includes the NUL terminator, so "xyz" has length 4
-    let s = "xyz" as []u8 in
+    let s = "xyz"[] in
     printf(fmt, s[2] as i64);
-    printf(fmt, s.len as i64);
+    printf(fmt, len(s) as i64);
 
-    # slicing an array yields a slice; casting it again is a no-op
-    let sub = "xyz"[0..3] as []u8 in
+    # slicing an array yields a slice
+    let sub = "xyz"[0..3] in
     printf(fmt, sub[2] as i64);
     0
 }

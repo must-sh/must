@@ -3,12 +3,11 @@
 # element can be called just like the function itself. The callee's
 # pointer must be loaded as a value, not treated as an address to jump
 # to.
-type ptr[T] = u64
 type Op = fn(i64) -> i64
 type Small = .{ f: Op, g: i64 }
 type Big = .{ a: i64, b: i64, c: i64, f: Op }
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 fn double(x: i64) -> i64 {
     x * 2
@@ -57,7 +56,7 @@ fn pick(which: bool) -> Op {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     # direct calls still work
     printf(fmt, double(21));
     # fn-typed parameter

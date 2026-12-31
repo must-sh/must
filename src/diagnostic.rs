@@ -124,6 +124,72 @@ impl Diagnostic {
         Diagnostic::error(db, source, span, failure.message())
     }
 
+    /// Reported when a `static` initializer calls a function. Static
+    /// initializers are evaluated at compile time, so calls are not allowed.
+    pub fn function_call_in_static(db: &dyn Database, span: Span, source: input::Source) -> Self {
+        let mut diag = Diagnostic::error(
+            db,
+            source,
+            span,
+            "function calls are not allowed in static initializers",
+        );
+        diag.notes
+            .push("static initializers are evaluated at compile time".into());
+        diag
+    }
+
+    /// Reported when a static initializer refers to itself, directly or
+    /// through other statics.
+    pub fn cyclic_static(
+        db: &dyn Database,
+        span: Span,
+        name: Ident,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            format!("cyclic static initializer involving `{}`", name.text(db)),
+        )
+    }
+
+    /// Reported when a `static` initializer takes the address of a temporary
+    /// value (e.g. `&42` or `"hi" as []u8`). The temporary has no stable
+    /// storage in the static's data.
+    pub fn temporary_address_in_static(
+        db: &dyn Database,
+        span: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot take the address of a temporary in a static initializer",
+        )
+    }
+
+    /// Reported when a pointer to a local variable escapes into a value that
+    /// outlives the local (a static initializer or a function's return value).
+    pub fn escaping_local_pointer(db: &dyn Database, span: Span, source: input::Source) -> Self {
+        Diagnostic::error(db, source, span, "pointer to a local variable escapes")
+    }
+
+    /// Reported when a `static` initializer assigns to a top-level static.
+    pub fn assign_to_static_in_static(
+        db: &dyn Database,
+        span: Span,
+        source: input::Source,
+    ) -> Self {
+        Diagnostic::error(
+            db,
+            source,
+            span,
+            "cannot assign to a static in a static initializer",
+        )
+    }
+
     /// Reported when a type parameter is used outside the definition that
     /// binds it.
     pub fn unbound_type_param(

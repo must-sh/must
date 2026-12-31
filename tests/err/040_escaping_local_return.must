@@ -1,0 +1,5 @@
+# A function may not return a reference to one of its local variables: the
+# local does not exist after the function returns.
+fn bad() -> &i64 {
+    let x = 1 in &x
+}

@@ -1,6 +1,6 @@
 ---
 source: tests/run.rs
-expression: sanitize_output(&combined_output)
+expression: "run_bytecode_ir(binary_path, path)"
 input_file: tests/ok/023_variant_match_catchall.must
 ---
 COMPILER EXIT CODE: 0
@@ -9,27 +9,28 @@ COMPILER EXIT CODE: 0
 fn "first_two_or_other":
   sig: fn({+0: u64, +8: ()} (size 8, align 8)) -> i64
   var $0: {+0: u64, +8: ()} (size 8, align 8)
-  var $1: {+0: u64, +8: ()} (size 8, align 8)
-  var $2: i64
-  var $3: {+0: u64, +8: ()} (size 8, align 8)
+  var $1: i64
+  var $2: {+0: u64, +8: ()} (size 8, align 8)
+  var $3: u64
+  var $4: {+0: u64, +8: ()} (size 8, align 8)
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $2 +0
     addr $0 +0
     memcpy 8, 8
     addr $3 +0
-    addr $1 +0
+    addr $2 +0
     memcpy 8, 8
     get $3 +0 u64
     push 0 u64
     eq u64
     br blk2 blk3
   block 1:
-    get $2 +0 i64
+    get $1 +0 i64
     ret
   block 2:
     push 1 i64
-    set $2 +0
+    set $1 +0
     jmp blk1
   block 3:
     get $3 +0 u64
@@ -38,20 +39,21 @@ fn "first_two_or_other":
     br blk4 blk5
   block 4:
     push 2 i64
-    set $2 +0
+    set $1 +0
     jmp blk1
   block 5:
-    jmp blk6
-  block 6:
+    addr $4 +0
+    addr $2 +0
+    memcpy 8, 8
     push 3 i64
-    set $2 +0
+    set $1 +0
     jmp blk1
 fn "main":
   sig: fn() -> i64
   var $0: i64
   var $1: u64
-  var $2: {+0: u64, +8: u64} (size 16, align 8)
-  var $3: [4]u8 (size 4, align 1)
+  var $2: [4]u8 (size 4, align 1)
+  var $3: u64
   var $4: u64
   var $5: ()
   var $6: u64
@@ -79,25 +81,27 @@ fn "main":
   var $28: {+0: u64, +8: ()} (size 8, align 8)
   block 0:
     push 37 u8
-    set $3 +0
-    push 100 u8
-    set $3 +1
-    push 10 u8
-    set $3 +2
-    push 0 u8
-    set $3 +3
-    addr $3 +0
     set $2 +0
-    push 4 u64
-    set $2 +8
-    addr $1 +0
+    push 100 u8
+    set $2 +1
+    push 10 u8
+    set $2 +2
+    push 0 u8
+    set $2 +3
     addr $2 +0
-    memcpy 8, 8
-    addr $4 +0
-    addr $1 +0
-    memcpy 8, 8
+    push 0 u64
+    set $3 +0
+    get $3 +0 u64
+    push 1 u64
+    mul u64
+    capoffset
+    set $4 +0
+    get $4 +0 u64
+    push 0 i64
+    capoffset
+    set $1 +0
     addr $6 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $6 +0 u64
     push 0 u64
@@ -108,7 +112,7 @@ fn "main":
     get $7 +0 i64
     call "printf"
     addr $10 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $10 +0 u64
     push 1 u64
@@ -119,7 +123,7 @@ fn "main":
     get $11 +0 i64
     call "printf"
     addr $14 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $14 +0 u64
     push 2 u64
@@ -130,7 +134,7 @@ fn "main":
     get $15 +0 i64
     call "printf"
     addr $18 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $18 +0 u64
     push 0 u64
@@ -141,7 +145,7 @@ fn "main":
     get $19 +0 i64
     call "printf"
     addr $22 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $22 +0 u64
     push 1 u64
@@ -152,7 +156,7 @@ fn "main":
     get $23 +0 i64
     call "printf"
     addr $26 +0
-    addr $4 +0
+    addr $1 +0
     memcpy 8, 8
     get $26 +0 u64
     push 2 u64
@@ -169,55 +173,59 @@ fn "main":
 fn "nested":
   sig: fn({+0: u64, +8: ()} (size 8, align 8)) -> i64
   var $0: {+0: u64, +8: ()} (size 8, align 8)
-  var $1: {+0: u64, +8: ()} (size 8, align 8)
-  var $2: i64
-  var $3: {+0: u64, +8: ()} (size 8, align 8)
+  var $1: i64
+  var $2: {+0: u64, +8: ()} (size 8, align 8)
+  var $3: u64
   var $4: {+0: u64, +8: ()} (size 8, align 8)
   var $5: {+0: u64, +8: ()} (size 8, align 8)
+  var $6: u64
+  var $7: {+0: u64, +8: ()} (size 8, align 8)
   block 0:
     set $0 +0
-    addr $1 +0
+    addr $2 +0
     addr $0 +0
     memcpy 8, 8
     addr $3 +0
-    addr $1 +0
+    addr $2 +0
     memcpy 8, 8
     get $3 +0 u64
     push 0 u64
     eq u64
     br blk2 blk3
   block 1:
-    get $2 +0 i64
+    get $1 +0 i64
     ret
   block 2:
     push 10 i64
-    set $2 +0
+    set $1 +0
     jmp blk1
   block 3:
-    jmp blk4
-  block 4:
     addr $4 +0
-    addr $3 +0
+    addr $2 +0
     memcpy 8, 8
     addr $5 +0
     addr $4 +0
     memcpy 8, 8
-    get $5 +0 u64
+    addr $6 +0
+    addr $5 +0
+    memcpy 8, 8
+    get $6 +0 u64
     push 1 u64
     eq u64
-    br blk6 blk7
-  block 5:
+    br blk5 blk6
+  block 4:
     jmp blk1
-  block 6:
+  block 5:
     push 20 i64
-    set $2 +0
-    jmp blk5
-  block 7:
-    jmp blk8
-  block 8:
+    set $1 +0
+    jmp blk4
+  block 6:
+    addr $7 +0
+    addr $5 +0
+    memcpy 8, 8
     push 30 i64
-    set $2 +0
-    jmp blk5
+    set $1 +0
+    jmp blk4
 extern "printf": fn(u64, i64) -> ()
 
 --- COMPILER STDERR ---

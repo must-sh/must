@@ -4,9 +4,10 @@
 //! pattern carries its inferred (zonked) type, every name is resolved to a
 //! [`VarRef`], every call argument is in parameter order with implicit
 //! arguments resolved, and struct/variant literals and patterns are resolved
-//! to their declaration order / alternative index. Lowering
-//! ([`crate::lowerer`]) and static evaluation ([`crate::eval`]) consume HIR
-//! and never consult the AST or the type checker's inference state.
+//! to their declaration order / alternative index. Lowering to LIR
+//! ([`crate::lir`]) consumes HIR and never consults the AST or the type
+//! checker's inference state; the bytecode lowerer and static evaluator then
+//! consume LIR.
 //!
 //! HIR is the boundary between the front end (parsing, name resolution, type
 //! inference) and the back end (lowering to bytecode, codegen). Keeping it a
@@ -71,6 +72,8 @@ pub enum ExprKind<'db> {
     Array(Vec<Expr<'db>>),
     ArrayRepeat(Box<Expr<'db>>, usize),
     Index(Box<Expr<'db>>, Box<Expr<'db>>),
+    /// `expr[]` — a full slice over an array, reference to an array, or slice.
+    IndexAll(Box<Expr<'db>>),
     Range(Box<Expr<'db>>, Box<Expr<'db>>),
     Cast {
         expr: Box<Expr<'db>>,

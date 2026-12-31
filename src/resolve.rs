@@ -78,6 +78,7 @@ pub enum ValueItem<'db> {
         span: Span<'db>,
     },
     Static {
+        def: ast::StaticDef<'db>,
         is_mut: bool,
         is_pub: bool,
         tp: TypeExprId<'db>,
@@ -274,6 +275,7 @@ pub fn module_defs<'db>(
                 values.insert(
                     name,
                     ValueItem::Static {
+                        def,
                         is_mut,
                         is_pub,
                         tp,

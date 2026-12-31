@@ -1,0 +1,11 @@
+pub type typeinfo[T] = .{ size: u64, align: u64 }
+pub static TI_I64: typeinfo[i64] = .{ size = 8, align = 8 }
+pub static TI_U8: typeinfo[u8] = .{ size = 1, align = 1 }
+
+pub fn len[T](slice: []T, ~ti: typeinfo[T]) -> u64 {
+    (slice.end - slice.start) / ti.size
+}
+
+pub fn slice_len[T](x: []mut T, ~ti: typeinfo[T]) -> u64 {
+    len(x)
+}

@@ -8,8 +8,9 @@
 # passed explicitly as `~name = value`. Unnamed parameters (`_: T` or
 # `~_: T`) are still bound under a synthetic name and can be resolved as
 # implicits inside the function body.
-type ptr[T] = u64
-extern fn printf(s: ptr[u8], n: i64)
+module common
+
+extern fn printf(s: &u8, n: i64)
 
 type inner_box = .{ x: i64, y: bool }
 type outer_box = .{ inner: inner_box, z: bool }
@@ -115,7 +116,7 @@ fn read_ref(~p: &i64) -> i64 {
 fn sum(s: []i64) -> i64 {
     let mut total = 0 in
     let mut i = 0 in
-    while i < s.len {
+    while i < len(s) {
         total = total + s[i];
         i = i + 1
     };
@@ -143,13 +144,13 @@ fn read_field(~x: i64) -> i64 {
 }
 
 # --- a generic function type with an implicit parameter ---
-fn slice_len_implicit[T](~x: []mut T) -> u64 {
-    x.len
+fn slice_len_implicit[T](~x: []mut T, ~ti: common::typeinfo[T]) -> u64 {
+    len(x)
 }
 
-fn call_generic(f: fn[T](~[]mut T) -> u64) -> u64 {
+fn call_generic(f: fn[T](~[]mut T, ~common::typeinfo[T]) -> u64, ~ti: common::typeinfo[i64]) -> u64 {
     let mut arr = [1, 2] in
-    let r = &arr as []mut i64 in
+    let r = arr[] in
     f()
 }
 
@@ -220,13 +221,13 @@ fn test_ref() -> i64 {
 
 fn test_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let r = &arr as []i64 in
+    let r = arr[] in
     sum_implicit()
 }
 
 fn test_field_slice() -> i64 {
     let arr = [1, 2, 3] in
-    let p = .{ r = &arr as []i64, n = true } in
+    let p = .{ r = arr[], n = true } in
     sum_implicit()
 }
 
@@ -290,7 +291,7 @@ fn test_match_arm() -> i64 {
 }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     printf(fmt, test_basic()); # 15
     printf(fmt, test_shadowing()); # 7
     printf(fmt, test_explicit()); # 95

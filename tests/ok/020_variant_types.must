@@ -3,14 +3,14 @@
 # type-check; values and `match` come in later PRs.
 type ptr[T] = u64
 
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 type option[T] = .{ some: T | none }
 type color = .{ red | green | blue }
 type inst = .{ call: ptr[u8] | add: (i32, i32) | push: i32 | dup }
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     printf(fmt, 0);
     0
 }

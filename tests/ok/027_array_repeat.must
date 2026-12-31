@@ -1,7 +1,6 @@
 # Array repeat syntax `[e; N]` and static initializers for arrays, tuples,
 # and structs.
-type ptr[T] = u64
-extern fn printf(s: ptr[u8], n: i64)
+extern fn printf(s: &u8, n: i64)
 
 type Pair = .{ a: i64, b: u8 }
 
@@ -10,7 +9,7 @@ static PAIR: Pair = .{ a = 7, b = 3 }
 static TUP: (i64, u8) = (9, 4)
 
 fn main() -> i64 {
-    let fmt = ("%d\n" as []u8).ptr in
+    let fmt = &"%d\n"[0] in
     let arr = [5; 4] in
     printf(fmt, arr[0]);
     printf(fmt, arr[3]);
