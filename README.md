@@ -4,7 +4,7 @@
 
 A low-level, C-like systems programming language compiler built for speed, transparency, and explicit control.
 
-> ⚠️ **Status: Experimental / Early Alpha (v0.3.1)**
+> ⚠️ **Status: Experimental / Early Alpha (v0.3.2)**
 > `must` is in active early development. Syntax rules, internal IR, and compiler flags are subject to breaking changes between releases. You may encounter missing error diagnostics, codegen edge cases, or compiler panics. Bug reports and contributions are welcome via [GitHub Issues](https://github.com/must-sh/must/issues)!
 
 ---
