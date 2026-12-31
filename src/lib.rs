@@ -13,6 +13,7 @@ pub mod codegen;
 pub mod common;
 pub mod diagnostic;
 pub mod driver;
+pub mod escape;
 pub mod eval;
 pub mod hir;
 pub mod input;

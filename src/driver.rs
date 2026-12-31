@@ -13,7 +13,7 @@ use salsa::{Accumulator, Database};
 use crate::{
     ast, bytecode,
     diagnostic::Diagnostic,
-    eval, hir, input, lir, lowerer,
+    escape, eval, hir, input, lir, lowerer,
     module::{DefId, ModuleId, ModuleLoader},
     resolve, serialize,
     tp::{self, VarRef},
@@ -280,9 +280,7 @@ pub fn type_check_func<'db>(
     let body = match func.body(db) {
         Some(body) => {
             let checked = env.infer_expr(body, Some(ret_tp));
-            if let Some(span) = checked.escapes {
-                Diagnostic::escaping_local_pointer(db, span, source).accumulate(db);
-            }
+            escape::check_escapes(db, loader, source, false, &checked.expr);
             Some(checked.expr)
         }
         None => {
@@ -369,10 +367,8 @@ pub fn type_check_static<'db>(
     );
     let mut env: tp::Env = tp::Env::new(db, loader, module, source, true);
     let checked = env.infer_expr(value, Some(resolved));
-    if let Some(span) = checked.escapes {
-        Diagnostic::escaping_local_pointer(db, span, source).accumulate(db);
-    }
     let value = env.finish_expr(checked.expr);
+    escape::check_escapes(db, loader, source, true, &value);
     hir::StaticDef {
         name,
         is_mut,
