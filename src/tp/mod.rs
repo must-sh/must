@@ -352,6 +352,12 @@ impl<'db> TypeId<'db> {
                     .collect::<Vec<_>>()[..],
             ),
             TypeData::Variant(alts) => {
+                if let Some(payload) = niche_variant_payload(db, loader, &alts) {
+                    // A two-alternative variant with one unit alternative and
+                    // one pointer-like alternative uses the pointer's null
+                    // value as the niche: no tag is stored.
+                    return payload.layout(db, loader);
+                }
                 // A variant is a tagged union: a `u64` tag naming the active
                 // alternative, followed by a payload region sized to hold the
                 // largest alternative. The tag comes first so the discriminant
@@ -385,6 +391,32 @@ impl<'db> TypeId<'db> {
             }
             TypeData::Array(n, tp) => bytecode::Layout::array(n, tp.layout(db, loader)),
         }
+    }
+}
+
+/// The payload type of a niche variant, if `alts` is a two-alternative
+/// variant with one unit alternative and one pointer-like alternative.
+fn niche_variant_payload<'db>(
+    db: &'db dyn Database,
+    loader: ModuleLoader,
+    alts: &[(Ident<'db>, TypeId<'db>)],
+) -> Option<TypeId<'db>> {
+    if alts.len() != 2 {
+        return None;
+    }
+    let mut unit = None;
+    let mut payload = None;
+    for (i, (_, tp)) in alts.iter().enumerate() {
+        let expanded = expand_type(db, loader, *tp).unwrap_or(*tp);
+        match expanded.data(db) {
+            TypeData::Tuple(items) if items.is_empty() => unit = Some(i),
+            TypeData::Ref(..) | TypeData::Fn(_) => payload = Some(i),
+            _ => return None,
+        }
+    }
+    match (unit, payload) {
+        (Some(_), Some(payload)) => Some(alts[payload].1),
+        _ => None,
     }
 }
 

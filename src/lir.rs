@@ -49,6 +49,12 @@ impl LirType {
             }
             LirType::Array(n, elem) => bytecode::Layout::array(*n, elem.layout()),
             LirType::Variant(alts) => {
+                if let Some(niche) = niche_variant(alts) {
+                    // A two-alternative variant with one unit alternative and
+                    // one pointer-like alternative uses the pointer's null
+                    // value as the niche: no tag is stored.
+                    return alts[niche.payload_tag].layout();
+                }
                 let payload =
                     bytecode::Layout::union(&alts.iter().map(|tp| tp.layout()).collect::<Vec<_>>());
                 bytecode::Layout::strct(&[bytecode::Layout::primitive(PrimType::UInt64), payload])
@@ -108,6 +114,12 @@ pub enum LirExprKind {
     IndexAll(Box<LirExpr>),
     /// A primitive conversion; the target type is the expression's `tp`.
     Cast(Box<LirExpr>),
+    /// The null/invalid pointer value, used for the unit alternative of a
+    /// niche variant.
+    Null,
+    /// Whether a pointer-like value is null/invalid. Used to recover the tag
+    /// of a niche variant.
+    IsNull(Box<LirExpr>),
     /// A call to a statically named function.
     Call {
         callee: String,
@@ -363,13 +375,29 @@ impl<'a> Lowerer<'a> {
             hir::ExprKind::Struct(fields) => {
                 LirExprKind::Struct(fields.iter().map(|(_, e)| self.lower_expr(e)).collect())
             }
-            hir::ExprKind::Variant { tag_index, payload } => LirExprKind::Struct(vec![
-                LirExpr {
-                    kind: LirExprKind::Int(*tag_index as u128),
-                    tp: LirType::Prim(PrimType::UInt64),
-                },
-                self.lower_expr(payload),
-            ]),
+            hir::ExprKind::Variant { tag_index, payload } => {
+                if let LirType::Variant(alts) = &tp
+                    && let Some(niche) = niche_variant(alts)
+                {
+                    if *tag_index == niche.unit_tag {
+                        LirExprKind::Null
+                    } else {
+                        let payload = self.lower_expr(payload);
+                        return LirExpr {
+                            kind: payload.kind,
+                            tp: tp.clone(),
+                        };
+                    }
+                } else {
+                    LirExprKind::Struct(vec![
+                        LirExpr {
+                            kind: LirExprKind::Int(*tag_index as u128),
+                            tp: LirType::Prim(PrimType::UInt64),
+                        },
+                        self.lower_expr(payload),
+                    ])
+                }
+            }
             hir::ExprKind::Field { base, field } => {
                 let index = hir_field_index(self.db, self.loader, base.tp, *field);
                 let base = self.lower_expr(base);
@@ -449,14 +477,39 @@ impl<'a> Lowerer<'a> {
         let scrut_local = self.new_local();
         let scrut_var = LirExpr {
             kind: LirExprKind::Var(LirVar::Local(scrut_local)),
-            tp: scrut_tp,
+            tp: scrut_tp.clone(),
         };
-        let tag = LirExpr {
-            kind: LirExprKind::Field {
-                base: Box::new(scrut_var.clone()),
-                index: 0,
-            },
-            tp: LirType::Prim(PrimType::UInt64),
+        let niche = match &scrut_tp {
+            LirType::Variant(alts) => niche_variant(alts),
+            _ => None,
+        };
+        let tag = if let Some(niche) = niche {
+            let is_null = LirExpr {
+                kind: LirExprKind::IsNull(Box::new(scrut_var.clone())),
+                tp: LirType::Prim(PrimType::Bool),
+            };
+            LirExpr {
+                kind: LirExprKind::If(
+                    Box::new(is_null),
+                    Box::new(LirExpr {
+                        kind: LirExprKind::Int(niche.unit_tag as u128),
+                        tp: LirType::Prim(PrimType::UInt64),
+                    }),
+                    Some(Box::new(LirExpr {
+                        kind: LirExprKind::Int(niche.payload_tag as u128),
+                        tp: LirType::Prim(PrimType::UInt64),
+                    })),
+                ),
+                tp: LirType::Prim(PrimType::UInt64),
+            }
+        } else {
+            LirExpr {
+                kind: LirExprKind::Field {
+                    base: Box::new(scrut_var.clone()),
+                    index: 0,
+                },
+                tp: LirType::Prim(PrimType::UInt64),
+            }
         };
         let mut switch_arms = vec![];
         let mut default = None;
@@ -467,12 +520,26 @@ impl<'a> Lowerer<'a> {
                     let body = match payload {
                         Some(payload_pat) => {
                             let payload_tp = lower_type(self.db, self.loader, payload_pat.tp);
-                            let payload = LirExpr {
-                                kind: LirExprKind::Field {
-                                    base: Box::new(scrut_var.clone()),
-                                    index: 1,
-                                },
-                                tp: payload_tp,
+                            let payload = if let Some(niche) = niche {
+                                if *tag_index == niche.payload_tag {
+                                    LirExpr {
+                                        kind: scrut_var.kind.clone(),
+                                        tp: payload_tp,
+                                    }
+                                } else {
+                                    LirExpr {
+                                        kind: LirExprKind::Null,
+                                        tp: payload_tp,
+                                    }
+                                }
+                            } else {
+                                LirExpr {
+                                    kind: LirExprKind::Field {
+                                        base: Box::new(scrut_var.clone()),
+                                        index: 1,
+                                    },
+                                    tp: payload_tp,
+                                }
                             };
                             self.bind_pattern(payload_pat, payload, &arm.body)
                         }
@@ -574,6 +641,38 @@ impl<'a> Lowerer<'a> {
             }
             hir::PatternKind::Error => unreachable!("error pattern in LIR lowering"),
         }
+    }
+}
+
+/// A niche variant: a two-alternative variant with one unit alternative and
+/// one pointer-like alternative, represented as the pointer itself (the null
+/// pointer is the unit alternative).
+#[derive(Clone, Copy)]
+pub(crate) struct Niche {
+    pub unit_tag: usize,
+    pub payload_tag: usize,
+}
+
+/// Detects a niche variant from its lowered alternatives.
+pub(crate) fn niche_variant(alts: &[LirType]) -> Option<Niche> {
+    if alts.len() != 2 {
+        return None;
+    }
+    let mut unit = None;
+    let mut payload = None;
+    for (i, tp) in alts.iter().enumerate() {
+        match tp {
+            LirType::Unit => unit = Some(i),
+            LirType::Ref(_) | LirType::Fn(..) => payload = Some(i),
+            _ => return None,
+        }
+    }
+    match (unit, payload) {
+        (Some(unit_tag), Some(payload_tag)) => Some(Niche {
+            unit_tag,
+            payload_tag,
+        }),
+        _ => None,
     }
 }
 
