@@ -22,6 +22,8 @@ use crate::{
 /// A pointer value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pointer {
+    /// The null/invalid pointer (the unit alternative of a niche variant).
+    Null,
     /// A pointer into a static's data.
     Static {
         symbol: String,
@@ -273,6 +275,7 @@ impl Place {
 
 fn place_from_pointer(ptr: Pointer) -> Place {
     match ptr {
+        Pointer::Null => panic!("cannot use a null pointer as a place"),
         Pointer::Static {
             symbol,
             path,
@@ -289,6 +292,7 @@ fn place_from_pointer(ptr: Pointer) -> Place {
 /// Adds a byte offset to a pointer without changing its access path.
 pub fn pointer_add_bytes(ptr: &Pointer, bytes: u64) -> Pointer {
     match ptr {
+        Pointer::Null => panic!("cannot offset a null pointer"),
         Pointer::Static {
             symbol,
             path,
@@ -314,6 +318,7 @@ fn advance_pointer(ptr: Pointer, start: usize, elem_tp: &LirType) -> Pointer {
         _ => path.push(Access::Index(start)),
     };
     match ptr {
+        Pointer::Null => panic!("cannot offset a null pointer"),
         Pointer::Static {
             symbol,
             mut path,
@@ -347,6 +352,7 @@ fn compare_pointers(op: Binop, a: &Pointer, b: &Pointer) -> bool {
         Binop::NEq => a != b,
         _ => {
             let ordering = match (a, b) {
+                (Pointer::Null, Pointer::Null) => std::cmp::Ordering::Equal,
                 (
                     Pointer::Static {
                         symbol: s1,
@@ -438,6 +444,15 @@ impl<'a> Evaluator<'a> {
                 _ => unreachable!("float literal of non-float type"),
             },
             LirExprKind::Bool(b) => ValueKind::Bool(*b),
+            LirExprKind::Null => ValueKind::Ptr(Pointer::Null),
+            LirExprKind::IsNull(inner) => {
+                let value = self.eval(inner);
+                let is_null = matches!(
+                    value.kind,
+                    ValueKind::Ptr(Pointer::Null) | ValueKind::Int(0) | ValueKind::UInt(0)
+                );
+                ValueKind::Bool(is_null)
+            }
             LirExprKind::Str(s) => ValueKind::Array(
                 s.bytes()
                     .chain(std::iter::once(0))
@@ -1005,6 +1020,7 @@ impl<'a> Evaluator<'a> {
 
     fn read_pointer(&mut self, ptr: &Pointer) -> Value {
         match ptr {
+            Pointer::Null => panic!("dereferencing a null pointer"),
             Pointer::Local { slot, path, .. } => {
                 let value = self.locals[*slot]
                     .clone()

@@ -68,6 +68,7 @@ impl Serializer {
 
     fn write_pointer(&mut self, ptr: &eval::Pointer, offset: usize) {
         match ptr {
+            eval::Pointer::Null => {}
             eval::Pointer::Static {
                 symbol,
                 offset: ptr_offset,

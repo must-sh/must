@@ -1,0 +1,62 @@
+# `Option[&T]` uses a niche: the null pointer is `none`, so the variant is a
+# single pointer (ABI-compatible with C `T*`). The same applies to
+# `Option[fn(...)]`.
+module common
+
+type Option[T] = .{ none | some: T }
+type typeinfo[T] = .{ size: u64, align: u64 }
+
+static TI_OPT: typeinfo[Option[&i64]] = .{ size = 8, align = 8 }
+static X: i64 = 7
+static NONE: Option[&i64] = .{ none }
+static SOME: Option[&i64] = .{ some = &X }
+
+extern fn printf(s: &u8, n: i64)
+extern fn strlen(s: Option[&u8]) -> u64
+extern fn getenv(name: &u8) -> Option[&u8]
+
+fn none_i64() -> Option[&i64] {
+    .{ none }
+}
+
+fn some_i64(p: &i64) -> Option[&i64] {
+    .{ some = p }
+}
+
+fn some_fn(f: fn(i64) -> i64) -> Option[fn(i64) -> i64] {
+    .{ some = f }
+}
+
+fn get(o: Option[&i64]) -> i64 {
+    match o {
+        .{ none } -> 0,
+        .{ some = p } -> *p,
+    }
+}
+
+fn double(x: i64) -> i64 {
+    x * 2
+}
+
+fn main() -> i64 {
+    let fmt = &"%d\n"[0] in
+    let x = 42 in
+    let a = none_i64() in
+    let b = some_i64(&x) in
+    printf(fmt, get(a) + get(b));
+    printf(fmt, get(NONE) + get(SOME));
+    printf(fmt, TI_OPT.size as i64);
+    let f = some_fn(double) in
+    let y = match f {
+        .{ none } -> 0,
+        .{ some = g } -> g(21),
+    } in
+    printf(fmt, y);
+    let path = getenv(&"PATH"[0]) in
+    let n = match path {
+        .{ none } -> 0,
+        .{ some = _ } -> strlen(path) as i64,
+    } in
+    printf(fmt, (n > 0) as i64);
+    0
+}

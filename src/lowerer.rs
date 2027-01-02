@@ -242,6 +242,17 @@ impl Builder {
                 self.push_inst(Inst::PushBool(*b));
                 dest.store(self);
             }
+            LirExprKind::Null => {
+                self.push_inst(Inst::PushInt(0, bytecode::Type::UInt64));
+                dest.store(self);
+            }
+            LirExprKind::IsNull(inner) => {
+                let place = self.lower_into_tmp(inner);
+                place.load(self, bytecode::Type::UInt64);
+                self.push_inst(Inst::PushInt(0, bytecode::Type::UInt64));
+                self.push_inst(Inst::Binop(Binop::Eq, bytecode::Type::UInt64));
+                dest.store(self);
+            }
             LirExprKind::Str(s) => {
                 let bytes = s.as_bytes();
                 for (i, b) in bytes.iter().enumerate() {
