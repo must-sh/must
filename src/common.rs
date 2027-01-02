@@ -23,6 +23,13 @@ pub enum Binop {
     // Boolean
     And,
     Or,
+
+    // Bitwise
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl Display for Binop {
@@ -41,6 +48,11 @@ impl Display for Binop {
             Binop::NEq => "neq",
             Binop::And => "and",
             Binop::Or => "or",
+            Binop::BitAnd => "bitand",
+            Binop::BitOr => "bitor",
+            Binop::BitXor => "bitxor",
+            Binop::Shl => "shl",
+            Binop::Shr => "shr",
         };
         write!(f, "{}", str)
     }
