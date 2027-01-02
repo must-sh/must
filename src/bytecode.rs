@@ -155,6 +155,8 @@ pub enum Linkage {
     Export,
     /// Object-local (e.g. a binary crate's submodule functions).
     Local,
+    /// Defined in another object file (a dependency crate).
+    Import,
 }
 
 /// A lowered function: its basic blocks (block 0 is the entry block), the

@@ -211,7 +211,9 @@ pub fn compile(prog: bytecode::Prog, print: bool) -> ObjectProduct {
     }
 
     for (name, st) in &statics {
-        lowerer.define_global(name.clone(), st);
+        if st.linkage != bytecode::Linkage::Import {
+            lowerer.define_global(name.clone(), st);
+        }
     }
 
     for (name, f) in funcs {
@@ -225,6 +227,7 @@ fn map_linkage(linkage: bytecode::Linkage) -> Linkage {
     match linkage {
         bytecode::Linkage::Export => Linkage::Export,
         bytecode::Linkage::Local => Linkage::Local,
+        bytecode::Linkage::Import => Linkage::Import,
     }
 }
 
