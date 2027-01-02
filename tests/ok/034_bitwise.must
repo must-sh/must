@@ -1,0 +1,20 @@
+# Bitwise operators: `&`, `|`, `^`, `<<`, `>>`.
+module common
+
+extern fn printf(s: &u8, n: i64)
+
+fn main() -> i64 {
+    let fmt = &"%d\n"[0] in
+    let a = 0xF0 in
+    let b = 0x0F in
+    printf(fmt, (a | b) as i64);
+    printf(fmt, (a & b) as i64);
+    printf(fmt, (a ^ b) as i64);
+    printf(fmt, (1 << 4) as i64);
+    printf(fmt, (0x100 >> 4) as i64);
+    # `&` binds tighter than `|`, and `+` binds tighter than `<<`.
+    printf(fmt, (1 | 2 & 4) as i64);
+    printf(fmt, (1 << 2 + 1) as i64);
+    printf(fmt, ((a & b) == 0) as i64);
+    0
+}

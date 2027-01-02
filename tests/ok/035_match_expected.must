@@ -1,0 +1,28 @@
+# Match arms use the expected type, so variant literals in arms know their
+# type even when the first arm is a data-free alternative.
+module common
+
+type Option[T] = .{ none | some: T }
+
+extern fn printf(s: &u8, n: i64)
+
+fn id(o: Option[i64]) -> Option[i64] {
+    match o {
+        .{ none } -> .{ none },
+        .{ some = p } -> .{ some = p },
+    }
+}
+
+fn get(o: Option[i64]) -> i64 {
+    match o {
+        .{ none } -> 0,
+        .{ some = p } -> p,
+    }
+}
+
+fn main() -> i64 {
+    let fmt = &"%d\n"[0] in
+    printf(fmt, get(id(.{ none })));
+    printf(fmt, get(id(.{ some = 42 })));
+    0
+}

@@ -443,6 +443,11 @@ impl Lowerer {
                                 NEq => b.ins().icmp(IntCC::NotEqual, v1, v2),
                                 And => b.ins().band(v1, v2),
                                 Or => b.ins().bor(v1, v2),
+                                BitAnd => b.ins().band(v1, v2),
+                                BitOr => b.ins().bor(v1, v2),
+                                BitXor => b.ins().bxor(v1, v2),
+                                Shl => b.ins().ishl(v1, v2),
+                                Shr => b.ins().sshr(v1, v2),
                             },
                             bytecode::Type::UInt128
                             | bytecode::Type::UInt64
@@ -462,6 +467,11 @@ impl Lowerer {
                                 NEq => b.ins().icmp(IntCC::NotEqual, v1, v2),
                                 And => b.ins().band(v1, v2),
                                 Or => b.ins().bor(v1, v2),
+                                BitAnd => b.ins().band(v1, v2),
+                                BitOr => b.ins().bor(v1, v2),
+                                BitXor => b.ins().bxor(v1, v2),
+                                Shl => b.ins().ishl(v1, v2),
+                                Shr => b.ins().ushr(v1, v2),
                             },
                             bytecode::Type::Float16
                             | bytecode::Type::Float32
@@ -480,6 +490,9 @@ impl Lowerer {
                                 NEq => b.ins().fcmp(FloatCC::NotEqual, v1, v2),
                                 And => b.ins().band(v1, v2),
                                 Or => b.ins().bor(v1, v2),
+                                BitAnd | BitOr | BitXor | Shl | Shr => {
+                                    unreachable!("bitwise operator on a float")
+                                }
                             },
                             // A binop's type is `Bool` (comparisons) or a
                             // numeric variable's default — never

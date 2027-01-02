@@ -238,6 +238,10 @@ Expr5 = SpannedExpr<Expr5Data>;
 Expr3 = SpannedExpr<Expr3Data>;
 Expr9 = SpannedExpr<Expr9Data>;
 Expr10 = SpannedExpr<Expr10Data>;
+Expr15 = SpannedExpr<Expr15Data>;
+Expr16 = SpannedExpr<Expr16Data>;
+Expr17 = SpannedExpr<Expr17Data>;
+Expr18 = SpannedExpr<Expr18Data>;
 Expr20 = SpannedExpr<Expr20Data>;
 Expr30 = SpannedExpr<Expr30Data>;
 Expr32 = SpannedExpr<Expr32Data>;
@@ -285,12 +289,33 @@ Expr9Data: ExprData<'db> = {
 }
 
 Expr10Data: ExprData<'db> = {
-    <x: Expr10> "==" <y: Expr20> => ExprData::Binop(Binop::Eq, x, y),
-    <x: Expr10> "!=" <y: Expr20> => ExprData::Binop(Binop::NEq, x, y),
-    <x: Expr10> "<" <y: Expr20> => ExprData::Binop(Binop::Lt, x, y),
-    <x: Expr10> ">" <y: Expr20> => ExprData::Binop(Binop::Gt, x, y),
-    <x: Expr10> "<=" <y: Expr20> => ExprData::Binop(Binop::Le, x, y),
-    <x: Expr10> ">=" <y: Expr20> => ExprData::Binop(Binop::Ge, x, y),
+    <x: Expr10> "==" <y: Expr15> => ExprData::Binop(Binop::Eq, x, y),
+    <x: Expr10> "!=" <y: Expr15> => ExprData::Binop(Binop::NEq, x, y),
+    <x: Expr10> "<" <y: Expr15> => ExprData::Binop(Binop::Lt, x, y),
+    <x: Expr10> ">" <y: Expr15> => ExprData::Binop(Binop::Gt, x, y),
+    <x: Expr10> "<=" <y: Expr15> => ExprData::Binop(Binop::Le, x, y),
+    <x: Expr10> ">=" <y: Expr15> => ExprData::Binop(Binop::Ge, x, y),
+    Expr15Data,
+}
+
+Expr15Data: ExprData<'db> = {
+    <x: Expr15> "|" <y: Expr16> => ExprData::Binop(Binop::BitOr, x, y),
+    Expr16Data,
+}
+
+Expr16Data: ExprData<'db> = {
+    <x: Expr16> "^" <y: Expr17> => ExprData::Binop(Binop::BitXor, x, y),
+    Expr17Data,
+}
+
+Expr17Data: ExprData<'db> = {
+    <x: Expr17> "&" <y: Expr18> => ExprData::Binop(Binop::BitAnd, x, y),
+    Expr18Data,
+}
+
+Expr18Data: ExprData<'db> = {
+    <x: Expr18> "<<" <y: Expr20> => ExprData::Binop(Binop::Shl, x, y),
+    <x: Expr18> ">>" <y: Expr20> => ExprData::Binop(Binop::Shr, x, y),
     Expr20Data,
 }
 

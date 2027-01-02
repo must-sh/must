@@ -676,6 +676,11 @@ impl<'a> Evaluator<'a> {
                             assert!(y != 0, "remainder by zero in static initializer");
                             x.wrapping_rem(y)
                         }
+                        Binop::BitAnd => x & y,
+                        Binop::BitOr => x | y,
+                        Binop::BitXor => x ^ y,
+                        Binop::Shl => x.wrapping_shl(y as u32),
+                        Binop::Shr => x.wrapping_shr(y as u32),
                         _ => unreachable!(),
                     };
                     ValueKind::Int(tp.wrap_i128(r))
@@ -694,6 +699,11 @@ impl<'a> Evaluator<'a> {
                             assert!(y != 0, "remainder by zero in static initializer");
                             x % y
                         }
+                        Binop::BitAnd => x & y,
+                        Binop::BitOr => x | y,
+                        Binop::BitXor => x ^ y,
+                        Binop::Shl => x.wrapping_shl(y as u32),
+                        Binop::Shr => x.wrapping_shr(y as u32),
                         _ => unreachable!(),
                     };
                     ValueKind::UInt(tp.wrap_u128(r))

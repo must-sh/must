@@ -82,6 +82,15 @@ impl<'a> Env<'a> {
                             hir::ExprKind::Binop(op, Box::new(a.expr), Box::new(b.expr)),
                         )
                     }
+                    BitAnd | BitOr | BitXor | Shl | Shr => {
+                        let tp = self.new_numeric_var();
+                        let a = self.infer_expr(expr, Some(tp));
+                        let b = self.infer_expr(expr1, Some(tp));
+                        (
+                            tp,
+                            hir::ExprKind::Binop(op, Box::new(a.expr), Box::new(b.expr)),
+                        )
+                    }
                 };
                 (tp, false, kind)
             }
@@ -677,10 +686,11 @@ impl<'a> Env<'a> {
                         return Checked::error(db, span);
                     }
                 };
-                // Every arm produces the same type; a single shared inference
-                // variable lets the first arm fix it and the rest coerce into
-                // it (reporting a mismatch where they disagree).
-                let ret_tp = self.new_unbound_var();
+                // Every arm produces the same type. Use the expected type when
+                // there is one (so variant literals in arms know their type),
+                // otherwise a shared inference variable lets the first arm fix
+                // it and the rest coerce into it.
+                let ret_tp = expected.unwrap_or_else(|| self.new_unbound_var());
                 // Indices of the alternatives covered by some arm, for the
                 // exhaustiveness check below.
                 let mut covered: Vec<usize> = vec![];
