@@ -14,7 +14,7 @@ use crate::{
     ast, bytecode,
     diagnostic::Diagnostic,
     escape, eval, hir, input, lir, lowerer,
-    module::{DefId, ModuleId, ModuleLoader},
+    module::{CrateId, DefId, ModuleId, ModuleLoader},
     resolve, serialize,
     tp::{self, VarRef},
 };
@@ -410,24 +410,43 @@ pub fn lower_static_by_id<'db>(
     Some(lir::lower_expr(db, loader, &hir_static.value))
 }
 
-/// Lowers a whole module tree into a [`bytecode::Prog`].
+/// Lowers the root crate's module tree into a [`bytecode::Prog`].
 ///
 /// Must run after [`type_check`] has succeeded; expressions are lowered from
 /// the typed HIR produced there. Each module's functions and statics are
 /// emitted under their symbol names: root-module items keep their written
-/// names, child-module items are `module::name`, and `extern` functions keep
-/// their written C names.
+/// names, child-module items are `module::name`, dependency-crate items are
+/// crate-qualified (`crate::module::name`), and `extern` functions keep their
+/// written C names.
 pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog, String> {
+    compile_crate(db, loader, CrateId(0))
+}
+
+/// Lowers one crate of a multi-crate build into a [`bytecode::Prog`].
+///
+/// The crate's own functions and statics are defined here; every exported
+/// function and static of its direct dependencies is declared as an import so
+/// the linker can resolve cross-crate references. Symbols are crate-qualified
+/// for dependency crates, so objects from different crates never collide.
+pub fn compile_crate(
+    db: &dyn Database,
+    loader: ModuleLoader,
+    crate_id: CrateId,
+) -> Result<bytecode::Prog, String> {
     let mut funcs: HashMap<String, bytecode::Func> = HashMap::new();
     let mut externs: HashMap<String, bytecode::FuncSig> = HashMap::new();
     let mut statics = HashMap::new();
     let mut lowerer = lowerer::Builder::new();
+    let root_crate = CrateId(0);
 
     for i in 0..loader.module_count(db) {
         let module = ModuleId(i as u32);
+        if loader.crate_of(db, module) != crate_id {
+            continue;
+        }
         let source = loader.source(db, module);
         let file = input::parse_file(db, source);
-        let is_root = loader.path_ref(db, module).is_empty();
+        let is_root_module = loader.path_ref(db, module).is_empty();
 
         for def in file.defs(db) {
             match def {
@@ -440,7 +459,9 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                     } else {
                         id.qualified.text(db).clone()
                     };
-                    let linkage = if hir_fn.is_ext || is_root {
+                    let exported = (is_pub && loader.is_exported(db, module))
+                        || (crate_id == root_crate && is_root_module);
+                    let linkage = if hir_fn.is_ext || exported {
                         bytecode::Linkage::Export
                     } else {
                         bytecode::Linkage::Local
@@ -464,7 +485,9 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                     let lir = lir::lower_expr(db, loader, &hir_static.value);
                     let value = eval::eval_expr(db, loader, &lir);
                     let data = serialize::serialize_static(&value);
-                    let linkage = if is_root {
+                    let exported = (is_pub && loader.is_exported(db, module))
+                        || (crate_id == root_crate && is_root_module);
+                    let linkage = if exported {
                         bytecode::Linkage::Export
                     } else {
                         bytecode::Linkage::Local
@@ -477,6 +500,50 @@ pub fn compile(db: &dyn Database, loader: ModuleLoader) -> Result<bytecode::Prog
                             linkage,
                         },
                     );
+                }
+            }
+        }
+    }
+
+    // Declare every exported item of direct dependencies as an import. The
+    // linker resolves the crate-qualified symbols against the dependency
+    // objects; unused imports are harmless.
+    for dep in loader.crate_dependencies(db, crate_id) {
+        for i in 0..loader.module_count(db) {
+            let m = ModuleId(i as u32);
+            if loader.crate_of(db, m) != dep || !loader.is_exported(db, m) {
+                continue;
+            }
+            let defs = resolve::module_defs(db, loader, m);
+            for item in defs.values.values() {
+                if !item.is_pub() {
+                    continue;
+                }
+                match item {
+                    resolve::ValueItem::Function { def, symbol, .. } => {
+                        let sig = resolve::resolved_fn_sig(db, loader, *def);
+                        let args = sig
+                            .args
+                            .iter()
+                            .map(|tp| lir::lower_type(db, loader, *tp).layout())
+                            .collect();
+                        let ret = lir::lower_type(db, loader, sig.ret).layout();
+                        externs
+                            .entry(symbol.clone())
+                            .or_insert(bytecode::FuncSig { args, ret });
+                    }
+                    resolve::ValueItem::Static { is_mut, symbol, .. } => {
+                        statics.entry(symbol.clone()).or_insert(bytecode::Static {
+                            value: bytecode::StaticData {
+                                bytes: vec![],
+                                relocs: vec![],
+                                align: 1,
+                                display: String::new(),
+                            },
+                            is_mut: *is_mut,
+                            linkage: bytecode::Linkage::Import,
+                        });
+                    }
                 }
             }
         }

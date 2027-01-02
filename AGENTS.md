@@ -27,7 +27,11 @@ Key files:
 - `src/ast.rs`, `src/parser.lalrpop` — AST and parser.
 - `src/input.rs` — source files and salsa inputs.
 - `src/module.rs` — module loader (`module name`; paths relative to the
-  current module: `self::`, `super::`, `crate::`; no imports).
+  current module: `self::`, `super::`, `crate::`; no imports). Also holds
+  the multi-crate `ModuleLoader` tables (crate roots, names, dependencies).
+- `src/manifest.rs` — `must.toml` manifests and `must.lock` lockfiles.
+- `src/package.rs` — package resolution: path/git dependencies, git cache,
+  lockfile, crate graph.
 - `src/resolve.rs` — name resolution.
 - `src/tp/` — type checker:
   - `mod.rs` — type representation (`TypeId`, `TypeData`, `Subst`,
@@ -53,7 +57,8 @@ Key files:
   bodies and static initializers).
 - `src/driver.rs` — compiler driver and type-check entry points.
 - `src/lsp.rs` — `must lsp` language server.
-- `src/main.rs` — CLI (`check`, `compile`, `lsp`).
+- `src/main.rs` — CLI (`check`, `compile`, `build`, `run`, `fetch`,
+  `update`, `lsp`).
 
 Tests:
 
@@ -63,6 +68,8 @@ Tests:
 - `tests/ok/common/mod.must` — shared test module (`typeinfo`, `len`,
   `slice_len`).
 - `tests/snapshots/` — `insta` snapshots (bytecode IR and CLI output).
+- `tests/package.rs` — multi-crate package tests (path/git deps, visibility,
+  implicit resolution, lockfile, caching).
 
 ## Build and validation
 

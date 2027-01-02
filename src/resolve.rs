@@ -119,6 +119,7 @@ pub struct ModuleDefs<'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveFailure {
     UnknownModule(String),
+    AmbiguousModule(String),
     NotAModule(String),
     UnknownItem {
         name: String,
@@ -147,6 +148,9 @@ impl ResolveFailure {
     pub fn message(&self) -> String {
         match self {
             ResolveFailure::UnknownModule(name) => format!("unknown module `{name}`"),
+            ResolveFailure::AmbiguousModule(name) => {
+                format!("ambiguous module `{name}`: both a local module and a dependency crate")
+            }
             ResolveFailure::NotAModule(name) => format!("`{name}` is not a module"),
             ResolveFailure::UnknownItem { name, expected } => {
                 format!("unknown {expected} `{name}`")
@@ -193,8 +197,13 @@ impl<'db> ResolvedItem<'db> {
 }
 
 /// Whether an item defined in `target` with visibility `is_pub` can be named
-/// from `from`. `pub` items are accessible crate-wide; private items only
-/// from their own module and its descendants.
+/// from `from`.
+///
+/// Within a crate, `pub` items are accessible crate-wide and private items
+/// only from their own module and its descendants. Across crates, an item is
+/// accessible only if it is `pub`, its crate is a direct dependency of the
+/// referencing crate, and every module on the path from the dependency's
+/// crate root to the item's module is exported (`pub module`).
 fn is_accessible(
     db: &dyn Database,
     loader: ModuleLoader,
@@ -202,7 +211,15 @@ fn is_accessible(
     target: ModuleId,
     is_pub: bool,
 ) -> bool {
-    is_pub || loader.is_ancestor(db, target, from)
+    let from_crate = loader.crate_of(db, from);
+    let target_crate = loader.crate_of(db, target);
+    if from_crate == target_crate {
+        is_pub || loader.is_ancestor(db, target, from)
+    } else {
+        is_pub
+            && loader.is_direct_dep(db, from_crate, target_crate)
+            && loader.is_exported(db, target)
+    }
 }
 
 /// Collects the definitions written directly in `module`.
@@ -302,6 +319,7 @@ pub fn resolve_module_path<'db>(
     current: ModuleId,
     segments: &[Ident<'db>],
 ) -> Result<ModuleId, ResolveFailure> {
+    let current_crate = loader.crate_of(db, current);
     let mut base = current;
     let mut idx = 0;
     while idx < segments.len() {
@@ -314,10 +332,24 @@ pub fn resolve_module_path<'db>(
                 idx += 1;
             }
             "crate" => {
-                base = *loader.root(db);
+                base = loader.crate_root(db, current_crate);
                 idx += 1;
             }
             _ => break,
+        }
+    }
+
+    // A bare first segment may name a direct dependency crate. Local modules
+    // and dependency crates must not share a name (the loader rejects that),
+    // but report the ambiguity here too in case a loader was built by hand.
+    if idx == 0 && !segments.is_empty() {
+        let name = segments[0].text(db);
+        if let Some(dep) = loader.direct_dep_by_name(db, current_crate, name) {
+            if loader.child_named(db, base, name).is_some() {
+                return Err(ResolveFailure::AmbiguousModule(name.clone()));
+            }
+            base = loader.crate_root(db, dep);
+            idx = 1;
         }
     }
 
@@ -420,12 +452,15 @@ fn accessible_items_named<'db>(
     ns: Namespace,
 ) -> Vec<ResolvedItem<'db>> {
     let index = crate_index(db, loader);
+    let current_crate = loader.crate_of(db, module);
     let mut out = vec![];
     match ns {
         Namespace::Type => {
             if let Some(items) = index.types.get(&name) {
                 for item in items {
-                    if is_accessible(db, loader, module, item.id.module, item.is_pub) {
+                    if loader.crate_of(db, item.id.module) == current_crate
+                        && is_accessible(db, loader, module, item.id.module, item.is_pub)
+                    {
                         out.push(ResolvedItem::Type(item.clone()));
                     }
                 }
@@ -434,7 +469,9 @@ fn accessible_items_named<'db>(
         Namespace::Value => {
             if let Some(items) = index.values.get(&name) {
                 for item in items {
-                    if is_accessible(db, loader, module, item.id().module, item.is_pub()) {
+                    if loader.crate_of(db, item.id().module) == current_crate
+                        && is_accessible(db, loader, module, item.id().module, item.is_pub())
+                    {
                         out.push(ResolvedItem::Value(item.clone()));
                     }
                 }
@@ -461,9 +498,10 @@ pub fn accessible_values_named<'db>(
         .collect()
 }
 
-/// Every accessible value in the crate, for implicit resolution. Sorted by
-/// module order and name so candidate selection is deterministic. Memoized
-/// per module so repeated implicit lookups do not rebuild the list.
+/// Every accessible value in the crate, plus the exported values of direct
+/// dependencies, for implicit resolution. Sorted by crate order, module order,
+/// and name so candidate selection is deterministic. Memoized per module so
+/// repeated implicit lookups do not rebuild the list.
 #[salsa::tracked(returns(ref))]
 pub fn accessible_values<'db>(
     db: &'db dyn Database,
@@ -471,14 +509,34 @@ pub fn accessible_values<'db>(
     module: ModuleId,
 ) -> Vec<ValueItem<'db>> {
     let mut out = vec![];
+    let current_crate = loader.crate_of(db, module);
     for i in 0..loader.module_count(db) {
         let m = ModuleId(i as u32);
+        if loader.crate_of(db, m) != current_crate {
+            continue;
+        }
         let defs = module_defs(db, loader, m);
         let mut items: Vec<(&Ident<'db>, &ValueItem<'db>)> = defs.values.iter().collect();
         items.sort_by(|a, b| a.0.text(db).cmp(b.0.text(db)));
         for (_, item) in items {
             if is_accessible(db, loader, module, m, item.is_pub()) {
                 out.push(item.clone());
+            }
+        }
+    }
+    for dep in loader.crate_dependencies(db, current_crate) {
+        for i in 0..loader.module_count(db) {
+            let m = ModuleId(i as u32);
+            if loader.crate_of(db, m) != dep || !loader.is_exported(db, m) {
+                continue;
+            }
+            let defs = module_defs(db, loader, m);
+            let mut items: Vec<(&Ident<'db>, &ValueItem<'db>)> = defs.values.iter().collect();
+            items.sort_by(|a, b| a.0.text(db).cmp(b.0.text(db)));
+            for (_, item) in items {
+                if item.is_pub() {
+                    out.push(item.clone());
+                }
             }
         }
     }

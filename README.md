@@ -55,6 +55,41 @@ completion, and inlay hints for implicit arguments. It finds the crate root
 for an open file by walking up the module tree (`module` declarations), so
 `super::` and `crate::` paths resolve relative to the real crate root.
 
+### Packages
+
+A package is a directory with a `must.toml` manifest:
+
+```toml
+[package]
+name = "myapp"
+version = "0.1.0"
+
+[[bin]]
+name = "myapp"
+path = "src/main.must"
+
+[dependencies]
+std = { git = "https://github.com/must-sh/std", tag = "v0.4.0" }
+util = { path = "../util" }
+```
+
+Dependencies are local paths or git repositories (with an optional `rev`,
+`tag`, or `branch`). Git dependencies are cached under `~/.cache/must` and
+pinned in `must.lock`.
+
+```bash
+must build          # build the package and its dependencies
+must run            # build and run the binary
+must fetch          # fetch git dependencies and write must.lock
+must update         # re-resolve git refs and update must.lock
+```
+
+`must build --locked` fails if `must.lock` is missing or out of date;
+`must build --offline` uses only cached git dependencies. Cross-crate paths
+are written `dep::module::item`; only `pub` items in exported modules of
+direct dependencies are visible. `must check` and `must compile` still
+operate on a single source file.
+
 ---
 
 ## Examples
